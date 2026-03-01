@@ -1,0 +1,12 @@
+[project]
+name = "jvquant-skill"
+version = "0.1.0"
+description = "A skill for interacting with jvQuant API for A-share market data and trading"
+requires-python = ">=3.8"
+dependencies = [
+    "jvquant",
+    "pandas",
+]
+
+[tool.uv]
+dev-dependencies = []

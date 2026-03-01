@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flashcard Skill V2.0 (Flip Interaction)</title>
+    <style>
+        /* --- 1. 基础变量 --- */
+        :root {
+            --card-bg: #ffffff;
+            --text-main: #202124;
+            --text-secondary: #5f6368;
+            --accent-color: #3e4b5b;
+            --theme-bg-gradient: linear-gradient(180deg, rgba(62, 75, 91, 0.08) 0%, #f8f9fa 100%);
+            --shadow-card: 0 8px 32px rgba(0,0,0,0.08);
+            --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: var(--font-family);
+            background: var(--theme-bg-gradient);
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+            color: var(--text-main);
+            transition: background 0.6s ease;
+        }
+
+        /* --- 2. 主容器：包含左右按钮和卡片区域 --- */
+        .main-container {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 20px;
+            width: 100%;
+            max-width: 520px;
+            padding: 0 20px;
+            box-sizing: border-box;
+        }
+
+        /* --- 3. 左右导航按钮 (卡片外侧) --- */
+        .nav-btn {
+            background: #ffffff;
+            border: 1px solid #e0e0e0;
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-secondary);
+            transition: all 0.2s;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+            flex-shrink: 0;
+        }
+        .nav-btn:hover:not(:disabled) {
+            background: #f8f9fa;
+            color: var(--text-main);
+            transform: scale(1.1);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.12);
+        }
+        .nav-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+
+        /* --- 4. 3D 场景容器 --- */
+        .scene {
+            width: 100%;
+            max-width: 360px;
+            aspect-ratio: 3/4.2;
+            perspective: 1200px;
+            position: relative;
+            z-index: 10;
+        }
+
+        /* --- 5. 堆叠装饰 --- */
+        .stack-decor::before,
+        .stack-decor::after {
+            content: "";
+            position: absolute;
+            background: #fff;
+            border-radius: 28px;
+            width: 100%;
+            height: 100%;
+            border: 1px solid rgba(0,0,0,0.03);
+            left: 0;
+            transition: all 0.4s ease;
+        }
+        .stack-decor::before {
+            top: 14px;
+            transform: scale(0.97);
+            z-index: -1;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.06);
+            opacity: 0.8;
+        }
+        .stack-decor::after {
+            top: 28px;
+            transform: scale(0.94);
+            z-index: -2;
+            box-shadow: 0 8px 16px rgba(0,0,0,0.04);
+            opacity: 0.5;
+        }
+
+        /* --- 6. 卡片主体 --- */
+        .card {
+            width: 100%;
+            height: 100%;
+            position: relative;
+            transform-style: preserve-3d;
+            transition: transform 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            border-radius: 28px;
+            box-shadow: var(--shadow-card);
+        }
+
+        .card.is-flipped {
+            transform: rotateY(180deg);
+        }
+
+        .card-face {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            border-radius: 28px;
+            -webkit-backface-visibility: hidden;
+            backface-visibility: hidden;
+            background: var(--card-bg);
+            padding: 36px 28px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transform: translateZ(0);
+        }
+
+        .card-front {
+            z-index: 2;
+        }
+
+        .card-back {
+            transform: rotateY(180deg);
+            z-index: 1;
+            cursor: pointer;
+        }
+
+        /* --- 7. 内容排版 --- */
+        .watermark-icon {
+            position: absolute;
+            bottom: -30px;
+            right: -20px;
+            font-size: 140px;
+            opacity: 0.08;
+            pointer-events: none;
+            filter: grayscale(100%);
+            transition: color 0.5s ease;
+        }
+
+        .source-tag {
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 0.8px;
+            text-transform: uppercase;
+            color: var(--accent-color);
+            margin-bottom: 12px;
+            opacity: 0.9;
+        }
+
+        /* 语言类卡片的中文提示 (hint) */
+        .hint-text {
+            font-size: 18px;
+            font-weight: 600;
+            color: var(--accent-color);
+            margin-bottom: 16px;
+            padding: 8px 14px;
+            background: rgba(0,0,0,0.03);
+            border-radius: 8px;
+            display: inline-block;
+            align-self: flex-start;
+        }
+        .hint-text:empty {
+            display: none;
+        }
+
+        .question {
+            font-size: 24px;
+            font-weight: 600;
+            color: var(--text-main);
+            line-height: 1.4;
+            flex-grow: 1;
+            white-space: pre-wrap;  /* 保留换行符 */
+        }
+
+        .answer-container {
+            flex-grow: 1;
+            overflow-y: auto;
+            scrollbar-width: none;
+            margin-bottom: 16px;
+        }
+        .answer-container::-webkit-scrollbar { display: none; }
+
+        .answer-text {
+            font-size: 16px;
+            color: var(--text-secondary);
+            line-height: 1.7;
+            white-space: pre-wrap;  /* 保留换行符，同时允许自动换行 */
+        }
+        .answer-text strong {
+            color: var(--text-main);
+            font-weight: 600;
+            background: rgba(0,0,0,0.04);
+            padding: 0 4px;
+            border-radius: 4px;
+        }
+
+        /* --- 8. 正面底部：查看答案按钮 + 进度 --- */
+        .footer-front {
+            margin-top: auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .reveal-pill {
+            background: #fff;
+            border: 1px solid #e0e0e0;
+            color: var(--text-main);
+            padding: 10px 24px;
+            border-radius: 100px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+            transition: all 0.2s ease;
+        }
+        .reveal-pill:hover {
+            box-shadow: 0 6px 16px rgba(0,0,0,0.12);
+            transform: translateY(-2px);
+        }
+
+        /* 进度指示器 (卡片右下角) */
+        .page-indicator {
+            font-size: 13px;
+            color: var(--text-secondary);
+            font-weight: 600;
+            letter-spacing: 1px;
+        }
+
+        /* --- 9. 背面底部：朗读按钮 + 进度 --- */
+        .footer-back {
+            margin-top: auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding-top: 10px;
+            border-top: 1px solid rgba(0,0,0,0.05);
+        }
+
+        /* 朗读按钮 */
+        .speak-btn {
+            background: #fff;
+            border: 1px solid #e0e0e0;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            color: var(--text-secondary);
+            transition: all 0.2s;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+        }
+        .speak-btn:hover {
+            background: var(--accent-color);
+            color: #fff;
+            transform: scale(1.1);
+            box-shadow: 0 4px 10px rgba(0,0,0,0.15);
+        }
+        .speak-btn:active {
+            transform: scale(0.95);
+        }
+        .speak-btn.hidden {
+            display: none;
+        }
+
+        /* --- 10. 移动端适配 --- */
+        @media (max-width: 480px) {
+            .main-container {
+                gap: 10px;
+                padding: 0 10px;
+            }
+            .nav-btn {
+                width: 36px;
+                height: 36px;
+            }
+            .nav-btn svg {
+                width: 18px;
+                height: 18px;
+            }
+            .card-face {
+                padding: 24px 20px;
+            }
+            .source-tag {
+                font-size: 14px;
+                margin-bottom: 8px;
+            }
+            .hint-text {
+                font-size: 14px;
+                padding: 6px 10px;
+                margin-bottom: 12px;
+            }
+            .question {
+                font-size: 24px;
+            }
+            .answer-text {
+                font-size: 20px;
+            }
+            .reveal-pill {
+                font-size: 12px;
+                padding: 8px 18px;
+            }
+            .page-indicator {
+                font-size: 12px;
+            }
+            .speak-btn {
+                width: 32px;
+                height: 32px;
+            }
+            .speak-btn svg {
+                width: 16px;
+                height: 16px;
+            }
+            .watermark-icon {
+                font-size: 100px;
+            }
+        }
+
+    </style>
+</head>
+<body>
+
+    <div class="main-container">
+        <!-- 左侧翻页按钮 -->
+        <button class="nav-btn" onclick="prevCard()" id="prev-btn" title="上一张">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
+
+        <!-- 卡片区域 -->
+        <div class="scene">
+            <div class="stack-decor"></div>
+
+            <div class="card" id="card-element">
+                
+                <!-- 正面 -->
+                <div class="card-face card-front">
+                    <div class="watermark-icon" id="watermark-front"></div>
+                    <div class="source-tag" id="source-tag-front">Source</div>
+                    
+                    <!-- 语言类卡片的中文提示 -->
+                    <div class="hint-text" id="hint-text"></div>
+                    
+                    <div class="question" id="question-text">
+                        Loading...
+                    </div>
+
+                    <div class="footer-front">
+                        <button class="reveal-pill" onclick="flipCard()">
+                            查看答案
+                        </button>
+                        <span class="page-indicator" id="page-indicator-front">1 / 5</span>
+                    </div>
+                </div>
+
+                <!-- 背面 -->
+                <div class="card-face card-back" onclick="handleBackClick(event)">
+                    <div class="watermark-icon" id="watermark-back"></div>
+                    <div class="source-tag" id="source-tag-back">Answer</div>
+                    
+                    <div class="answer-container">
+                        <div class="answer-text" id="answer-text">
+                            ...
+                        </div>
+                    </div>
+
+                    <div class="footer-back" onclick="event.stopPropagation()">
+                        <!-- 朗读按钮 (仅语言类显示) -->
+                        <button class="speak-btn" id="speak-btn" onclick="speakWord()" title="朗读单词">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+                        </button>
+                        <span class="page-indicator" id="page-indicator-back">1 / 5</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- 右侧翻页按钮 -->
+        <button class="nav-btn" onclick="nextCard()" id="next-btn" title="下一张">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </button>
+    </div>
+
+    <script>
+        // --- 数据占位符 ---
+        const flashcards = {{FLASHCARDS_DATA}};
+
+        // --- 逻辑控制 ---
+        let currentIndex = 0;
+        const cardEl = document.getElementById('card-element');
+        const root = document.documentElement;
+
+        // Front Elements
+        const qText = document.getElementById('question-text');
+        const sTagFront = document.getElementById('source-tag-front');
+        const wFront = document.getElementById('watermark-front');
+        const pIndicatorFront = document.getElementById('page-indicator-front');
+        const hintText = document.getElementById('hint-text');
+
+        // Back Elements
+        const aText = document.getElementById('answer-text');
+        const sTagBack = document.getElementById('source-tag-back');
+        const wBack = document.getElementById('watermark-back');
+        const pIndicatorBack = document.getElementById('page-indicator-back');
+        const speakBtn = document.getElementById('speak-btn');
+
+        // Nav Buttons
+        const prevBtn = document.getElementById('prev-btn');
+        const nextBtn = document.getElementById('next-btn');
+
+        function hexToRgba(hex, alpha) {
+            let r = 0, g = 0, b = 0;
+            if (hex.length == 7) {
+                r = "0x" + hex[1] + hex[2];
+                g = "0x" + hex[3] + hex[4];
+                b = "0x" + hex[5] + hex[6];
+            } else if (hex.length == 4) {
+                r = "0x" + hex[1] + hex[1];
+                g = "0x" + hex[2] + hex[2];
+                b = "0x" + hex[3] + hex[3];
+            }
+            return "rgba(" + +r + "," + +g + "," + +b + "," + alpha + ")";
+        }
+
+        function renderCard(index) {
+            const data = flashcards[index];
+            
+            // 填充内容 (处理字面量 \n 为真实换行)
+            qText.textContent = data.question.replace(/\\n/g, '\n');
+            sTagFront.textContent = data.source;
+            sTagBack.textContent = data.source;
+            wFront.textContent = data.icon;
+            wBack.textContent = data.icon;
+            
+            // 语言类卡片的中文提示 (hint)
+            if (data.hint) {
+                hintText.textContent = data.hint;
+                hintText.style.display = 'inline-block';
+            } else {
+                hintText.textContent = '';
+                hintText.style.display = 'none';
+            }
+            
+            // 语言类卡片的朗读按钮
+            if (data.word && 'speechSynthesis' in window) {
+                speakBtn.classList.remove('hidden');
+            } else {
+                speakBtn.classList.add('hidden');
+            }
+            
+            // 处理换行: 先将字面量 \\n 转为真实换行，再将换行转为 <br>
+            let htmlAns = data.answer
+                .replace(/\\n/g, '\n')  // 字面量 \n → 真实换行 (兜底)
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\n/g, '<br/>');
+            aText.innerHTML = htmlAns;
+
+            // 样式与颜色
+            root.style.setProperty('--accent-color', data.color);
+            wFront.style.color = data.color;
+            wBack.style.color = data.color;
+            sTagFront.style.color = data.color;
+            sTagBack.style.color = data.color;
+
+            // 背景渐变
+            const subtleBg = hexToRgba(data.color, 0.15);
+            root.style.setProperty('--theme-bg-gradient', `linear-gradient(180deg, ${subtleBg} 0%, #f8f9fa 100%)`);
+
+            // 进度指示器 (正反面都更新)
+            const progressText = `${index + 1} / ${flashcards.length}`;
+            pIndicatorFront.textContent = progressText;
+            pIndicatorBack.textContent = progressText;
+
+            // 按钮状态
+            prevBtn.disabled = index === 0;
+            nextBtn.disabled = index === flashcards.length - 1;
+        }
+
+        function flipCard() {
+            cardEl.classList.toggle('is-flipped');
+        }
+        
+        // 点击背面翻回正面，但避免点击按钮区域时触发
+        function handleBackClick(event) {
+            if (!event.target.closest('.footer-back')) {
+                flipCard();
+            }
+        }
+
+        function nextCard() {
+            if (currentIndex < flashcards.length - 1) {
+                switchCard(currentIndex + 1);
+            }
+        }
+
+        function prevCard() {
+            if (currentIndex > 0) {
+                switchCard(currentIndex - 1);
+            }
+        }
+
+        function switchCard(newIndex) {
+            // 1. 先翻回正面 (确保翻页时永远显示正面)
+            cardEl.classList.remove('is-flipped');
+
+            // 2. 等待翻转动画后再切换内容
+            setTimeout(() => {
+                currentIndex = newIndex;
+                renderCard(currentIndex);
+            }, 300);
+        }
+        
+        // 获取最佳英语语音（优先女声）
+        function getBestVoice() {
+            const voices = speechSynthesis.getVoices();
+            const enVoices = voices.filter(v => v.lang.startsWith('en'));
+            if (enVoices.length === 0) return null;
+
+            // 启发式查找女声（通过常见女声名称关键词）
+            const femaleKeywords = ['Female', 'Samantha', 'Moira', 'Veena', 'Zira', 'Ting-Ting', 'Mei-Jia', 'Aria', 'Google US English'];
+            for (const keyword of femaleKeywords) {
+                const femaleVoice = enVoices.find(v => v.name.includes(keyword));
+                if (femaleVoice) return femaleVoice;
+            }
+
+            // 未找到明确的女声，返回第一个英语语音（系统默认）
+            return enVoices[0];
+        }
+
+        // 朗读单词 (Web Speech API)
+        function speakWord() {
+            const data = flashcards[currentIndex];
+            if (data.word && 'speechSynthesis' in window) {
+                // 停止正在播放的语音
+                speechSynthesis.cancel();
+
+                const utterance = new SpeechSynthesisUtterance(data.word);
+                utterance.lang = 'en-US'; // 美式发音，可改为 'en-GB' 英式
+                utterance.rate = 0.9; // 稍慢一点，便于学习
+                utterance.pitch = 1;
+
+                // 尝试设置女声
+                const bestVoice = getBestVoice();
+                if (bestVoice) {
+                    utterance.voice = bestVoice;
+                }
+
+                speechSynthesis.speak(utterance);
+            }
+        }
+
+        // 初始化
+        renderCard(0);
+
+    </script>
+</body>
+</html>

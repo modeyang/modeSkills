@@ -1,0 +1,38 @@
+[project]
+name = "a-share-trading-mcp"
+version = "1.0.0"
+description = "A股交易执行 MCP 服务器 - A-Share Trading Execution MCP Server"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.0.0",
+    "pydantic>=2.0.0",
+    "httpx>=0.25.0",
+    "diskcache>=5.6.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+joinquant = [
+    "requests>=2.31.0",
+]
+rqalpha = [
+    "rqalpha>=4.2.0",
+]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+]
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

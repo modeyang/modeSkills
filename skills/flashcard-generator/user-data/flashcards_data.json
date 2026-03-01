@@ -1,0 +1,112 @@
+[
+  {
+    "id": 1,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "聪明的；机灵的",
+    "word": "smart",
+    "question": "My best friend is very ______ and always gets good grades in math.",
+    "answer": "**smart** /smɑːrt/\n\n**释义**: 聪明的，机灵的\n\n**记忆**: s-m-art → 艺术(smart)需要智慧\n**对比**: bright(聪明的) 同义词",
+    "color": "#e53e3e",
+    "icon": "🧠"
+  },
+  {
+    "id": 2,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "美味的；可口的",
+    "word": "delicious",
+    "question": "The cake my mom made yesterday was ______ and I ate three pieces!",
+    "answer": "**delicious** /dɪˈlɪʃəs/\n\n**释义**: 美味的，可口的\n\n**记忆**: de-li-cious → 得到(deli)ci-ous → 好吃的\n**例句**: The food is delicious.",
+    "color": "#dd6b20",
+    "icon": "🍰"
+  },
+  {
+    "id": 3,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "兴奋的；激动的",
+    "word": "excited",
+    "question": "I felt ______ when I heard we were going to the zoo tomorrow.",
+    "answer": "**excited** /ɪkˈsaɪtɪd/\n\n**释义**: 兴奋的，激动的\n\n**记忆**: ex-ci-ted → 出去(ex)ci-ted → 兴奋得想出去跑\n**词根**: excite(使兴奋) + ed",
+    "color": "#e53e3e",
+    "icon": "🎉"
+  },
+  {
+    "id": 4,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "困难的；艰难的",
+    "word": "difficult",
+    "question": "This math problem is very ______. Can you help me solve it?",
+    "answer": "**difficult** /ˈdɪfɪkəlt/\n\n**释义**: 困难的，艰难的\n\n**记忆**: di-ffi-cult → 低(di)难度(fficult)才是困难的\n**反义词**: easy(容易的)",
+    "color": "#dd6b20",
+    "icon": "📚"
+  },
+  {
+    "id": 5,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "著名的；出名的",
+    "word": "famous",
+    "question": "The Great Wall is very ______ around the world.",
+    "answer": "**famous** /ˈfeɪməs/\n\n**释义**: 著名的，出名的\n\n**记忆**: fa-mous → 发(fa)名声(mous) → 出名的\n**搭配**: be famous for(因...而著名)",
+    "color": "#e53e3e",
+    "icon": "⭐"
+  },
+  {
+    "id": 6,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "练习；训练",
+    "word": "practice",
+    "question": "You need to ______ speaking English every day to improve quickly.",
+    "answer": "**practice** /ˈpræktɪs/\n\n**释义**: 练习，训练\n\n**记忆**: prac-tice → 实践(prac)tice → 练习\n**搭配**: practice doing(练习做某事)",
+    "color": "#dd6b20",
+    "icon": "✏️"
+  },
+  {
+    "id": 7,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "安全的",
+    "word": "safe",
+    "question": "Please keep your money in a ______ place.",
+    "answer": "**safe** /seɪf/\n\n**释义**: 安全的\n\n**记忆**: s-a-fe → 安全(safe)有保障\n**名词**: safety(安全)\n**反义词**: dangerous(危险的)",
+    "color": "#e53e3e",
+    "icon": "🔒"
+  },
+  {
+    "id": 8,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "到达；抵达",
+    "word": "arrive",
+    "question": "When did you ______ at the train station?",
+    "answer": "**arrive** /əˈraɪv/\n\n**释义**: 到达，抵达\n\n**记忆**: ar-rive → 啊(ar)到达(rive)了\n**搭配**: arrive in/at(到达某地)",
+    "color": "#dd6b20",
+    "icon": "🚂"
+  },
+  {
+    "id": 9,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "邀请",
+    "word": "invite",
+    "question": "I want to ______ my friends to my birthday party.",
+    "answer": "**invite** /ɪnˈvaɪt/\n\n**释义**: 邀请\n\n**记忆**: in-vite → 进入(in)投票(vite)邀请\n**搭配**: invite sb. to do sth.(邀请某人做某事)",
+    "color": "#e53e3e",
+    "icon": "💌"
+  },
+  {
+    "id": 10,
+    "category": "Language",
+    "source": "小学英语",
+    "hint": "勇敢的；无畏的",
+    "word": "brave",
+    "question": "The ______ firefighter saved the cat from the burning building.",
+    "answer": "**brave** /breɪv/\n\n**释义**: 勇敢的，无畏的\n\n**记忆**: br-ave → 不怕(br)勇敢(ave)\n**反义词**: cowardly(胆小的)",
+    "color": "#dd6b20",
+    "icon": "🦸"
+  }
+]

@@ -1,0 +1,19 @@
+{
+  "image_generation": {
+    "enabled": true,
+    "service": "pollinations",
+    "width": 1024,
+    "height": 1024,
+    "style": "modern, colorful",
+    "cover_image": true,
+    "image_interval": 5,
+    "max_images": 10,
+    "save_folder": "output/images"
+  },
+  "html_output": {
+    "font_size": "16px",
+    "line_height": "1.8",
+    "max_width": "677px",
+    "code_theme": "github"
+  }
+}

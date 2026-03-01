@@ -1,0 +1,88 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Repository Type
+
+**AI Agent Skills Collection** - This repository contains modular "skills" (specialized prompt frameworks) for Claude Code and similar AI assistants. Each skill is a self-contained module focused on a specific domain or task type.
+
+## Skills Overview
+
+| Skill Directory | Purpose |
+|-----------------|---------|
+| `stock-finance-analyze` | A股财务数据可视化分析 - Generate multi-chart financial dashboards |
+| `sector-hotness-analysis` | A股板块政策与热度分析 - Sector capital flow and policy analysis |
+| `stock_analysis_skill` | 持仓股票智能分析助手 - Portfolio analysis with trading recommendations |
+| `deep-reading` | 长文深度解读综合框架 - Multi-model deep reading framework |
+| `huashu-wechat-creation` | 公众号内容创作辅助 - WeChat public account content workflow |
+| `geo-article-writer` | GEO/E-E-A-T文章写作 - Search-optimized article generation |
+| `flashcard-generator` | 认知心理学闪卡生成器 - Interactive HTML flashcard generator |
+
+## Skill Structure Pattern
+
+Most skills follow this structure:
+```
+skill-name/
+├── SKILL.md              # Main documentation & workflow instructions
+├── manus_prompt.md       # Agent prompt (for workflow skills)
+├── scripts/              # Python helper scripts
+├── references/           # Additional reference docs
+└── assets/               # Templates or examples
+```
+
+## Critical Constraints
+
+### Investment-Related Skills
+- `stock_analysis_skill`, `sector-hotness-analysis`, `stock-finance-analyze`:
+  - Must always include investment disclaimers
+  - Must cite data sources (恒生聚源数据库, akshare, etc.)
+  - Must state "仅供参考，不构成投资建议"
+
+### Content Requirements
+- `geo-article-writer`: Must follow E-E-A-T (Experience, Expertise, Authoritativeness, Trustworthiness) principles
+- `huashu-wechat-creation`: Must follow the 10 must-do + 10 must-avoid style rules
+- `deep-reading`: Match thinking model depth to task complexity (15min to 120min+)
+
+## Available MCP Servers
+
+Configured in `.claude/settings.local.json`:
+- **a-share-market-data**: A股实时行情、K线、技术指标、资金流向
+- **context7**: Library documentation lookup
+- **GitHub**: GitHub API integration
+- **Supabase-mcp**: Database management
+- **chrome-devtools**: Browser automation
+- **ffmpeg**: Video/audio processing
+- **video-parser**: Chinese video content extraction
+- **resend-mcp**: Email sending
+- **memory**: Knowledge graph memory
+- **skill-seeker**: Skills discovery
+
+## Common Development Patterns
+
+### Adding a New Skill
+1. Create the skill directory with SKILL.md and manus_prompt.md
+2. Add Python scripts in `scripts/` if data processing needed
+3. Reference documentation in `references/`
+4. Examples in `assets/` if applicable
+
+### Running Python Scripts
+Most skills use Python scripts located in their `scripts/` directories. Run with:
+```bash
+cd skill-directory && python scripts/script_name.py
+```
+
+### Validation
+- `flashcard-generator`: Use `scripts/validate_data.py` for format compliance
+- All skills: Ensure output follows format specified in SKILL.md
+
+## When to Use Each Skill
+
+| User Request | Use This Skill |
+|--------------|----------------|
+| "分析股票财务数据" | stock-finance-analyze |
+| "分析板块热度/资金流向" | sector-hotness-analysis |
+| "分析我的持仓股票" | stock_analysis_skill |
+| "深度解读一篇长文章" | deep-reading |
+| "写一篇公众号文章" | huashu-wechat-creation |
+| "写一篇SEO友好的专业文章" | geo-article-writer |
+| "生成学习闪卡" | flashcard-generator |

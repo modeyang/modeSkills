@@ -1,0 +1,20 @@
+# Wave Orchestrator for A股交易智能体
+# A 5-wave orchestration system for intelligent A-share trading operations
+
+[project]
+name = "wave-orchestrator"
+version = "0.1.0"
+description = "Wave Orchestrator - 5-wave orchestration system for A股交易智能体"
+requires-python = ">=3.10"
+dependencies = [
+    "asyncio-mqtt>=0.16.1",
+    "pydantic>=2.5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.3",
+    "pytest-asyncio>=0.21.1",
+    "black>=23.12.0",
+    "mypy>=1.7.1",
+]

@@ -1,0 +1,277 @@
+{
+  "templates": {
+    "aggressive_growth": {
+      "name": "Aggressive Growth",
+      "description": "High-return portfolio with significant risk tolerance",
+      "allocation": {
+        "US Large Cap Growth": 0.40,
+        "US Small Cap": 0.20,
+        "International Developed": 0.15,
+        "Emerging Markets": 0.10,
+        "Sector ETFs (Technology)": 0.10,
+        "Cash": 0.05
+      },
+      "constraints": {
+        "max_single_position": 0.15,
+        "max_sector_exposure": 0.35,
+        "min_diversification": 10,
+        "rebalance_frequency": "quarterly"
+      },
+      "target_metrics": {
+        "expected_return": 0.12,
+        "expected_volatility": 0.18,
+        "target_sharpe": 0.67
+      }
+    },
+    "balanced_portfolio": {
+      "name": "Balanced Portfolio",
+      "description": "Moderate risk-return profile, suitable for most investors",
+      "allocation": {
+        "US Large Cap": 0.30,
+        "US Large Cap Value": 0.15,
+        "International Developed": 0.20,
+        "Emerging Markets": 0.10,
+        "US Bonds Aggregate": 0.15,
+        "International Bonds": 0.05,
+        "REITs": 0.05
+      },
+      "constraints": {
+        "max_single_position": 0.20,
+        "equity_fixed_income_ratio": [0.6, 0.8],
+        "rebalance_frequency": "quarterly",
+        "rebalance_threshold": 0.05
+      },
+      "target_metrics": {
+        "expected_return": 0.08,
+        "expected_volatility": 0.12,
+        "target_sharpe": 0.67
+      }
+    },
+    "conservative_income": {
+      "name": "Conservative Income",
+      "description": "Low-risk portfolio focused on income generation",
+      "allocation": {
+        "US Treasuries (Intermediate)": 0.30,
+        "US Corporate Bonds (Investment Grade)": 0.25,
+        "International Bonds": 0.15,
+        "US Large Cap Value": 0.10,
+        "Dividend Aristocrats": 0.10,
+        "Cash & Equivalents": 0.10
+      },
+      "constraints": {
+        "max_single_position": 0.25,
+        "min_investment_grade": 0.70,
+        "max_equity_allocation": 0.30,
+        "rebalance_frequency": "semi_annual"
+      },
+      "target_metrics": {
+        "expected_return": 0.05,
+        "expected_volatility": 0.06,
+        "target_sharpe": 0.83,
+        "target_yield": 0.03
+      }
+    },
+    "risk_parity": {
+      "name": "Risk Parity Portfolio",
+      "description": "Equal risk contribution across asset classes",
+      "allocation_method": "risk_parity",
+      "asset_universe": [
+        "US Stocks",
+        "International Stocks",
+        "US Treasuries",
+        "Corporate Bonds",
+        "Commodities",
+        "REITs"
+      ],
+      "constraints": {
+        "risk_target": 0.10,
+        "rebalance_frequency": "monthly",
+        "volatility_targeting": true
+      },
+      "target_metrics": {
+        "expected_return": 0.07,
+        "expected_volatility": 0.10,
+        "equal_risk_contribution": true
+      }
+    },
+    "all_weather": {
+      "name": "All-Weather Portfolio",
+      "description": "Ray Dalio's risk-parity approach for all economic conditions",
+      "allocation": {
+        "US Stocks": 0.30,
+        "International Stocks": 0.15,
+        "Intermediate Treasuries": 0.15,
+        "Long-term Treasuries": 0.20,
+        "Commodities": 0.10,
+        "Gold": 0.05,
+        "REITs": 0.05
+      },
+      "constraints": {
+        "rebalance_frequency": "quarterly",
+        "volatility_scaling": true
+      },
+      "target_metrics": {
+        "expected_return": 0.07,
+        "expected_volatility": 0.08,
+        "inflation_protection": true
+      }
+    },
+    "permanent_portfolio": {
+      "name": "Permanent Portfolio",
+      "description": "Harry Browne's simple equal-weight approach",
+      "allocation": {
+        "US Stocks": 0.25,
+        "Long-term Treasuries": 0.25,
+        "Gold": 0.25,
+        "Cash & Treasuries (Short-term)": 0.25
+      },
+      "constraints": {
+        "rebalance_frequency": "annual",
+        "maintain_equal_weights": true
+      },
+      "target_metrics": {
+        "expected_return": 0.05,
+        "expected_volatility": 0.07,
+        "drawdown_protection": true
+      }
+    },
+    "global_tactical": {
+      "name": "Global Tactical Asset Allocation",
+      "description": "Dynamic allocation based on macro signals",
+      "allocation_ranges": {
+        "US Stocks": [0.20, 0.50],
+        "International Stocks": [0.10, 0.40],
+        "US Bonds": [0.10, 0.40],
+        "International Bonds": [0.00, 0.20],
+        "Commodities": [0.00, 0.20],
+        "Cash": [0.00, 0.20]
+      },
+      "signals": {
+        "momentum": 0.40,
+        "value": 0.30,
+        "macro": 0.30
+      },
+      "constraints": {
+        "rebalance_frequency": "monthly",
+        "max_turnover": 0.30,
+        "tilt_allowed": true
+      }
+    }
+  },
+  "asset_classes": {
+    "equity": {
+      "us_large_cap": ["SPY", "VOO", "IVV"],
+      "us_large_cap_value": ["VTV", "VYM"],
+      "us_small_cap": ["IWM", "VB", "SCHA"],
+      "international_developed": ["EFA", "VEA", "IEFA"],
+      "emerging_markets": ["EEM", "VWO", "IEMG"],
+      "dividend_aristocrats": ["NOBL", "VIG", "SDY"]
+    },
+    "fixed_income": {
+      "us_treasuries_intermediate": ["IEF", "VGIT"],
+      "us_treasuries_long": ["TLT", "VGLT", "EDV"],
+      "corporate_bonds": ["LQD", "VCIT"],
+      "international_bonds": ["BNDX", "VGIT"],
+      "high_yield": ["HYG", "JNK"]
+    },
+    "alternatives": {
+      "reits": ["VNQ", "VNQI", "REM"],
+      "commodities": ["DBC", "GCC", "PDBC"],
+      "gold": ["GLD", "IAU", "SGOL"],
+      "managed_futures": ["DBMF", "AMFIX"]
+    },
+    "sectors": {
+      "technology": ["XLK", "VGT"],
+      "healthcare": ["XLV", "VHT"],
+      "financials": ["XLF", "VFH"],
+      "energy": ["XLE", "VDE"],
+      "consumer_discretionary": ["XLY", "VCR"],
+      "consumer_staples": ["XLP", "VDC"],
+      "industrials": ["XLI", "VIS"],
+      "utilities": ["XLU", "VPU"],
+      "materials": ["XLB", "VAW"],
+      "real_estate": ["XLRE", "VNQ"]
+    }
+  },
+  "optimization_methods": {
+    "mean_variance": {
+      "description": "Classical Markowitz optimization",
+      "pros": ["Simple", "Well-understood", "Efficient frontier"],
+      "cons": ["Sensitive to inputs", "Corner solutions", "Estimation error"],
+      "best_for": "Long-only equity portfolios with clear return targets"
+    },
+    "black_litterman": {
+      "description": "Combine market equilibrium with investor views",
+      "pros": ["Stable weights", "Incorporates views", "Reduces corner solutions"],
+      "cons": ["Complex", "Requires view calibration"],
+      "best_for": "Portfolios with strong views or desire to avoid extreme allocations"
+    },
+    "risk_parity": {
+      "description": "Equal risk contribution across assets",
+      "pros": ["Diversified", "Stable", "Low turnover"],
+      "cons": ["Ignores returns", "May underperform in strong markets"],
+      "best_for": "Multi-asset portfolios with diverse risk profiles"
+    },
+    "min_variance": {
+      "description": "Minimize portfolio variance",
+      "pros": ["Robust", "Low volatility"],
+      "cons": ["Low returns"],
+      "best_for": "Conservative investors or tail-risk hedges"
+    },
+    "max_sharpe": {
+      "description": "Maximize risk-adjusted returns",
+      "pros": ["Optimal risk-return tradeoff"],
+      "cons": ["Estimation error sensitive"],
+      "best_for": "Investors seeking optimal efficiency"
+    },
+    "target_volatility": {
+      "description": "Maximize returns for given volatility level",
+      "pros": ["Control risk", "Leverage capability"],
+      "cons": ["May require leverage"],
+      "best_for": "Risk-controlled portfolios"
+    }
+  },
+  "rebalancing_strategies": {
+    "calendar": {
+      "description": "Rebalance on fixed schedule (monthly, quarterly, annually)",
+      "pros": ["Simple", "Predictable"],
+      "cons": ["May trade unnecessarily", "May miss opportunities"]
+    },
+    "threshold": {
+      "description": "Rebalance when weights deviate beyond threshold",
+      "pros": ["Trade only when needed", "Cost-effective"],
+      "cons": ["Requires monitoring", "May drift in quiet periods"]
+    },
+    "range": {
+      "description": "Allow weights to float within tolerance bands",
+      "pros": ["Reduces turnover", "Flexibility"],
+      "cons": ["Complexity", "May drift far from target"]
+    },
+    "volatility_targeting": {
+      "description": "Scale exposure based on volatility",
+      "pros": ["Consistent risk", "Adaptive"],
+      "cons": ["Requires volatility forecasting", "Leverage needed"]
+    }
+  },
+  "risk_models": {
+    "sample_covariance": {
+      "description": "Historical covariance matrix",
+      "min_data_points": "3x assets",
+      "best_for": "Sufficient historical data, stable relationships"
+    },
+    "ledoit_wolf": {
+      "description": "Shrinkage towards constant correlation",
+      "best_for": "General use, estimation error reduction"
+    },
+    "exponential_weighted": {
+      "description": "Recent data weighted more heavily",
+      "decay_parameter": 0.94,
+      "best_for": "Time-varying risk, regime changes"
+    },
+    "factor_model": {
+      "description": "Risk from factor exposures",
+      "factors": ["Market", "Size", "Value", "Momentum", "Quality"],
+      "best_for": "Large asset universes, structured risk"
+    }
+  }
+}

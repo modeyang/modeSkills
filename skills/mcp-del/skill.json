@@ -1,0 +1,13 @@
+{
+  "name": "mcp-del",
+  "description": "Delete MCP service from retrieval system with comprehensive cleanup",
+  "author": "yanggenxing",
+  "version": "1.0.0",
+  "category": "mcp",
+  "exclude_patterns": [
+    "node_modules",
+    ".git",
+    "dist",
+    "build"
+  ]
+}
