@@ -1,0 +1,17 @@
+[project]
+name = "jina-reader"
+version = "0.1.0"
+description = "使用 jina.ai Reader API 获取网页内容"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "requests>=2.28.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+jina-reader = "jina_reader:main"
+
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
