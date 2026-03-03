@@ -134,217 +134,97 @@ bird check      # Show credential source
 
 **Authentication sources (in order of precedence):**
 
-1. CLI flags: `--auth-token`, `--ct0`
-2. Environment variables: `AUTH_TOKEN`, `CT0`
+1. CLI flags: \`--auth-token\`, \`--ct0\`
+2. Environment variables: \`AUTH_TOKEN\`, \`CT0\`
 3. Browser cookies: Safari, Chrome, Firefox
-4. agent-browser CLI: `agent-browser cookies get`
+4. Config file: \`~/.config/bird/config.json5\`
 
-**Override cookie source:**
-```bash
+#### 🔑 Quick Authentication (Recommended)
+
+When bird-cli skill or other methods fail to authorize, use this command to automatically extract auth cookies from Chrome:
+
+\`\`\`bash
+bird --cookie-source chrome whoami
+\`\`\`
+
+This will:
+1. Read cookies from Chrome's cookie database
+2. Extract \`auth_token\` and \`ct0\` automatically
+3. Verify authentication by showing your account info
+
+**Prerequisites:**
+- You must be logged into [x.com](https://x.com) in Chrome
+- Chrome should be installed at the default location
+
+**Other browser sources:**
+\`\`\`bash
+# Safari (requires keychain access permission)
 bird --cookie-source safari whoami
-bird --chrome-profile "Profile 1" tweet "Hello"
-```
 
-#### Using agent-browser to Get Auth Cookies
+# Firefox
+bird --cookie-source firefox whoami
 
-For automated workflows, use `agent-browser` CLI to extract `AUTH_TOKEN` and `CT0` from browser cookies:
+# Multiple sources (tries in order)
+bird --cookie-source chrome --cookie-source safari whoami
+\`\`\`
 
-```bash
-# Get all cookies and extract AUTH_TOKEN and CT0
-agent-browser cookies get 2>/dev/null | grep -oE 'auth_token=[^;]+|ct0=[^;]+' | sed 's/=/="/;s/$/"/' | tr '\n' ' '
-```
+**Specify Chrome profile:**
+\`\`\`bash
+bird --chrome-profile "Profile 1" whoami
+bird --chrome-profile "Default" whoami
+\`\`\`
 
-**Quick setup script:**
-```bash
-#!/bin/bash
-# get_x_auth.sh - Extract X auth cookies via agent-browser
+#### Manual Cookie Authentication
 
-COOKIES=$(agent-browser cookies get 2>/dev/null)
+If browser extraction doesn't work, you can manually provide cookies:
 
-AUTH_TOKEN=$(echo "$COOKIES" | grep -oE 'auth_token=[^;]+' | cut -d= -f2)
-CT0=$(echo "$COOKIES" | grep -oE 'ct0=[^;]+' | cut -d= -f2)
+**Via CLI flags:**
+\`\`\`bash
+bird --auth-token "your_auth_token" --ct0 "your_ct0" whoami
+\`\`\`
 
-if [ -n "$AUTH_TOKEN" ]; then
-    export AUTH_TOKEN
-    echo "AUTH_TOKEN set"
-fi
-
-if [ -n "$CT0" ]; then
-    export CT0
-    echo "CT0 set"
-fi
-
-# Use with bird
+**Via environment variables:**
+\`\`\`bash
+export AUTH_TOKEN="your_auth_token"
+export CT0="your_ct0"
 bird whoami
-```
+\`\`\`
 
-**Note**: Ensure Chrome is running with remote debugging (`chrome --remote-debugging-port=9222`) or use `agent-browser` which manages its own browser instance.
+**Via config file** (\`~/.config/bird/config.json5\`):
+\`\`\`json5
+{
+  authToken: "your_auth_token",
+  ct0: "your_ct0"
+}
+\`\`\`
+
+#### How to Get Cookies Manually
+
+1. Log into [x.com](https://x.com) in your browser
+2. Open Developer Tools (F12 or Cmd+Option+I)
+3. Go to **Application** → **Cookies** → \`https://x.com\`
+4. Find and copy \`auth_token\` and \`ct0\` values
 
 ### 5. Output Formats
 
 Control output for human reading or machine processing.
 
 **JSON mode (for automation):**
-```bash
+\`\`\`bash
 bird read 1234567890123456789 --json | jq '.author.username'
 bird search "AI" -n 5 --json | jq '.[].text'
-```
+\`\`\`
 
 **Plain mode (for scripts, no emoji/color):**
-```bash
+\`\`\`bash
 bird tweet "Automated tweet" --plain
-```
-
-**Quote depth control:**
-```bash
-# Include nested quoted tweets
-bird read 1234567890123456789 --json --quote-depth 2
-
-# Disable quoted tweets
-bird read 1234567890123456789 --json --quote-depth 0
-```
-
-## Automation Workflows
-
-This skill includes example automation scripts in `scripts/` directory.
-
-### Bookmark Analysis
-
-Analyze your bookmarks for trends, top authors, and engagement patterns.
-
-**Run the analyzer:**
-```bash
-python scripts/bookmark_analyzer.py --output report.md
-```
-
-**With pagination limit:**
-```bash
-python scripts/bookmark_analyzer.py --max-pages 5 --output analysis.md
-```
-
-**Output includes:**
-- Engagement statistics (avg likes, retweets, replies)
-- Top authors you bookmark most
-- Topic analysis by word frequency
-- Posting time distribution
-- Top bookmarks by engagement
-
-**Use case**: Regular analysis of saved content to identify learning patterns, influential voices, or trending topics in your network.
-
-### Auto-Reply Bot
-
-Monitor mentions and automatically reply based on keyword matching.
-
-**Configuration** (`assets/auto_reply_config.json`):
-```json
-{
-  "keywords": {
-    "help": "Thanks for reaching out! Check our docs at https://example.com/docs",
-    "demo": "Try our demo at https://example.com/demo",
-    "bug": "Please file a bug report at https://github.com/org/repo/issues"
-  },
-  "check_interval": 300,
-  "max_replies_per_run": 5
-}
-```
-
-**Run once (test mode):**
-```bash
-python scripts/auto_reply.py --config config.json --dry-run --once
-```
-
-**Run continuously:**
-```bash
-python scripts/auto_reply.py --config config.json
-```
-
-**Use case**: Customer support automation, community management, FAQ responses for product launches.
-
-### Thread Monitoring
-
-Monitor a specific thread for new replies and get notifications.
-
-**Run the monitor:**
-```bash
-bash scripts/thread_monitor.sh 1234567890123456789 60
-# Or with URL
-bash scripts/thread_monitor.sh https://x.com/user/status/1234567890123456789
-```
-
-**Features:**
-- Real-time notification of new replies
-- Tracks seen replies to avoid duplicates
-- macOS notification support (via osascript)
-- Configurable check interval
-
-**Use case**: Monitor product announcements, track customer feedback, follow high-engagement threads.
-
-## Working with JSON Output
-
-Bird provides rich JSON output for automation and data analysis.
-
-### Tweet Object Schema
-
-```json
-{
-  "id": "1234567890123456789",
-  "text": "Full tweet text including Notes/Articles",
-  "author": {
-    "username": "steipete",
-    "name": "Peter Steinberger"
-  },
-  "authorId": "12345678",
-  "createdAt": "2025-01-08T10:30:00.000Z",
-  "replyCount": 5,
-  "retweetCount": 12,
-  "likeCount": 45,
-  "conversationId": "1234567890123456789",
-  "inReplyToStatusId": "1111111111111111111",
-  "quotedTweet": { /* nested tweet object */ }
-}
-```
-
-### User Object Schema
-
-```json
-{
-  "id": "12345678",
-  "username": "steipete",
-  "name": "Peter Steinberger",
-  "description": "Building AI tools",
-  "followersCount": 5432,
-  "followingCount": 234,
-  "isBlueVerified": true,
-  "profileImageUrl": "https://pbs.twimg.com/...",
-  "createdAt": "2009-03-15T12:00:00.000Z"
-}
-```
-
-### Processing Examples
-
-**Extract usernames from search:**
-```bash
-bird search "AI agents" -n 20 --json | jq -r '.[].author.username' | sort -u
-```
-
-**Calculate average engagement:**
-```bash
-bird bookmarks --all --json | jq '[.[].likeCount] | add / length'
-```
-
-**Find high-engagement tweets:**
-```bash
-bird search "machine learning" -n 50 --json | \
-  jq '[.[] | select(.likeCount > 100)] | sort_by(.likeCount) | reverse'
-```
+\`\`\`
 
 ## Configuration
 
-### Global Config
+Create \`~/.config/bird/config.json5\` for persistent settings:
 
-Create `~/.config/bird/config.json5` for persistent settings:
-
-```json5
+\`\`\`json5
 {
   // Cookie preferences (order matters)
   cookieSource: ["safari", "chrome", "firefox"],
@@ -354,216 +234,39 @@ Create `~/.config/bird/config.json5` for persistent settings:
 
   // Request settings
   timeoutMs: 30000,
-  quoteDepth: 1,
-
-  // Output preferences
-  plain: false,
-  noEmoji: false,
-  noColor: false
+  quoteDepth: 1
 }
-```
-
-Use the template in `assets/config.json5` as a starting point.
-
-### Environment Variables
-
-```bash
-# Authentication
-export AUTH_TOKEN="your_auth_token"
-export CT0="your_ct0_token"
-
-# Settings
-export BIRD_TIMEOUT_MS=30000
-export BIRD_QUOTE_DEPTH=2
-export BIRD_QUERY_IDS_CACHE=/custom/path/cache.json
-```
+\`\`\`
 
 ## Error Handling
 
-### Common Issues
-
 **Authentication failed:**
-```bash
+\`\`\`bash
 # Check credential source
 bird check
 
 # Try specific browser
-bird --cookie-source safari whoami
-```
+bird --cookie-source chrome whoami
+\`\`\`
 
 **Rate limiting (429 error):**
 - Wait a few minutes before retrying
 - Implement exponential backoff in automation scripts
-- Reduce request frequency
 
 **Query ID invalid (404 error):**
-```bash
-# Force refresh GraphQL query IDs
+\`\`\`bash
 bird query-ids --fresh
-```
-
-**Media upload failed:**
-- Verify file format (jpg, png, webp, gif, mp4, mov)
-- Check file size (images <5MB, videos <512MB recommended)
-- Ensure correct count (≤4 images or 1 video)
-
-### Exit Codes
-
-- **0**: Success
-- **1**: Runtime error (network, auth, rate limit)
-- **2**: Invalid usage (bad arguments, validation error)
-
-Use in scripts:
-```bash
-if bird tweet "Test" --plain; then
-  echo "Success"
-else
-  echo "Failed with code $?"
-fi
-```
-
-## Advanced Usage
-
-### Query ID Management
-
-X/Twitter rotates GraphQL query IDs frequently. Bird handles this automatically but you can manage manually:
-
-```bash
-# View current query IDs
-bird query-ids
-
-# Force refresh
-bird query-ids --fresh
-```
-
-**Auto-recovery**: On GraphQL 404 errors, Bird automatically refreshes and retries.
-
-### Search Operators
-
-Advanced search syntax for powerful queries:
-
-```bash
-# From specific user
-bird search "from:username" -n 10
-
-# To specific user (mentions)
-bird search "to:username" -n 10
-
-# With hashtag
-bird search "#hashtag" -n 20
-
-# Exact phrase
-bird search '"exact phrase here"' -n 15
-
-# With media only
-bird search "keyword filter:media" -n 10
-
-# With links only
-bird search "keyword filter:links" -n 10
-
-# Language filter
-bird search "keyword lang:en" -n 10
-```
-
-### Scripting Best Practices
-
-1. **Use `--json` flag** for reliable parsing
-2. **Use `--plain` flag** for stable output (no emoji/color)
-3. **Check exit codes** for error handling
-4. **Set timeouts** via `--timeout` or config
-5. **Handle rate limits** with exponential backoff
-6. **Use env vars** for credentials (not CLI flags in logs)
-
-Example robust script:
-```bash
-#!/bin/bash
-set -e
-
-# Fetch with error handling
-if ! TWEETS=$(bird search "AI agents" -n 10 --json --plain); then
-  echo "Error fetching tweets" >&2
-  exit 1
-fi
-
-# Process with jq
-echo "$TWEETS" | jq -r '.[] | "\(.author.username): \(.text)"'
-```
-
-## Library Usage
-
-Bird can be used as a Node.js/TypeScript library:
-
-```typescript
-import { BirdClient } from '@steipete/bird';
-
-const client = new BirdClient({
-  authToken: process.env.AUTH_TOKEN,
-  ct0: process.env.CT0
-});
-
-// Post a tweet
-await client.tweet("Hello from code!");
-
-// Read a tweet
-const tweet = await client.read("1234567890123456789");
-console.log(tweet.text);
-
-// Search
-const results = await client.search("AI agents", { count: 10 });
-```
-
-Refer to the package documentation for full API reference.
-
-## Resources
-
-### Scripts
-
-This skill includes automation scripts:
-
-1. **bookmark_analyzer.py**: Analyze bookmarks for trends and engagement
-2. **auto_reply.py**: Monitor mentions and auto-reply based on keywords
-3. **thread_monitor.sh**: Monitor threads for new replies with notifications
-4. **get_x_auth.sh**: Extract AUTH_TOKEN and CT0 from browser via agent-browser
-
-**Get auth cookies from browser:**
-```bash
-# Source the script to set AUTH_TOKEN and CT0 environment variables
-source scripts/get_x_auth.sh
-
-# Now bird commands will work
-bird whoami
-bird tweet "Hello from automation!"
-```
-
-All scripts include detailed usage instructions in their headers.
-
-### References
-
-- **commands.md**: Comprehensive command reference with all options and examples
-
-### Assets
-
-- **config.json5**: Global configuration template
-- **auto_reply_config.json**: Auto-reply bot configuration template
+\`\`\`
 
 ## Installation
 
-```bash
-# npm
-npm install -g @steipete/bird
-
-# pnpm
-pnpm add -g @steipete/bird
-
-# bun
-bun add -g @steipete/bird
-
+\`\`\`bash
 # Homebrew (macOS)
 brew install steipete/tap/bird
 
-# One-shot (no install)
-bunx @steipete/bird whoami
-```
+# npm
+npm install -g @steipete/bird
+\`\`\`
 
 ## Additional Resources
 
