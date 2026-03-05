@@ -1,0 +1,9 @@
+[project]
+name = "notebooklm"
+version = "0.1.0"
+description = "NotebookLM 交互工具"
+requires-python = ">=3.10"
+dependencies = [
+    "patchright==1.55.2",
+    "python-dotenv==1.0.0",
+]

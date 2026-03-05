@@ -1,0 +1,8 @@
+[project]
+name = "getnote-knowledge-base"
+version = "0.1.0"
+description = "GetNote 知识库工具"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.25.0",
+]

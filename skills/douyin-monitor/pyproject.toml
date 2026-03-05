@@ -1,0 +1,8 @@
+[project]
+name = "douyin-monitor"
+version = "0.1.0"
+description = "抖音监控工具，支持自动监控更新"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+]

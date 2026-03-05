@@ -1,0 +1,9 @@
+[project]
+name = "mp-article-exporter"
+version = "0.1.0"
+description = "微信公众号文章导出工具"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.25.0",
+    "beautifulsoup4>=4.9.0",
+]
