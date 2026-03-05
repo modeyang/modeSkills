@@ -1,0 +1,22 @@
+{
+  "name": "douyin-extractor",
+  "version": "1.0.0",
+  "description": "抖音视频信息提取工具 - 支持多种解析方式",
+  "entry": "extract.sh",
+  "type": "script",
+  "author": "OpenClaw",
+  "license": "MIT",
+  "dependencies": [],
+  "optional_dependencies": ["python3", "yt-dlp"],
+  "commands": {
+    "extract": "./extract.sh",
+    "extract-py": "python3 extract.py",
+    "extract-api": "python3 extract-api.py",
+    "extract-ytdlp": "./extract-ytdlp.sh"
+  },
+  "examples": [
+    "./extract.sh 'https://v.douyin.com/PE-eUSHiuug/'",
+    "./extract-ytdlp.sh 'https://v.douyin.com/PE-eUSHiuug/'"
+  ],
+  "notes": "推荐先用 extract.sh 提取视频ID，如需完整信息可安装 yt-dlp 使用 extract-ytdlp.sh"
+}

@@ -1,0 +1,14 @@
+[project]
+name = "invest-master"
+version = "0.1.0"
+description = "A comprehensive investment infrastructure skill combining data, analysis, and trading."
+requires-python = ">=3.9"
+dependencies = [
+    "jvquant>=1.0.0",
+    "pandas>=2.0.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.28.0"
+]
+
+[tool.uv]
+dev-dependencies = []
