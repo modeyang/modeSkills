@@ -32,36 +32,58 @@ agent-browser snapshot -i  # Check result
 ```bash
 # Navigation
 agent-browser open <url>              # Navigate (aliases: goto, navigate)
+agent-browser back                    # Go back
+agent-browser forward                 # Go forward
+agent-browser reload                  # Reload page
 agent-browser close                   # Close browser
 
 # Snapshot
 agent-browser snapshot -i             # Interactive elements with refs (recommended)
-agent-browser snapshot -i -C          # Include cursor-interactive elements (divs with onclick, cursor:pointer)
+agent-browser snapshot -i -c          # Compact output
 agent-browser snapshot -s "#selector" # Scope to CSS selector
 
 # Interaction (use @refs from snapshot)
 agent-browser click @e1               # Click element
+agent-browser dblclick @e1            # Double-click
 agent-browser fill @e2 "text"         # Clear and type text
 agent-browser type @e2 "text"         # Type without clearing
 agent-browser select @e1 "option"     # Select dropdown option
 agent-browser check @e1               # Check checkbox
+agent-browser uncheck @e1             # Uncheck checkbox
+agent-browser hover @e1               # Hover element
+agent-browser drag @e1 @e2            # Drag and drop
+agent-browser upload @e1 file.pdf     # Upload files
 agent-browser press Enter             # Press key
 agent-browser scroll down 500         # Scroll page
+agent-browser scrollintoview @e1      # Scroll element into view
 
 # Get information
 agent-browser get text @e1            # Get element text
+agent-browser get html @e1            # Get innerHTML
+agent-browser get value @e1           # Get input value
+agent-browser get attr @e1 href       # Get attribute
 agent-browser get url                 # Get current URL
 agent-browser get title               # Get page title
+agent-browser get count ".item"       # Count matching elements
+agent-browser get box @e1             # Get bounding box
+agent-browser get styles @e1          # Get computed styles
+
+# Check state
+agent-browser is visible @e1          # Check if visible
+agent-browser is enabled @e1          # Check if enabled
+agent-browser is checked @e1          # Check if checked
 
 # Wait
 agent-browser wait @e1                # Wait for element
-agent-browser wait --load networkidle # Wait for network idle
-agent-browser wait --url "**/page"    # Wait for URL pattern
 agent-browser wait 2000               # Wait milliseconds
+agent-browser wait --text "Success"   # Wait for text
+agent-browser wait --url "**/page"    # Wait for URL pattern
+agent-browser wait --load networkidle # Wait for network idle
 
 # Capture
 agent-browser screenshot              # Screenshot to temp dir
 agent-browser screenshot --full       # Full page screenshot
+agent-browser screenshot --annotate   # Labeled screenshot for vision models
 agent-browser pdf output.pdf          # Save as PDF
 ```
 
@@ -80,7 +102,24 @@ agent-browser click @e5
 agent-browser wait --load networkidle
 ```
 
-### Authentication with State Persistence
+### Authentication with Auth Vault
+
+```bash
+# Save credentials for a site
+agent-browser auth save myapp --url https://app.example.com --username user@example.com
+# Password will be prompted securely, or use --password-stdin
+
+# Login using saved credentials
+agent-browser auth login myapp
+
+# List saved auth profiles
+agent-browser auth list
+
+# Delete a profile
+agent-browser auth delete myapp
+```
+
+### State Persistence
 
 ```bash
 # Login once and save state
@@ -95,6 +134,9 @@ agent-browser state save auth.json
 # Reuse in future sessions
 agent-browser state load auth.json
 agent-browser open https://app.example.com/dashboard
+
+# Or use --session-name for auto-save/restore
+agent-browser --session-name myapp open https://app.example.com
 ```
 
 ### Data Extraction
@@ -122,12 +164,29 @@ agent-browser --session site2 snapshot -i
 agent-browser session list
 ```
 
+### Tabs Management
+
+```bash
+agent-browser tab                    # List tabs
+agent-browser tab new https://example.com  # New tab
+agent-browser tab 2                  # Switch to tab 2
+agent-browser tab close              # Close current tab
+```
+
 ### Visual Browser (Debugging)
 
 ```bash
 agent-browser --headed open https://example.com
 agent-browser highlight @e1          # Highlight element
 agent-browser record start demo.webm # Record session
+agent-browser record stop            # Stop recording
+```
+
+### Screenshots with Annotations
+
+```bash
+agent-browser open https://example.com
+agent-browser screenshot --annotate  # Labeled screenshot for vision models
 ```
 
 ### Local Files (PDFs, HTML)
@@ -139,11 +198,35 @@ agent-browser --allow-file-access open file:///path/to/page.html
 agent-browser screenshot output.png
 ```
 
+### Network Interception
+
+```bash
+# Block requests
+agent-browser network route "**/analytics.js" --abort
+
+# Mock API responses
+agent-browser network route "**/api/data" --body '{"result":"mocked"}'
+
+# View tracked requests
+agent-browser network requests
+agent-browser network requests --filter api
+```
+
+### Cookies and Storage
+
+```bash
+agent-browser cookies                 # Get all cookies
+agent-browser cookies set name value  # Set cookie
+agent-browser cookies clear           # Clear cookies
+agent-browser storage local           # Get localStorage
+agent-browser storage local set key value  # Set localStorage
+```
+
 ### iOS Simulator (Mobile Safari)
 
 ```bash
 # List available iOS simulators
-agent-browser device list
+agent-browser -p ios device list
 
 # Launch Safari on a specific device
 agent-browser -p ios --device "iPhone 16 Pro" open https://example.com
@@ -163,7 +246,13 @@ agent-browser -p ios close
 
 **Requirements:** macOS with Xcode, Appium (`npm install -g appium && appium driver install xcuitest`)
 
-**Real devices:** Works with physical iOS devices if pre-configured. Use `--device "<UDID>"` where UDID is from `xcrun xctrace list devices`.
+### Diff Comparisons
+
+```bash
+agent-browser diff snapshot           # Compare current vs last snapshot
+agent-browser diff screenshot --baseline baseline.png  # Compare screenshots
+agent-browser diff url https://a.com https://b.com     # Compare two pages
+```
 
 ## Ref Lifecycle (Important)
 
@@ -185,10 +274,63 @@ When refs are unavailable or unreliable, use semantic locators:
 
 ```bash
 agent-browser find text "Sign In" click
+agent-browser find text "Sign In" click --exact      # Exact match
 agent-browser find label "Email" fill "user@test.com"
 agent-browser find role button click --name "Submit"
 agent-browser find placeholder "Search" type "query"
 agent-browser find testid "submit-btn" click
+agent-browser find first ".item" click
+agent-browser find last ".item" click
+```
+
+## JavaScript Evaluation
+
+```bash
+# Simple expressions
+agent-browser eval "document.title"
+
+# Complex scripts - use base64 or stdin
+agent-browser eval -b "ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignW3NyYyo9Il9uZXh0Il0nKQ=="
+
+# Or pipe via stdin for multiline
+cat <<'EOF' | agent-browser eval --stdin
+const links = document.querySelectorAll('a');
+Array.from(links).map(a => a.href);
+EOF
+```
+
+## Debugging Tools
+
+```bash
+agent-browser console                 # View console messages
+agent-browser console --clear         # Clear console
+agent-browser errors                  # View page errors
+agent-browser errors --clear          # Clear errors
+agent-browser trace start             # Start Playwright trace
+agent-browser trace stop trace.zip    # Save trace
+agent-browser profiler start          # Start Chrome DevTools profile
+agent-browser profiler stop profile.json  # Save profile
+```
+
+## Global Options
+
+```bash
+--session <name>           Isolated session
+--profile <path>           Persistent browser profile
+--state <path>             Load storage state from JSON
+--headed                   Show browser window (not headless)
+--cdp <port>               Connect via Chrome DevTools Protocol
+--auto-connect             Auto-discover running Chrome
+--proxy <server>           Proxy server URL
+--headers <json>           HTTP headers scoped to URL's origin
+--extension <path>         Load browser extensions (repeatable)
+--ignore-https-errors      Ignore SSL certificate errors
+--allow-file-access        Allow file:// URLs
+--color-scheme dark|light  Color scheme preference
+--download-path <path>     Default download directory
+--session-name <name>      Auto-save/restore session state
+--json                     JSON output
+--debug                    Debug output
 ```
 
 ## Deep-Dive Documentation
@@ -214,4 +356,28 @@ agent-browser find testid "submit-btn" click
 ./templates/form-automation.sh https://example.com/form
 ./templates/authenticated-session.sh https://app.example.com/login
 ./templates/capture-workflow.sh https://example.com ./output
+```
+
+## Command Chaining
+
+Chain commands with `&&` in a single shell call:
+
+```bash
+agent-browser open example.com && agent-browser wait --load networkidle && agent-browser snapshot -i
+agent-browser fill @e1 "user@example.com" && agent-browser fill @e2 "pass" && agent-browser click @e3
+```
+
+## Environment Variables
+
+```bash
+AGENT_BROWSER_SESSION           # Default session name
+AGENT_BROWSER_HEADED=true       # Show browser window
+AGENT_BROWSER_PROXY             # Proxy server URL
+AGENT_BROWSER_PROFILE           # Browser profile path
+AGENT_BROWSER_STATE             # Storage state file
+AGENT_BROWSER_JSON=true         # JSON output
+AGENT_BROWSER_DEBUG=true        # Debug output
+AGENT_BROWSER_COLOR_SCHEME      # dark or light
+AGENT_BROWSER_DOWNLOAD_PATH     # Download directory
+AGENT_BROWSER_SESSION_NAME      # Auto-save session name
 ```
