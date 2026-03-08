@@ -69,6 +69,48 @@ uv run --with pandas python temp_script.py
 | **Market Timing** | `skills/MarketTimingAnalyzer` | `uv run scripts/calculate_timing_accuracy.py` |
 | **A-Stock Test** | `skills/a-stock-test-framework` | `uv run evaluate_adata.py` |
 | **Bird CLI Scripts** | `skills/bird-cli` | `uv run scripts/bookmark_analyzer.py` |
+| **Browser Cookie Helper** | `skills/browser-cookie-helper` | `uv run scripts/get_cookies.py --domain github.com` |
+
+## 🍪 Browser Cookie Helper（通用 Cookie 获取）
+
+`browser-cookie-helper` 是一个**通用 Cookie 获取技能**，其他 Skills 可以通过它获取本地浏览器的 Cookie。
+
+### 使用方式
+
+```python
+# 方式 1：直接导入
+import sys
+sys.path.insert(0, 'skills/browser-cookie-helper')
+from browser_cookie_helper import get_cookies, get_session
+
+cookies = get_cookies('github.com')  # 获取 Cookie 字典
+session = get_session('github.com')  # 获取带 Cookie 的 Session
+```
+
+```bash
+# 方式 2：CLI 调用
+python skills/browser-cookie-helper/scripts/get_cookies.py \
+  --domain bilibili.com --format json
+```
+
+### 集成到其他 Skill
+
+当一个 Skill 需要访问需要登录的网站时，可以：
+
+1. 导入 `browser_cookie_helper`
+2. 获取浏览器 Cookie
+3. 使用 Cookie 发送请求
+
+**示例（bilibili-parser）：**
+
+```python
+from browser_cookie_helper import get_cookies
+
+cookies = get_cookies('bilibili.com')
+response = requests.get('https://api.bilibili.com/x/web-interface/nav', cookies=cookies)
+```
+
+详见：`skills/browser-cookie-helper/INTEGRATION.md`
 
 ## 🤖 Agent 必备信息
 
