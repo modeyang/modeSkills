@@ -226,4 +226,5 @@ out/
 build/
 
 skills/a-stock-news-analyzer/output
+skills/notebooklm/data/
 

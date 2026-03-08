@@ -1,0 +1,19 @@
+{
+  "auto_refresh": true,
+  "refresh_interval_minutes": 30,
+  "cleanup_expired_hours": 24,
+  "cookie_dir": "~/.agents/skills/browser-cookie-helper/cookies",
+  "supported_domains": [
+    "bilibili.com",
+    "douyin.com",
+    "xiaohongshu.com",
+    "twitter.com",
+    "github.com",
+    "google.com",
+    "eastmoney.com"
+  ],
+  "default_browser": "chrome",
+  "output_format": "json",
+  "file_permissions": "0600",
+  "log_file": "~/.agents/skills/browser-cookie-helper/cookies/sync.log"
+}

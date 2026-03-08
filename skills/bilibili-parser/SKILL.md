@@ -106,6 +106,38 @@ keywords: [bilibili, b站, video, parser, download]
 pip3 install you-get
 ```
 
+## 🔐 Cookie 支持（可选）
+
+本 Skill 支持使用浏览器 Cookie 获取已登录用户的数据（收藏夹、历史记录、关注列表等）。
+
+### 启用 Cookie 支持
+
+```bash
+# 安装 browser-cookie-helper 依赖
+pip install browser-cookie3
+```
+
+### 使用示例
+
+```python
+from browser_cookie_helper import get_session
+
+# 获取带 Cookie 的 Session
+session = get_session('bilibili.com')
+
+# 获取收藏夹
+response = session.get('https://api.bilibili.com/x/v3/fav/folder/created/list-all')
+
+# 获取观看历史
+response = session.get('https://api.bilibili.com/x/v2/history')
+```
+
+### 注意事项
+
+- 首次使用需要授权 Terminal 访问浏览器数据（macOS）
+- Cookie 会过期，过期后需在浏览器重新登录
+- 请遵守 B 站服务条款，合理使用
+
 ## 注意事项
 
 - 部分视频可能需要 B 站登录状态才能下载

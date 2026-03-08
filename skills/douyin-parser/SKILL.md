@@ -127,6 +127,38 @@ keywords: [douyin, tiktok, video, parser, speech-recognition]
 - **环境变量**: `DASHSCOPE_API_KEY` - 阿里云 DashScope API 密钥
 - **配置位置**: `~/.claude/mcp.json`
 
+## 🔐 Cookie 支持（可选）
+
+本 Skill 支持使用浏览器 Cookie 获取已登录用户的数据（点赞、关注、收藏列表等）。
+
+### 启用 Cookie 支持
+
+```bash
+# 安装 browser-cookie-helper 依赖
+pip install browser-cookie3
+```
+
+### 使用示例
+
+```python
+from browser_cookie_helper import get_session
+
+# 获取带 Cookie 的 Session
+session = get_session('douyin.com')
+
+# 获取关注列表
+response = session.get('https://www.douyin.com/aweme/v1/web/user/following/list/')
+
+# 获取收藏列表
+response = session.get('https://www.douyin.com/aweme/v1/web/aweme/favorites/')
+```
+
+### 注意事项
+
+- 首次使用需要授权 Terminal 访问浏览器数据（macOS）
+- Cookie 会过期，过期后需在浏览器重新登录
+- 请遵守抖音服务条款，合理使用
+
 ## 注意事项
 
 - 语音识别默认使用 paraformer-v2 模型
