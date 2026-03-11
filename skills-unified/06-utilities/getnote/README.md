@@ -1,419 +1,200 @@
-# GetNote Knowledge Base Skill
+# Get笔记 Skill
 
-智能搜索和分析 Get 笔记知识库的 Claude Code Skill。
-
----
-
-## 🎯 功能概述
-
-这个 Skill 让你能够在 Claude Code 中：
-
-- **🔍 智能搜索**: 用自然语言搜索知识库，AI 理解你的意图并生成答案
-- **📚 原始召回**: 获取基于向量相似度的原始搜索结果
-- **🤔 深度思考**: 启用 AI 深度分析，获得更深入的洞察
-- **💬 追问对话**: 支持多轮对话，深入探索主题
-- **🔗 关联分析**: 发现不同笔记之间的关联关系
+让 AI 成为你的第二大脑。随时记录，需要时召回。
 
 ---
 
-## 📦 安装配置
+## 💡 使用场景
 
-### 1. 安装依赖
+### ✏️ 场景一：随手记录
+
+<table>
+<tr>
+<td width="33%">
+
+**通勤路上想到一个点子**
+
+> 👤 记一下笔记：支付流程可以加一个进度条，用户等待时不焦虑
+
+> 🤖 已记录，自动打上「产品优化」标签。
+
+</td>
+<td width="33%">
+
+**听播客时有感触**
+
+> 👤 刚听到一个观点挺好的，记一下笔记：好的产品是让用户少做选择，不是多做选择
+
+> 🤖 已记录。
+
+</td>
+<td width="33%">
+
+**开完会**
+
+> 👤 帮我记下刚才会上定的几件事：1. 下周三前完成设计稿 2. 找小王对接接口 3. 周五前给老板汇报进度
+
+> 🤖 已记录。
+
+</td>
+</tr>
+</table>
+
+### 🔍 场景二：要用时召回
+
+<table>
+<tr>
+<td width="33%">
+
+**写周报时**
+
+> 👤 帮我找找这周我记过的工作相关的东西
+
+> 🤖 找到 5 条相关笔记：周一你记了客户反馈的问题、周三记了技术方案讨论、周四......
+
+</td>
+<td width="33%">
+
+**被领导问到**
+
+> 👤 上次我们讨论过用户分层的事，当时怎么说的来着？
+
+> 🤖 11月8号你记过：高价值用户定义为月消费超过500元，占比约12%......
+
+</td>
+<td width="33%">
+
+**写文章找素材**
+
+> 👤 我想写篇关于做产品的文章，帮我找找我之前的相关想法
+
+> 🤖 找到 8 条相关笔记，已按时间排序整理给你。
+
+</td>
+</tr>
+</table>
+
+### 🔗 场景三：保存链接和图片
+
+<table>
+<tr>
+<td width="33%">
+
+**看到好文章**
+
+> 👤 存到笔记 https://example.com/article
+
+> 🤖 链接已提交，正在抓取分析中......
+> 
+> 🤖 搞定 ✓ 已保存：《如何做好产品设计》
+
+</td>
+<td width="33%">
+
+**拍到有用的东西**
+
+> 👤 [发送图片]
+
+> 🤖 存到笔记？
+
+> 👤 对
+
+> 🤖 搞定 ✓ 图片已保存。
+
+</td>
+<td width="33%">
+
+**探店记录**
+
+> 👤 记一下，这家店叫船歌鱼水饺，招牌是鲅鱼饺子，人均80
+
+> 🤖 已记录，打上「美食」标签。
+
+</td>
+</tr>
+</table>
+
+---
+
+## 📦 安装
+
+### 方式一：通过 ClawHub 安装（推荐）
 
 ```bash
-pip install aiohttp
+clawhub install getnote
 ```
 
-### 2. 设置环境变量
+### 方式二：让 AI 助手安装
+
+> 帮我安装 Get笔记 skill，地址是 https://github.com/iswalle/getnote-openclaw
+
+### 方式三：手动安装
 
 ```bash
-# 在 ~/.zshrc 或 ~/.bashrc 中添加
-export GETNOTE_API_KEY="your_api_key_here"
-export GETNOTE_TOPIC_ID="your_knowledge_base_id"
-
-# 重新加载配置
-source ~/.zshrc
-```
-
-### 3. 获取 API 密钥
-
-1. 访问 [Get笔记官网](https://biji.com)
-2. 进入设置 → 开发者选项
-3. 生成 API 密钥
-4. 创建知识库并获取 ID
-
----
-
-## 🚀 使用方式
-
-### 方式 1: 在 Claude Code 中自动触发
-
-直接在对话中提及关键词：
-
-```
-你: 搜索我的知识库，找关于"机器学习"的内容
-
-AI: [自动调用 Skill，返回搜索结果]
-```
-
-**触发关键词**:
-- "搜索知识库"
-- "搜索笔记"
-- "知识库"
-- "getnote"
-- "召回"
-- "笔记分析"
-
-### 方式 2: 直接使用 Python 脚本
-
-```python
-from getnote_client import search_knowledge, recall_knowledge
-import asyncio
-
-async def main():
-    # AI 智能搜索
-    result = await search_knowledge(
-        question="什么是黑洞？",
-        topic_id="your_topic_id",
-        deep_seek=True
-    )
-
-    print(result.answers)
-    print(result.deep_seek)
-
-    # 原始召回
-    results = await recall_knowledge(
-        question="机器学习",
-        topic_id="your_topic_id",
-        top_k=5
-    )
-
-    for r in results:
-        print(f"{r.title}: {r.score:.4f}")
-
-asyncio.run(main())
+mkdir -p ~/.openclaw/workspace/skills/getnotes
+cd ~/.openclaw/workspace/skills/getnotes
+curl -sL https://raw.githubusercontent.com/iswalle/getnote-openclaw/main/SKILL.md -o SKILL.md
+curl -sL https://raw.githubusercontent.com/iswalle/getnote-openclaw/main/package.json -o package.json
 ```
 
 ---
 
-## 📖 使用示例
+## 🔑 配置 API Key
 
-### 示例 1: 快速问答
+### 1. 获取凭证
 
-```python
-# 简单问题
-result = await search_knowledge(
-    question="Python 中如何处理异步任务？",
-    topic_id="your_topic_id"
-)
+前往 **[Get笔记开放平台](https://www.biji.com/openapi)** 获取：
+- **API Key**（格式：`gk_live_xxx`）
+- **Client ID**（格式：`cli_xxx`）
 
-print(result.answers)
+> 💡 需要 [Get笔记会员](https://www.biji.com/checkout?product_alias=6AydVpYeKl) 才能使用 API
+
+### 2. 配置环境变量
+
+将凭证添加到 `~/.zshrc` 或 `~/.bashrc`：
+
+```bash
+export GETNOTE_API_KEY="gk_live_xxx"
+export GETNOTE_CLIENT_ID="cli_xxx"
+export GETNOTE_OWNER_ID="ou_xxx"  # 可选，你的用户 ID，用于安全校验
 ```
 
-**输出示例**:
-```
-根据你的笔记，Python 中处理异步任务主要有以下方式：
-
-1. **asyncio 库**: 使用 async/await 语法...
-2. **concurrent.futures**: 线程池和进程池...
-3. **多线程/多进程**: threading 和 multiprocessing 模块...
-
-参考来源:
-- 《Python 并发编程实战》
-- 《异步编程最佳实践》
-```
-
-### 示例 2: 深度研究
-
-```python
-# 启用深度思考模式
-result = await search_knowledge(
-    question="分析一下深度学习在自然语言处理中的发展趋势",
-    topic_id="your_topic_id",
-    deep_seek=True
-)
-
-print(f"AI 答案:\n{result.answers}\n")
-print(f"深度思考过程:\n{result.deep_seek}")
-```
-
-### 示例 3: 追问对话
-
-```python
-# 第一轮
-result1 = await search_knowledge(
-    question="什么是 React Hooks？",
-    topic_id="your_topic_id"
-)
-
-# 第二轮追问
-result2 = await search_knowledge(
-    question="能进一步说明 useEffect 的使用场景吗？",
-    topic_id="your_topic_id",
-    history=[
-        {"role": "user", "content": "什么是 React Hooks？"},
-        {"role": "assistant", "content": result1.answers}
-    ]
-)
-```
-
-### 示例 4: 跨笔记关联分析
-
-```python
-# 先召回相关笔记
-results = await recall_knowledge(
-    question="投资策略",
-    topic_id="your_topic_id",
-    top_k=20
-)
-
-# 筛选高分结果
-high_score = [r for r in results if r.score > 0.7]
-
-# AI 分析关联
-for r in high_score:
-    analysis = await search_knowledge(
-        question=f"这篇笔记'{r.title}'的核心观点是什么？",
-        topic_id="your_topic_id"
-    )
-    print(f"📄 {r.title}")
-    print(f"💡 {analysis.answers}\n")
-```
+然后运行 `source ~/.zshrc` 或重启终端使配置生效。
 
 ---
 
-## 🎓 典型应用场景
+## 🔐 安全说明
 
-### 场景 1: 学习助手
+> ⚠️ **隐私保护**：笔记是你的私密数据，AI 会严格校验身份。
 
-**需求**: 快速查找和理解学习笔记
-
-**使用**:
-```
-你: 搜索知识库，解释什么是"闭包"
-
-AI: [从你的笔记中找到相关内容，生成易懂的解释]
-```
-
-### 场景 2: 研究支持
-
-**需求**: 对某个主题进行深入研究
-
-**使用**:
-```python
-# 召回所有相关笔记
-results = await recall_knowledge(
-    question="AI 医疗应用",
-    topic_id="...",
-    top_k=50
-)
-
-# AI 分析总结
-for r in results:
-    summary = await search_knowledge(
-        question=f"总结这篇笔记的关键发现: {r.title}",
-        topic_id="..."
-    )
-    print(f"{r.title}: {summary.answers}")
-```
-
-### 场景 3: 内容关联发现
-
-**需求**: 发现不同笔记之间的关联
-
-**使用**:
-```python
-# 分析某个主题的关联
-result = await search_knowledge(
-    question="我的笔记中关于'产品设计'的内容有哪些关联？",
-    topic_id="...",
-    deep_seek=True
-)
-
-# AI 会发现并说明关联关系
-print(result.answers)
-```
-
-### 场景 4: 知识库维护
-
-**需求**: 定期回顾和整理知识库
-
-**使用**:
-```
-你: 我的笔记中关于"Python"的内容，按主题分类总结一下
-
-AI: [召回相关笔记，自动分类并生成摘要]
-```
+- 配置 `GETNOTE_OWNER_ID` 后，只有你能操作笔记
+- 群聊中其他人无法通过 AI 读取你的笔记
+- **不要在聊天中发送 API Key**，请手动配置到环境变量
 
 ---
 
-## 💡 最佳实践
+## 🛠 支持的笔记类型
 
-### 1. 提问技巧
+| 类型 | 说明 | 支持 |
+|------|------|------|
+| `plain_text` | 纯文本笔记 | ✅ 读写 |
+| `link` | 链接笔记（自动抓取正文） | ✅ 读写 |
+| `img_text` | 图片笔记 | ✅ 读写 |
+| `audio` | 即时录音 | 📖 仅读取 |
+| `meeting` | 会议录音 | 📖 仅读取 |
+| `local_audio` | 本地音频 | 📖 仅读取 |
+| `internal_record` | 内录音频 | 📖 仅读取 |
+| `class_audio` | 课堂录音 | 📖 仅读取 |
+| `recorder_audio` | 录音卡长录 | 📖 仅读取 |
+| `recorder_flash_audio` | 录音卡闪念 | 📖 仅读取 |
 
-**✅ 好的提问**:
-- "什么是知识图谱？"
-- "如何使用 Redis 实现分布式锁？"
-- "我的笔记中关于'机器学习'的内容有哪些？"
-
-**❌ 不好的提问**:
-- "笔记"
-- "帮我找东西"
-
-### 2. 利用深度思考
-
-对于复杂问题，启用 `deep_seek=True`：
-
-```python
-result = await search_knowledge(
-    question="分析区块链技术在供应链管理中的应用",
-    topic_id="...",
-    deep_seek=True  # 复杂问题启用深度思考
-)
-```
-
-### 3. 结合召回和搜索
-
-```python
-# 先召回获取原始数据
-raw_results = await recall_knowledge(
-    question="投资策略",
-    topic_id="...",
-    top_k=30
-)
-
-# 按相似度筛选
-filtered = [r for r in raw_results if r.score > 0.6]
-
-# 再进行 AI 分析
-for r in filtered[:10]:  # 只分析前10条
-    analysis = await search_knowledge(
-        question=f"分析这篇笔记的观点: {r.title}",
-        topic_id="..."
-    )
-```
+> 💡 语音类笔记可读取 AI 摘要和转写原文，需调用详情接口获取。
 
 ---
 
-## 🔧 高级功能
+## 📜 相关链接
 
-### 自定义分析脚本
-
-创建 `scripts/my_analysis.py`:
-
-```python
-import asyncio
-from getnote_client import GetNoteKnowledgeBase
-
-async def analyze_my_notes(topic: str, topic_id: str):
-    """自定义分析逻辑"""
-
-    async with GetNoteKnowledgeBase() as kb:
-        # 召回笔记
-        results = await kb.recall(
-            question=topic,
-            topic_ids=[topic_id],
-            top_k=20
-        )
-
-        # 自定义处理
-        for r in results:
-            # 你的分析逻辑
-            pass
-
-# 使用
-asyncio.run(analyze_my_notes("机器学习", "your_topic_id"))
-```
-
-### 批量分析
-
-```python
-async def batch_analyze(topics: list, topic_id: str):
-    """批量分析多个主题"""
-
-    async with GetNoteKnowledgeBase() as kb:
-        for topic in topics:
-            result = await kb.search(
-                question=f"分析{topic}的核心概念",
-                topic_ids=[topic_id],
-                deep_seek=True
-            )
-
-            print(f"=== {topic} ===")
-            print(result.answers)
-            print()
-
-# 使用
-topics = ["机器学习", "深度学习", "强化学习"]
-await batch_analyze(topics, "your_topic_id")
-```
-
----
-
-## 📊 项目结构
-
-```
-getnote-knowledge-base/
-├── SKILL.md                  # Skill 主文档
-├── README.md                 # 本文件
-├── scripts/
-│   ├── getnote_client.py     # 核心 API 客户端
-│   └── examples/
-│       ├── basic_search.py   # 基础搜索示例
-│       ├── deep_analysis.py  # 深度分析示例
-│       └── batch_analysis.py # 批量分析示例
-├── references/
-│   └── GetNote-知识库 OpenAPI-V0.1.md  # API 参考文档
-└── examples/
-    └── use_cases.md          # 使用案例
-```
-
----
-
-## 🆘 常见问题
-
-### Q: 如何获取知识库 ID？
-
-**A**:
-1. 打开 Get笔记应用
-2. 进入知识库设置
-3. 查看知识库详情中的 ID
-
-### Q: API 调用失败怎么办？
-
-**A**: 检查以下几点：
-1. API 密钥是否正确设置
-2. 知识库 ID 是否正确
-3. 网络连接是否正常
-4. API 配额是否用完
-
-### Q: 如何提高搜索准确性？
-
-**A**:
-1. 使用清晰具体的问题
-2. 启用深度思考模式
-3. 利用追问对话
-4. 结合召回和搜索
-
----
-
-## 🔗 相关资源
-
-- **Get笔记官网**: https://biji.com
-- **API 文档**: `references/GetNote-知识库 OpenAPI-V0.1.md`
-- **技术支持**: Get笔记官方支持团队
-
----
-
-## 📝 更新日志
-
-### v1.0.0 (2025-12-25)
-- ✅ 初始版本发布
-- ✅ 支持智能搜索和召回
-- ✅ 支持深度思考模式
-- ✅ 支持追问对话
-
----
-
-**作者**: Claude Code
-**许可**: MIT License
+- [Get笔记官网](https://biji.com)
+- [开放平台](https://www.biji.com/openapi)
+- [ClawHub](https://clawhub.ai/iswalle/getnote)
+- [开通会员](https://www.biji.com/checkout?product_alias=6AydVpYeKl)

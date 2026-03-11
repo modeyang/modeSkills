@@ -1,0 +1,16 @@
+{
+  "_comment": "A 股集合竞价分析器 - 配置文件",
+  "_description": "复制此文件为 config.json 并填写实际配置",
+  
+  "jvquant_token": "",
+  "_jvquant_comment": "jvQuant Token（可选，作为 adata 的备用数据源）",
+  
+  "holdings_file": "~/.agent_tech/holdings.json",
+  "_holdings_comment": "持仓文件路径，JSON 格式：[{\"code\": \"600519\", \"name\": \"贵州茅台\", \"shares\": 100}]",
+  
+  "cache_enabled": true,
+  "_cache_comment": "是否启用缓存",
+  
+  "cache_ttl_minutes": 5,
+  "_cache_ttl_comment": "缓存有效期（分钟），竞价数据变化快，建议较短"
+}
