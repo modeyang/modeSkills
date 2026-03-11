@@ -1,104 +1,53 @@
+
 # Mode Skills
 
-Mode Skills 是一个专为 Claude Code 和类似 AI 助手设计的模块化"技能"（Skills）和自动化工具集合。每个技能都是一个独立的模块，专注于特定的领域或任务类型，旨在增强 AI 助手的特定能力。
+欢迎使用 Mode Skills 仓库。这是一个集中的 Agent Skills 管理库，旨在为 OpenClaw 等智能体框架提供标准化、分类管理的能力扩展。
 
-## 🌟 项目简介
+## 📂 项目结构
 
-本项目采用 Monorepo 结构，包含多个独立的技能模块（Skills）和 MCP (Model Context Protocol) 服务器。这些模块涵盖了金融分析、内容创作、媒体处理、知识管理等多个领域。
-
-主要特点：
-- **模块化设计**：每个技能独立封装，拥有独立的依赖管理。
-- **多语言支持**：支持 Python 和 TypeScript/JavaScript 实现的技能。
-- **MCP 集成**：提供丰富的 MCP 服务器，扩展 AI 的上下文感知和操作能力。
-
-## 📂 目录结构
-
-*   **`skills/`**: 核心技能目录。每个子目录是一个独立的技能，包含 `SKILL.md`（定义文档）和 `scripts/`（实现代码）。
-*   **`mcps/`**: MCP 服务器目录，提供标准化的模型上下文协议服务。
-*   **`agents/`**: 预定义的 AI Agent 角色和提示词模版。
-*   **`commands/`**: 命令行工具集合。
-*   **`prompts/`**: 通用的 Prompt 模板库。
+```text
+/root/modeSkills/
+├── skills-unified/          # 统一管理的 Skills 源目录，按领域分类
+│   ├── 01-investment/       # 投资理财相关 Skills
+│   ├── 02-content-extraction/ # 内容提取相关 Skills
+│   ├── 03-agent-framework/  # 智能体框架相关 Skills
+│   ├── 04-content-creation/ # 内容创作相关 Skills
+│   ├── 05-mcp-tools/        # MCP 工具相关 Skills
+│   ├── 06-utilities/        # 通用工具相关 Skills
+│   └── 07-security/         # 安全相关 Skills
+├── deploy_skills.py         # 自动化部署脚本
+└── README.md                # 本文件
+```
 
 ## 🚀 快速开始
 
-### 前置要求
+### 1. 部署 Skills
 
-*   **Python**: 建议使用 3.10+ 版本。本项目推荐使用 [uv](https://github.com/astral-sh/uv) 进行高效的 Python 依赖管理。
-*   **Node.js**: 用于运行 JavaScript/TypeScript 相关的技能和工具。
+本仓库包含一个自动化部署脚本 `deploy_skills.py`，它可以将 `skills-unified` 目录下的所有 Skills 自动软链接到全局 Skill 目录（默认为 `~/.agents/skills`），从而使这些 Skills 对所有智能体可见。
 
-### 运行 Python 技能
+**执行部署：**
 
-每个 Python 技能通常都有独立的 `pyproject.toml` 依赖配置。
+```bash
+python3 deploy_skills.py
+```
 
-1.  进入技能目录：
-    ```bash
-    cd skills/<skill-name>
-    ```
-2.  使用 `uv` 运行脚本（会自动处理依赖安装）：
-    ```bash
-    uv run scripts/main.py
-    ```
-    或者运行特定脚本：
-    ```bash
-    uv run python scripts/your_script.py
-    ```
+脚本会自动：
+1.  扫描 `skills-unified` 下的所有分类目录。
+2.  将每个 Skill 单独链接到 `~/.agents/skills/`。
+3.  跳过已存在的实体目录或同名文件，避免覆盖。
 
-### 运行 JavaScript/TypeScript 技能
+### 2. 使用 Skills
 
-1.  进入技能目录：
-    ```bash
-    cd skills/<skill-name>
-    ```
-2.  安装依赖并构建：
-    ```bash
-    npm install
-    npm run build
-    ```
+部署完成后，您的智能体（如 OpenClaw）即可直接在配置中引用这些 Skill 名称。例如，要使用 `adata` 技能，只需在配置中启用 `adata`。
 
-## 🛠️ 精选技能列表
+## 📚 Skills 列表
 
-本项目包含大量实用技能，以下是部分精选：
+有关所有可用 Skills 的详细列表和说明，请查看 [skills-unified/README.md](./skills-unified/README.md)。
 
-### 📈 金融与投资
-*   **invest-master**: 综合投资分析大师，集成市场数据与交易策略。
-*   **TechnicalAnalysisSkill**: 专业的股票技术分析指标计算（RSI, MACD, MA 等）。
-*   **MarketSentimentSkill**: 市场情绪分析工具。
-*   **jvquant**: 量化交易数据接口封装。
+## 🛠️ 开发与贡献
 
-### 📝 内容创作与处理
-*   **huashu-wechat-creation**: 微信公众号内容创作辅助工作流。
-*   **geo-article-writer**: 符合 Google E-E-A-T 原则的专业文章写作助手。
-*   **deep-reading**: 长文章深度阅读与分析框架。
-*   **flashcard-generator**: 基于认知心理学的学习闪卡生成器。
-
-### 🎥 媒体与设计
-*   **douyin-extractor**: 抖音视频内容与数据提取。
-*   **bilibili-parser**: Bilibili 视频内容解析。
-*   **frontend-design**: 现代化前端设计系统生成器。
-
-### 🧠 知识管理
-*   **obsidian-manager**: Obsidian 知识库管理与交互。
-*   **notebooklm**: Google NotebookLM 自动化交互工具。
-
-## 🔌 MCP 服务器
-
-`mcps/` 目录下提供了一系列 MCP 服务器，用于增强 AI 能力：
-
-*   **a-share-market-data**: A股实时行情、K线与资金流向数据。
-*   **a-share-fundamental**: A股基本面数据查询。
-*   **a-share-news**: 金融新闻资讯聚合。
-
-## 💻 开发指南
-
-我们欢迎贡献新的技能！
-
-1.  **创建技能**：在 `skills/` 目录下新建目录。
-2.  **定义文档**：创建 `SKILL.md`，详细描述技能的触发条件、工作流和输入输出。
-3.  **实现代码**：在 `scripts/` 目录下编写实现代码。
-4.  **依赖管理**：为 Python 项目创建 `pyproject.toml`，或为 Node 项目创建 `package.json`。
-
-详细的编码规范和开发指南，请参考 [AGENTS.md](AGENTS.md) 和 [CLAUDE.md](CLAUDE.md)。
-
-## 📄 许可证
-
-本项目采用 MIT 许可证。详见 [LICENSE](LICENSE) 文件。
+如果您想添加新的 Skill：
+1.  在 `skills-unified` 下选择合适的分类目录（或新建分类）。
+2.  创建一个新的 Skill 目录。
+3.  在该目录下添加 `SKILL.md` 描述文件和相关代码。
+4.  运行 `python3 deploy_skills.py` 进行部署。

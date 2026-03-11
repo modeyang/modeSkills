@@ -1,0 +1,11 @@
+
+[project]
+name = "china-stock-analysis"
+version = "0.1.0"
+description = "A股财务分析工具"
+requires-python = ">=3.10"
+dependencies = [
+    "akshare>=1.0.0",
+    "pandas>=2.0.0",
+    "numpy>=1.20.0"
+]
