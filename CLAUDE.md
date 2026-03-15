@@ -13,6 +13,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `stock-finance-analyze` | A股财务数据可视化分析 - Generate multi-chart financial dashboards |
 | `sector-hotness-analysis` | A股板块政策与热度分析 - Sector capital flow and policy analysis |
 | `stock_analysis_skill` | 持仓股票智能分析助手 - Portfolio analysis with trading recommendations |
+| `a-stock-analysis` | A股实时行情与分时量能分析 - Real-time quotes and intraday volume analysis |
+| `auction-analyzer` | A股集合竞价分析 - Call auction analysis for market sentiment |
+| `investment-deep-research` | 投资深度研究综合技能 - Deep research framework for industries and stocks |
+| `market-research` | 市场调研与竞品分析 - Market sizing and competitor analysis |
 | `deep-reading` | 长文深度解读综合框架 - Multi-model deep reading framework |
 | `huashu-wechat-creation` | 公众号内容创作辅助 - WeChat public account content workflow |
 | `geo-article-writer` | GEO/E-E-A-T文章写作 - Search-optimized article generation |
@@ -33,7 +37,7 @@ skill-name/
 ## Critical Constraints
 
 ### Investment-Related Skills
-- `stock_analysis_skill`, `sector-hotness-analysis`, `stock-finance-analyze`:
+- `stock_analysis_skill`, `sector-hotness-analysis`, `stock-finance-analyze`, `a-stock-analysis`, `auction-analyzer`, `investment-deep-research`:
   - Must always include investment disclaimers
   - Must cite data sources (恒生聚源数据库, akshare, etc.)
   - Must state "仅供参考，不构成投资建议"
@@ -82,6 +86,10 @@ cd skill-directory && python scripts/script_name.py
 | "分析股票财务数据" | stock-finance-analyze |
 | "分析板块热度/资金流向" | sector-hotness-analysis |
 | "分析我的持仓股票" | stock_analysis_skill |
+| "查看实时行情/分时量能" | a-stock-analysis |
+| "分析集合竞价/开盘预判" | auction-analyzer |
+| "进行行业/个股深度研究" | investment-deep-research |
+| "做市场调研/竞品分析" | market-research |
 | "深度解读一篇长文章" | deep-reading |
 | "写一篇公众号文章" | huashu-wechat-creation |
 | "写一篇SEO友好的专业文章" | geo-article-writer |
