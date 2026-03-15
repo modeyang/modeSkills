@@ -15,6 +15,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `stock_analysis_skill` | 持仓股票智能分析助手 - Portfolio analysis with trading recommendations |
 | `a-stock-analysis` | A股实时行情与分时量能分析 - Real-time quotes and intraday volume analysis |
 | `auction-analyzer` | A股集合竞价分析 - Call auction analysis for market sentiment |
+| `MX_FinData` | 全能金融数据查询 - Multi-asset financial data query (Stocks, Bonds, Indices) |
+| `MX_FinSearch` | 金融资讯与研报搜索 - Financial news, announcements, and research reports search |
+| `MX_MacroData` | 宏观经济数据查询 - Macroeconomic data query (GDP, CPI, etc.) |
+| `MX_StockPick` | 智能选股与基金筛选 - AI-powered stock and fund screening (A-share/HK/US) |
 | `investment-deep-research` | 投资深度研究综合技能 - Deep research framework for industries and stocks |
 | `market-research` | 市场调研与竞品分析 - Market sizing and competitor analysis |
 | `deep-reading` | 长文深度解读综合框架 - Multi-model deep reading framework |
@@ -37,7 +41,7 @@ skill-name/
 ## Critical Constraints
 
 ### Investment-Related Skills
-- `stock_analysis_skill`, `sector-hotness-analysis`, `stock-finance-analyze`, `a-stock-analysis`, `auction-analyzer`, `investment-deep-research`:
+- `stock_analysis_skill`, `sector-hotness-analysis`, `stock-finance-analyze`, `a-stock-analysis`, `auction-analyzer`, `investment-deep-research`, `MX_FinData`, `MX_FinSearch`, `MX_MacroData`, `MX_StockPick`:
   - Must always include investment disclaimers
   - Must cite data sources (恒生聚源数据库, akshare, etc.)
   - Must state "仅供参考，不构成投资建议"
@@ -88,6 +92,10 @@ cd skill-directory && python scripts/script_name.py
 | "分析我的持仓股票" | stock_analysis_skill |
 | "查看实时行情/分时量能" | a-stock-analysis |
 | "分析集合竞价/开盘预判" | auction-analyzer |
+| "查询股票/债券/基金详细数据" | MX_FinData |
+| "搜索最新研报/公告/财经新闻" | MX_FinSearch |
+| "查询GDP/CPI等宏观数据" | MX_MacroData |
+| "自然语言选股/选基金" | MX_StockPick |
 | "进行行业/个股深度研究" | investment-deep-research |
 | "做市场调研/竞品分析" | market-research |
 | "深度解读一篇长文章" | deep-reading |
