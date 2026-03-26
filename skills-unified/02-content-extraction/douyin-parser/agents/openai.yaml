@@ -1,0 +1,7 @@
+interface:
+  display_name: "Douyin Parse + Transcribe"
+  short_description: "Parse Douyin links and extract spoken text"
+  default_prompt: "Use $douyin-parse-transcribe to parse this Douyin link and extract any spoken text."
+
+policy:
+  allow_implicit_invocation: true

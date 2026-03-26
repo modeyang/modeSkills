@@ -1,0 +1,23 @@
+{
+  "name": "wanyi-watermark",
+  "version": "1.0.1",
+  "description": "抖音/小红书无水印视频提取与转写 CLI",
+  "entry": "video_parser.cli",
+  "type": "script",
+  "author": "wanyi (Ryan7t)",
+  "license": "Apache-2.0",
+  "dependencies": ["python3", "uv"],
+  "env": {
+    "DASHSCOPE_API_KEY": "your-api-key-here"
+  },
+  "commands": {
+    "parse-douyin": "uv run video-parser parse douyin",
+    "parse-xhs": "uv run video-parser parse xhs",
+    "transcribe-douyin": "uv run video-parser transcribe douyin"
+  },
+  "examples": [
+    "uv run video-parser parse douyin 'https://v.douyin.com/PE-eUSHiuug/'",
+    "uv run video-parser parse xhs 'https://www.xiaohongshu.com/...' --json",
+    "uv run video-parser transcribe douyin 'https://v.douyin.com/xxx/'"
+  ]
+}

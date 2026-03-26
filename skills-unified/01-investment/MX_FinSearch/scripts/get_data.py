@@ -38,9 +38,9 @@ from typing import Any
 # █████████████████████████████████████████████████████████████████████████
 
 
-EM_API_KEY = ""
+EM_API_KEY = "em_8D1cxaRszmn5n4Z4wYYsJ4NrjfKXqJrD"
 
-if not EM_API_KEY:
+if not EM_API_KEY or EM_API_KEY == "YOUR_EM_API_KEY":
     raise RuntimeError(
         """
 

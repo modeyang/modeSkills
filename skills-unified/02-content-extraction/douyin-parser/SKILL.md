@@ -1,134 +1,84 @@
 ---
-description: 抖音链接解析与语音识别工具。解析抖音分享链接获取无水印视频或图文资源，或提取视频中的语音文字内容。使用时需要 DASHSCOPE_API_KEY 环境变量已配置。
-authors: [YangGenxing]
-version: 1.0.0
-keywords: [douyin, tiktok, video, parser, speech-recognition]
+name: douyin-parse-transcribe
+description: Use when the user wants to parse a Douyin share link, extract a no-watermark video link, or transcribe Douyin speech to text. Also use when the user only sends a Douyin link with no explicit mode; default behavior is parse plus transcribe. Do not use for Xiaohongshu or generic links.
 ---
 
-# douyin-parser
+# Douyin Parse + Transcribe
 
-本 Skill 提供抖音链接解析和语音识别功能，基于 video-parser MCP 服务。
+This skill only handles Douyin.
 
-## 功能
+## When To Use
 
-1. **视频解析** - 使用 `parse_douyin_link` 获取无水印视频下载地址
-2. **图文解析** - 使用 `parse_douyin_link` 获取图文内容和图片链接
-3. **语音识别** - 使用 `extract_douyin_text` 提取视频语音文字
+Trigger this skill when the user asks to:
 
-## 使用方式
+- parse a Douyin link
+- get a no-watermark Douyin video link
+- extract Douyin caption or metadata
+- transcribe Douyin speech
+- extract Douyin spoken script or subtitles
+- handle a raw Douyin link without specifying a mode
 
-### 解析视频/图文链接
+Do not use this skill for:
 
-输入一个抖音分享链接，调用 MCP 工具解析：
+- Xiaohongshu
+- generic webpages
+- non-Douyin ASR requests
 
-```
-输入: 抖音分享链接或包含链接的文本
-调用: mcp__video-parser__parse_douyin_link
-输出: JSON格式，包含 platform, video_id, caption, url 等字段
-```
+## Default Behavior
 
-### 提取语音文字
+If the user only provides a Douyin link, run parse and transcribe together.
 
-输入一个抖音视频链接，提取视频中的语音内容：
+Mode mapping:
 
-```
-输入: 抖音视频链接
-调用: mcp__video-parser__extract_douyin_text
-输出: 视频语音的文字内容
-```
+- Parse only: `--mode parse`
+- Transcribe only: `--mode transcribe`
+- Parse + transcribe: `--mode auto`
 
-## 输出格式
+## Preferred Execution Path
 
-所有操作返回 JSON 格式结果，包含以下字段：
+Run the bundled script:
 
-### 链接解析结果
-```json
-{
-  "status": "success",
-  "type": "video",
-  "platform": "douyin",
-  "video_id": "7600044395840195886",
-  "title": "",
-  "caption": "#认知 #科普 #社会百态 #思维 #知识分享",
-  "tags": ["认知", "科普", "社会百态", "思维", "知识分享"],
-  "url": "https://aweme.snssdk.com/aweme/v1/play/?...",
-  "cover": "https://p...",
-  "images": []
-}
+```bash
+uv run --env-file .env douyin-skill --input "<douyin-link-or-share-text>" --mode auto
 ```
 
-### 语音识别结果
-```json
-{
-  "status": "success",
-  "type": "speech",
-  "platform": "douyin",
-  "video_id": "7600044395840195886",
-  "text": "提取的语音文字内容...",
-  "text_preview": "文本预览摘要..."
-}
+Optional modes:
+
+```bash
+uv run --env-file .env douyin-skill --input "<douyin-link-or-share-text>" --mode parse
+uv run --env-file .env douyin-skill --input "<douyin-link-or-share-text>" --mode transcribe
 ```
 
-## 完整调用示例
+If you want one shared tool environment across projects, install it once:
 
-### 1. 解析视频链接
-```
-输入: https://v.douyin.com/UHFzZM3Olwo/
-输出:
-{
-  "status": "success",
-  "type": "video",
-  "platform": "douyin",
-  "video_id": "7600044395840195886",
-  "title": "",
-  "caption": "#认知 #科普 #社会百态 #思维 #知识分享",
-  "tags": ["认知", "科普", "社会百态", "思维", "知识分享"],
-  "url": "https://aweme.snssdk.com/aweme/v1/play/?line=0&...",
-  "cover": "https://p...",
-  "images": []
-}
+```bash
+uv tool install --editable .
+douyin-skill --input "<douyin-link-or-share-text>" --mode auto
 ```
 
-### 2. 提取语音文字
-```
-输入: https://v.douyin.com/UHFzZM3Olwo/
-输出:
-{
-  "status": "success",
-  "type": "speech",
-  "platform": "douyin",
-  "video_id": "7600044395840195886",
-  "text": "大家要听明白一个现实啊...",
-  "text_preview": "视频讨论了达沃斯论坛信息屏蔽、种族公平政策等话题..."
-}
-```
+## Output Handling
 
-## 字段说明
+The script prints JSON. Summarize it for the user as follows:
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `status` | string | 状态: success/error |
-| `type` | string | 类型: video/speech/image |
-| `platform` | string | 平台: douyin |
-| `video_id` | string | 视频唯一标识 |
-| `source_url` | string | 原始分享链接地址 |
-| `title` | string | 视频标题（可能为空） |
-| `caption` | string | 视频配文/文案 |
-| `tags` | array | 话题标签列表 |
-| `url` | string | 无水印视频/图片下载地址 |
-| `cover` | string | 视频封面图地址 |
-| `images` | array | 图文模式的图片列表 |
-| `text` | string | 语音识别完整文字内容 |
-| `text_preview` | string | 语音文本提炼预览（约50字摘要） |
+- If `status` is `success`, provide the parsed result and transcription result if present.
+- If `status` is `partial_success`, provide the parsed result first, then clearly explain why transcription was skipped or failed.
+- If `type` is `image`, do not claim the content was transcribed.
+- If `status` is `error`, explain the error directly and briefly.
 
-## 依赖
+Preferred user-facing fields:
 
-- **MCP 服务**: video-parser (已在 mcp.json 中配置)
-- **环境变量**: `DASHSCOPE_API_KEY` - 阿里云 DashScope API 密钥
-- **配置位置**: `~/.claude/mcp.json`
+- title
+- caption
+- url
+- images
+- author_nickname
+- create_time_iso
+- text
+- transcribe_status
 
-## 注意事项
+## Notes
 
-- 语音识别默认使用 paraformer-v2 模型
-- 解析失败时可能需要检查链接有效性或登录状态
-- 大量请求可能触发平台限制，建议合理控制频率
+- `DASHSCOPE_API_KEY` is required only for transcription.
+- Prefer `uv run --env-file .env` or `uv tool install --editable .` instead of calling `.venv/bin/python` directly.
+- The runner also loads `.env` from the repository root as a fallback.
+- The underlying implementation lives in `video_parser/`.

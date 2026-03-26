@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wanyi-watermark"
+version = "1.0.1"
+description = "视频链接解析与媒体资源提取 CLI，支持抖音/小红书/通用平台"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "wanyi", email = "2368077712@qq.com"}
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "requests",
+    "dashscope",
+]
+
+[project.urls]
+Homepage = "https://github.com/Ryan7t/wanyi-watermark"
+Repository = "https://github.com/Ryan7t/wanyi-watermark"
+Issues = "https://github.com/Ryan7t/wanyi-watermark/issues"
+
+[project.scripts]
+video-parser = "video_parser.cli:main"
+wanyi-watermark = "video_parser.cli:main"
+douyin-skill = "video_parser.skill_runner:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["video_parser"]

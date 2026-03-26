@@ -35,7 +35,7 @@ import httpx
 # █████████████████████████████████████████████████████████████████████████
 
 
-EM_API_KEY = ""
+EM_API_KEY = "em_8D1cxaRszmn5n4Z4wYYsJ4NrjfKXqJrD"
 
 if not EM_API_KEY:
     raise RuntimeError(
