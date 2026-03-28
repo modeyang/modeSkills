@@ -1,0 +1,7 @@
+.env
+.venv/
+.pytest_cache/
+__pycache__/
+uv.lock
+user-data/*.json
+user-data/*.log
