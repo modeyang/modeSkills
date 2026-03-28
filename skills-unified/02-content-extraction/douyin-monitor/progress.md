@@ -108,10 +108,15 @@ python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
   - 覆盖 `phase-design` 与 `phase-0` 到 `phase-7`
   - 汇总兼容策略、已知限制和升级建议
 - Updated references in `README.md`, `task.md`, and `CHANGELOG.md` for Phase 8 closure.
+- Publish step completed (user requested):
+  - branch: `codex/douyin-monitor-phase8-release`
+  - commit: `056f6c9`
+  - PR: `https://github.com/modeyang/modeSkills/pull/1`
 
 ## Next Recommended Work
 
-1. Wait for explicit user publish instruction, then push branch / open PR.
+1. Track PR CI and review feedback on `https://github.com/modeyang/modeSkills/pull/1`.
+2. Resolve the remaining pending short links in `user-data/import-pending.json` when operationally ready.
 
 ## Session Handoff
 
@@ -121,4 +126,4 @@ If resuming later:
 2. Read `progress.md`
 3. Check `user-data/import-pending.json`
 4. Run `uv run pytest tests -q`
-5. Wait for user publish instruction, then execute Phase 8 final publish step from `task.md`
+5. Continue with PR follow-up and pending queue issue handling.

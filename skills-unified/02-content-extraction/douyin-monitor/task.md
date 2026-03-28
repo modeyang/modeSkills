@@ -88,14 +88,17 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 
 - [x] Add operator runbook for cron usage, queue cleanup, and common recovery steps
 - [x] Add release note for all completed phases
-- [ ] Push branch / open PR once user wants to publish changes (waiting for explicit user publish instruction)
+- [x] Push branch / open PR once user wants to publish changes
+  - branch: `codex/douyin-monitor-phase8-release`
+  - commit: `056f6c9`
+  - PR: `https://github.com/modeyang/modeSkills/pull/1`
 
 ## Recommended Execution Order
 
 - [x] Phase 5 first
 - [x] Phase 6 second
 - [x] Phase 7 third
-- [ ] Phase 8 last
+- [x] Phase 8 last
 
 ## Resume Checklist
 
@@ -103,4 +106,4 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 - [ ] Read `progress.md`
 - [ ] Run `uv run pytest tests -q`
 - [ ] Check `user-data/import-pending.json`
-- [ ] Continue from the first unchecked item in Phase 8
+- [ ] Continue from open issue handling (pending unresolved short links) or PR review feedback
