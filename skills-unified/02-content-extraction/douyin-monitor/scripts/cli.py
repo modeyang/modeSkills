@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""Command-line interface for douyin-monitor."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Sequence
+
+from scripts.config import load_app_config
+from scripts.douyin_client import DouyinClient
+from scripts.errors import MonitorError
+from scripts.models import RunResult
+from scripts.monitor_service import MonitorService
+from scripts.output_formatter import to_json
+from scripts.registry_store import RegistryStore
+from scripts.state_store import StateStore
+from scripts.store_utils import advisory_lock, read_json, write_json_atomic
+from scripts.video_filters import resolve_date_window
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the top-level CLI parser."""
+    parser = argparse.ArgumentParser(description="抖音博主管理与批量监控")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    blogger_parser = subparsers.add_parser("blogger", help="管理监听博主")
+    blogger_subparsers = blogger_parser.add_subparsers(dest="blogger_command", required=True)
+
+    blogger_add = blogger_subparsers.add_parser("add", help="添加监听博主")
+    blogger_add.add_argument("ref", help="博主链接或 sec_user_id")
+    blogger_add.add_argument("--alias", help="自定义别名")
+    blogger_add.add_argument("--tag", action="append", default=[], help="重复添加标签")
+
+    blogger_remove = blogger_subparsers.add_parser("remove", help="移除监听博主")
+    blogger_remove.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    blogger_list = blogger_subparsers.add_parser("list", help="列出监听博主")
+    blogger_list.add_argument("--enabled-only", action="store_true", help="仅显示启用项")
+
+    blogger_enable = blogger_subparsers.add_parser("enable", help="启用监听博主")
+    blogger_enable.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    blogger_disable = blogger_subparsers.add_parser("disable", help="禁用监听博主")
+    blogger_disable.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    blogger_import = blogger_subparsers.add_parser("import", help="从 JSON 文件导入监听博主")
+    blogger_import.add_argument("--file", required=True, help="导入文件路径")
+    blogger_import.add_argument("--replace", action="store_true", help="先清空注册表再导入")
+    blogger_import.add_argument("--pending-file", help="导入失败待处理队列文件路径")
+
+    blogger_export = blogger_subparsers.add_parser("export", help="导出监听博主到 JSON 文件")
+    blogger_export.add_argument("--file", required=True, help="导出文件路径")
+
+    blogger_pending = blogger_subparsers.add_parser("pending", help="查看导入待处理队列")
+    blogger_pending_subparsers = blogger_pending.add_subparsers(dest="pending_command", required=True)
+
+    blogger_pending_list = blogger_pending_subparsers.add_parser("list", help="列出待处理短链")
+    blogger_pending_list.add_argument("--pending-file", help="待处理队列文件路径")
+
+    blogger_retry_pending = blogger_subparsers.add_parser("retry-pending", help="重试导入待处理短链")
+    blogger_retry_pending.add_argument("--pending-file", help="待处理队列文件路径")
+
+    state_parser = subparsers.add_parser("state", help="查看或清理监控状态")
+    state_subparsers = state_parser.add_subparsers(dest="state_command", required=True)
+
+    state_show = state_subparsers.add_parser("show", help="查看监控状态")
+    state_show.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+
+    state_clear = state_subparsers.add_parser("clear", help="清理监控状态")
+    state_clear.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+    state_clear.add_argument("--all", action="store_true", help="清空所有状态")
+
+    state_migrate = state_subparsers.add_parser("migrate", help="迁移旧版状态字段到新版结构")
+    state_migrate.add_argument("--apply", action="store_true", help="实际写回迁移结果")
+
+    state_normalize = state_subparsers.add_parser("normalize-keys", help="将状态键标准化为 blogger_id")
+    state_normalize.add_argument("--apply", action="store_true", help="实际写回标准化结果")
+
+    monitor_parser = subparsers.add_parser("monitor", help="执行批量监控")
+    monitor_subparsers = monitor_parser.add_subparsers(dest="monitor_command", required=True)
+
+    latest = monitor_subparsers.add_parser("latest", help="检查最新作品")
+    _add_monitor_selection_args(latest)
+    latest.add_argument("--dry-run", action="store_true", help="只检查，不更新状态")
+
+    date_parser = monitor_subparsers.add_parser("date", help="检查指定日期的作品")
+    _add_monitor_selection_args(date_parser)
+    date_parser.add_argument("--date", required=True, help="日期，格式 YYYY-MM-DD")
+
+    range_parser = monitor_subparsers.add_parser("range", help="检查日期范围内的作品")
+    _add_monitor_selection_args(range_parser)
+    range_parser.add_argument("--start", required=True, help="开始日期，格式 YYYY-MM-DD")
+    range_parser.add_argument("--end", required=True, help="结束日期，格式 YYYY-MM-DD")
+
+    return parser
+
+
+def _add_monitor_selection_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--all", action="store_true", help="检查所有启用的博主")
+    parser.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+    parser.add_argument("--ref", action="append", default=[], help="直接传入链接或 sec_user_id，不写入注册表")
+
+
+def _build_runtime():
+    config = load_app_config()
+    registry_store = RegistryStore(config.registry_file)
+    state_store = StateStore(config.state_file)
+    client = DouyinClient(
+        cookie=config.cookie,
+        user_agent=config.user_agent,
+        timeout=config.request_timeout_seconds,
+    )
+    service = MonitorService(
+        config=config,
+        registry_store=registry_store,
+        state_store=state_store,
+        douyin_client=client,
+    )
+    return config, registry_store, state_store, client, service
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and print JSON output to stdout."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        config, registry_store, state_store, client, service = _build_runtime()
+
+        if args.command == "blogger":
+            if args.blogger_command == "add":
+                blogger_id = client.resolve_blogger_id(args.ref)
+                alias = args.alias or blogger_id
+                record = registry_store.add(
+                    blogger_id=blogger_id,
+                    alias=alias,
+                    source_ref=args.ref,
+                    tags=args.tag,
+                )
+                print(to_json({"status": "success", "blogger": record.to_dict()}))
+                return 0
+
+            if args.blogger_command == "remove":
+                removed = registry_store.remove(args.key)
+                print(to_json({"status": "success", "removed": removed.to_dict()}))
+                return 0
+
+            if args.blogger_command == "list":
+                bloggers = registry_store.list(enabled_only=args.enabled_only)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "total_bloggers": len(bloggers),
+                            "bloggers": [blogger.to_dict() for blogger in bloggers],
+                        }
+                    )
+                )
+                return 0
+
+            if args.blogger_command == "enable":
+                enabled = registry_store.set_enabled(args.key, True)
+                print(to_json({"status": "success", "blogger": enabled.to_dict()}))
+                return 0
+
+            if args.blogger_command == "disable":
+                disabled = registry_store.set_enabled(args.key, False)
+                print(to_json({"status": "success", "blogger": disabled.to_dict()}))
+                return 0
+
+            if args.blogger_command == "import":
+                summary = _import_bloggers_from_file(
+                    file_path=Path(args.file),
+                    replace=args.replace,
+                    registry_store=registry_store,
+                    client=client,
+                    pending_file=Path(args.pending_file) if args.pending_file else config.pending_imports_file,
+                )
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+            if args.blogger_command == "export":
+                export_path = Path(args.file)
+                exported = registry_store.export()
+                write_json_atomic(export_path, exported)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "file": str(export_path),
+                            "total_bloggers": len(exported),
+                        }
+                    )
+                )
+                return 0
+
+            if args.blogger_command == "pending":
+                pending_file = Path(args.pending_file) if args.pending_file else config.pending_imports_file
+                if args.pending_command == "list":
+                    pending_items = _read_pending_items(pending_file)
+                    print(
+                        to_json(
+                            {
+                                "status": "success",
+                                "pending_file": str(pending_file),
+                                "total_pending": len(pending_items),
+                                "items": pending_items,
+                            }
+                        )
+                    )
+                    return 0
+
+            if args.blogger_command == "retry-pending":
+                pending_file = Path(args.pending_file) if args.pending_file else config.pending_imports_file
+                summary = _retry_pending_items(
+                    pending_file=pending_file,
+                    registry_store=registry_store,
+                    client=client,
+                )
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+        if args.command == "state":
+            if args.state_command == "show":
+                filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "total_bloggers": len(filtered_state),
+                            "state": filtered_state,
+                        }
+                    )
+                )
+                return 0
+
+            if args.state_command == "clear":
+                if args.all:
+                    state_store.clear()
+                    print(to_json({"status": "success", "cleared_all": True, "cleared": []}))
+                    return 0
+                if not args.blogger:
+                    raise MonitorError("invalid_input", "Use --all or pass at least one --blogger.")
+
+                cleared: list[str] = []
+                for key in args.blogger:
+                    blogger_id = _resolve_state_key(key, registry_store)
+                    state_store.clear(blogger_id)
+                    cleared.append(blogger_id)
+                print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
+                return 0
+
+            if args.state_command == "migrate":
+                summary = state_store.migrate_legacy(apply=args.apply)
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+            if args.state_command == "normalize-keys":
+                summary = state_store.normalize_keys(
+                    resolve_key=lambda key: _resolve_canonical_state_key(key, registry_store, client),
+                    apply=args.apply,
+                )
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+        if args.command == "monitor":
+            if args.monitor_command == "latest":
+                result = service.monitor_latest(
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                    dry_run=args.dry_run,
+                )
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+            if args.monitor_command == "date":
+                start_date, end_date = resolve_date_window(date_str=args.date)
+                result = service.monitor_range(
+                    start_date=start_date,
+                    end_date=end_date,
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                )
+                result.mode = "date"
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+            if args.monitor_command == "range":
+                start_date, end_date = resolve_date_window(
+                    start_str=args.start,
+                    end_str=args.end,
+                )
+                result = service.monitor_range(
+                    start_date=start_date,
+                    end_date=end_date,
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                )
+                result.mode = "range"
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+        raise MonitorError("invalid_input", "Unsupported command combination.")
+    except MonitorError as exc:
+        print(to_json({"status": "error", "error": exc.to_dict()}))
+        return 1
+
+
+def _run_result_to_dict(run_result: RunResult) -> dict:
+    return run_result.to_dict()
+
+
+def _resolve_state_key(key: str, registry_store: RegistryStore) -> str:
+    record = registry_store.find(key)
+    if record is not None:
+        return record.blogger_id
+    return key
+
+
+def _filter_state(
+    state: dict[str, dict[str, object]],
+    registry_store: RegistryStore,
+    blogger_keys: list[str],
+) -> dict[str, dict[str, object]]:
+    if not blogger_keys:
+        return state
+
+    filtered: dict[str, dict[str, object]] = {}
+    for key in blogger_keys:
+        blogger_id = _resolve_state_key(key, registry_store)
+        if blogger_id in state:
+            filtered[blogger_id] = state[blogger_id]
+    return filtered
+
+
+def _import_bloggers_from_file(
+    *,
+    file_path: Path,
+    replace: bool,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+    pending_file: Path | None,
+) -> dict[str, object]:
+    if not file_path.exists():
+        raise MonitorError("invalid_input", f"Import file not found: {file_path}")
+
+    with open(file_path, "r", encoding="utf-8") as file_obj:
+        payload = json.load(file_obj)
+    if not isinstance(payload, list):
+        raise MonitorError("invalid_input", "Import file must be a JSON array.")
+
+    resolved_items: list[dict[str, object]] = []
+    errors: list[dict[str, str]] = []
+    pending: list[dict[str, str]] = []
+
+    for idx, item in enumerate(payload):
+        try:
+            ref, alias, tags, enabled = _parse_import_item(item)
+            blogger_id = client.resolve_blogger_id(ref)
+            resolved_items.append(
+                {
+                    "blogger_id": blogger_id,
+                    "alias": alias or blogger_id,
+                    "source_ref": ref,
+                    "tags": tags,
+                    "enabled": enabled,
+                }
+            )
+        except MonitorError as exc:
+            errors.append(
+                {
+                    "index": str(idx),
+                    "code": exc.code,
+                    "message": exc.message,
+                }
+            )
+            if _should_queue_pending(item, exc):
+                pending.append(
+                    {
+                        "index": str(idx),
+                        "ref": _extract_import_ref(item),
+                        "code": exc.code,
+                        "message": exc.message,
+                    }
+                )
+
+    import_result = registry_store.import_batch(resolved_items, replace=replace)
+
+    pending_written = 0
+    if pending_file is not None and pending:
+        pending_written = _append_pending_items(pending_file, pending)
+
+    return {
+        "file": str(file_path),
+        "replace_mode": replace,
+        "total_items": len(payload),
+        "imported": import_result["imported"],
+        "skipped": import_result["skipped"],
+        "pending_written": pending_written,
+        "pending_file": str(pending_file) if pending_file is not None else None,
+        "errors": errors,
+    }
+
+
+def _parse_import_item(item: object) -> tuple[str, str | None, list[str], bool]:
+    if isinstance(item, str):
+        return item, None, [], True
+    if not isinstance(item, dict):
+        raise MonitorError("invalid_input", "Import item must be a string or object.")
+
+    ref = item.get("ref") or item.get("source_ref") or item.get("blogger_id")
+    if not isinstance(ref, str) or not ref.strip():
+        raise MonitorError("invalid_input", "Import item is missing ref/source_ref/blogger_id.")
+
+    alias = item.get("alias")
+    if alias is not None and not isinstance(alias, str):
+        raise MonitorError("invalid_input", "alias must be a string.")
+
+    tags = item.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise MonitorError("invalid_input", "tags must be an array of strings.")
+
+    enabled = item.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise MonitorError("invalid_input", "enabled must be true or false.")
+
+    return ref.strip(), alias.strip() if isinstance(alias, str) else None, tags, enabled
+
+
+def _extract_import_ref(item: object) -> str:
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        ref = item.get("ref") or item.get("source_ref") or item.get("blogger_id")
+        if isinstance(ref, str):
+            return ref
+    return ""
+
+
+def _should_queue_pending(item: object, exc: MonitorError) -> bool:
+    ref = _extract_import_ref(item)
+    if not ref.startswith("http"):
+        return False
+    return exc.code in {"invalid_input", "network_error"}
+
+
+def _append_pending_items(file_path: Path, items: list[dict[str, str]]) -> int:
+    lock_path = _pending_lock_path(file_path)
+    with advisory_lock(lock_path):
+        existing = _read_pending_items_unlocked(file_path)
+        existing_refs = {entry.get("ref") for entry in existing if isinstance(entry, dict)}
+        appended = 0
+        for item in items:
+            ref = item.get("ref")
+            if not ref or ref in existing_refs:
+                continue
+            existing.append(item)
+            existing_refs.add(ref)
+            appended += 1
+        write_json_atomic(file_path, existing)
+    return appended
+
+
+def _read_pending_items(file_path: Path) -> list[dict[str, str]]:
+    with advisory_lock(_pending_lock_path(file_path)):
+        return _read_pending_items_unlocked(file_path)
+
+
+def _write_pending_items(file_path: Path, items: list[dict[str, str]]) -> None:
+    with advisory_lock(_pending_lock_path(file_path)):
+        write_json_atomic(file_path, items)
+
+
+def _retry_pending_items(
+    *,
+    pending_file: Path,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+) -> dict[str, object]:
+    pending_items = _read_pending_items(pending_file)
+    pending_refs = {item.get("ref", "") for item in pending_items if isinstance(item, dict)}
+    remaining: list[dict[str, str]] = []
+    retried = 0
+    resolved = 0
+    skipped = 0
+
+    for item in pending_items:
+        ref = item.get("ref", "")
+        if not ref:
+            skipped += 1
+            continue
+        retried += 1
+        try:
+            blogger_id = client.resolve_blogger_id(ref)
+            try:
+                registry_store.add(
+                    blogger_id=blogger_id,
+                    alias=blogger_id,
+                    source_ref=ref,
+                    tags=[],
+                )
+            except MonitorError as exc:
+                if exc.code not in {"duplicate_alias", "duplicate_blogger"}:
+                    raise
+            resolved += 1
+        except MonitorError as exc:
+            updated_item = dict(item)
+            updated_item["code"] = exc.code
+            updated_item["message"] = exc.message
+            remaining.append(updated_item)
+
+    remaining = _prune_pending_items_with_registry(remaining, registry_store)
+    final_pending_count = len(remaining)
+    with advisory_lock(_pending_lock_path(pending_file)):
+        latest_pending = _read_pending_items_unlocked(pending_file)
+        carry_over = [
+            item
+            for item in latest_pending
+            if isinstance(item, dict) and item.get("ref", "") not in pending_refs
+        ]
+        final_items = _prune_pending_items_with_registry(remaining + carry_over, registry_store)
+        _write_pending_items_unlocked(pending_file, final_items)
+        final_pending_count = len(final_items)
+
+    return {
+        "pending_file": str(pending_file),
+        "retried": retried,
+        "resolved": resolved,
+        "remaining": final_pending_count,
+        "skipped": skipped,
+    }
+
+
+def _pending_lock_path(file_path: Path) -> Path:
+    return file_path.with_suffix(file_path.suffix + ".lock")
+
+
+def _read_pending_items_unlocked(file_path: Path) -> list[dict[str, str]]:
+    data = read_json(file_path, [])
+    if not isinstance(data, list):
+        write_json_atomic(file_path, [])
+        return []
+    normalized = [item for item in data if isinstance(item, dict)]
+    if len(normalized) != len(data):
+        write_json_atomic(file_path, normalized)
+    return normalized
+
+
+def _write_pending_items_unlocked(file_path: Path, items: list[dict[str, str]]) -> None:
+    write_json_atomic(file_path, items)
+
+
+def _prune_pending_items_with_registry(
+    items: list[dict[str, str]],
+    registry_store: RegistryStore,
+) -> list[dict[str, str]]:
+    pruned: list[dict[str, str]] = []
+    for item in items:
+        ref = item.get("ref", "")
+        if ref and registry_store.find(ref) is not None:
+            continue
+        pruned.append(item)
+    return pruned
+
+
+def _resolve_canonical_state_key(
+    key: str,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+) -> str | None:
+    record = registry_store.find(key)
+    if record is not None:
+        return record.blogger_id
+    if not key.startswith("http"):
+        return key
+    try:
+        return client.resolve_blogger_id(key)
+    except MonitorError:
+        return None
