@@ -112,3 +112,61 @@ def test_cli_monitor_latest_supports_direct_ref(monkeypatch, tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["summary"]["new_videos"] == 1
     assert output["bloggers"][0]["blogger_id"] == "MS4w.direct"
+
+
+def test_cli_blogger_import_and_export(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+    monkeypatch.setattr(
+        cli.DouyinClient,
+        "resolve_blogger_id",
+        lambda self, ref: "MS4w.imported" if "one" in ref else "MS4w.imported.two",
+    )
+
+    import_file = tmp_path / "import.json"
+    import_file.write_text(
+        json.dumps(
+            [
+                "https://v.douyin.com/one/",
+                {"ref": "https://v.douyin.com/two/", "alias": "two", "enabled": False},
+                "https://v.douyin.com/one/"
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.run_cli(["blogger", "import", "--file", str(import_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["imported"] == 2
+    assert output["skipped"] == 1
+
+    export_file = tmp_path / "export.json"
+    exit_code = cli.run_cli(["blogger", "export", "--file", str(export_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["total_bloggers"] == 2
+
+    exported = json.loads(export_file.read_text(encoding="utf-8"))
+    assert len(exported) == 2
+
+
+def test_cli_state_migrate(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+    state_file = tmp_path / "user-data" / "state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps(
+            {"MS4w.test": {"last_video_id": "video-1", "last_check": "2026-03-28T12:00:00+08:00"}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.run_cli(["state", "migrate", "--apply"])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["changed_entries"] == 1
+    assert output["applied"] is True

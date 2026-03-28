@@ -35,6 +35,12 @@ class RegistryStore:
         with open(self.file_path, "w", encoding="utf-8") as file_obj:
             json.dump([record.to_dict() for record in records], file_obj, ensure_ascii=False, indent=2)
 
+    def clear(self) -> None:
+        self._write([])
+
+    def export(self) -> list[dict]:
+        return [record.to_dict() for record in self._read()]
+
     def list(self, *, enabled_only: bool = False) -> list[BloggerRecord]:
         records = self._read()
         if enabled_only:

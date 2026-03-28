@@ -24,6 +24,10 @@ python scripts/main.py blogger add "https://v.douyin.com/xxx/" --alias techalpha
 # 列出监听博主
 python scripts/main.py blogger list
 
+# 批量导入 / 导出监听博主
+python scripts/main.py blogger import --file ./bloggers-import.json
+python scripts/main.py blogger export --file ./bloggers-export.json
+
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
 python scripts/main.py blogger enable techalpha
@@ -31,6 +35,7 @@ python scripts/main.py blogger enable techalpha
 # 查看或清理状态
 python scripts/main.py state show
 python scripts/main.py state clear --blogger techalpha
+python scripts/main.py state migrate --apply
 
 # 监控所有启用博主的最新作品
 python scripts/main.py monitor latest --all
@@ -129,6 +134,10 @@ python3 scripts/main.py --help
 uv run pytest tests -q
 python3 -m py_compile scripts/*.py tests/*.py
 ```
+
+## 变更记录
+
+- 分阶段变更记录见 `CHANGELOG.md`
 
 ## 过渡说明
 

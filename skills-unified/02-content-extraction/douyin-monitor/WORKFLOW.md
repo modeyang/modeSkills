@@ -136,6 +136,9 @@ export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
 ```bash
 python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger add <博主链接> --alias techalpha
 python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger add <博主链接> --alias macroview
+
+# 或从文件导入
+python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger import --file ./bloggers-import.json
 ```
 
 ### 3. 设置定时任务

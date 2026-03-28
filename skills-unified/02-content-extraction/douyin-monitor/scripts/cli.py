@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 from typing import Sequence
 
 from scripts.config import load_app_config
@@ -44,6 +46,13 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_disable = blogger_subparsers.add_parser("disable", help="禁用监听博主")
     blogger_disable.add_argument("key", help="alias、blogger_id 或 source_ref")
 
+    blogger_import = blogger_subparsers.add_parser("import", help="从 JSON 文件导入监听博主")
+    blogger_import.add_argument("--file", required=True, help="导入文件路径")
+    blogger_import.add_argument("--replace", action="store_true", help="先清空注册表再导入")
+
+    blogger_export = blogger_subparsers.add_parser("export", help="导出监听博主到 JSON 文件")
+    blogger_export.add_argument("--file", required=True, help="导出文件路径")
+
     state_parser = subparsers.add_parser("state", help="查看或清理监控状态")
     state_subparsers = state_parser.add_subparsers(dest="state_command", required=True)
 
@@ -53,6 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
     state_clear = state_subparsers.add_parser("clear", help="清理监控状态")
     state_clear.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
     state_clear.add_argument("--all", action="store_true", help="清空所有状态")
+
+    state_migrate = state_subparsers.add_parser("migrate", help="迁移旧版状态字段到新版结构")
+    state_migrate.add_argument("--apply", action="store_true", help="实际写回迁移结果")
 
     monitor_parser = subparsers.add_parser("monitor", help="执行批量监控")
     monitor_subparsers = monitor_parser.add_subparsers(dest="monitor_command", required=True)
@@ -147,6 +159,32 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 print(to_json({"status": "success", "blogger": disabled.to_dict()}))
                 return 0
 
+            if args.blogger_command == "import":
+                summary = _import_bloggers_from_file(
+                    file_path=Path(args.file),
+                    replace=args.replace,
+                    registry_store=registry_store,
+                    client=client,
+                )
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+            if args.blogger_command == "export":
+                export_path = Path(args.file)
+                export_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(export_path, "w", encoding="utf-8") as file_obj:
+                    json.dump(registry_store.export(), file_obj, ensure_ascii=False, indent=2)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "file": str(export_path),
+                            "total_bloggers": len(registry_store.list()),
+                        }
+                    )
+                )
+                return 0
+
         if args.command == "state":
             if args.state_command == "show":
                 filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
@@ -175,6 +213,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     state_store.clear(blogger_id)
                     cleared.append(blogger_id)
                 print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
+                return 0
+
+            if args.state_command == "migrate":
+                summary = state_store.migrate_legacy(apply=args.apply)
+                print(to_json({"status": "success", **summary}))
                 return 0
 
         if args.command == "monitor":
@@ -248,3 +291,89 @@ def _filter_state(
         if blogger_id in state:
             filtered[blogger_id] = state[blogger_id]
     return filtered
+
+
+def _import_bloggers_from_file(
+    *,
+    file_path: Path,
+    replace: bool,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+) -> dict[str, object]:
+    if not file_path.exists():
+        raise MonitorError("invalid_input", f"Import file not found: {file_path}")
+
+    with open(file_path, "r", encoding="utf-8") as file_obj:
+        payload = json.load(file_obj)
+    if not isinstance(payload, list):
+        raise MonitorError("invalid_input", "Import file must be a JSON array.")
+
+    if replace:
+        registry_store.clear()
+
+    imported = 0
+    skipped = 0
+    errors: list[dict[str, str]] = []
+
+    for idx, item in enumerate(payload):
+        try:
+            ref, alias, tags, enabled = _parse_import_item(item)
+            blogger_id = client.resolve_blogger_id(ref)
+            effective_alias = alias or blogger_id
+            try:
+                record = registry_store.add(
+                    blogger_id=blogger_id,
+                    alias=effective_alias,
+                    source_ref=ref,
+                    tags=tags,
+                )
+                if not enabled:
+                    registry_store.set_enabled(record.alias, False)
+                imported += 1
+            except MonitorError as exc:
+                if exc.code in {"duplicate_alias", "duplicate_blogger"}:
+                    skipped += 1
+                else:
+                    raise
+        except MonitorError as exc:
+            errors.append(
+                {
+                    "index": str(idx),
+                    "code": exc.code,
+                    "message": exc.message,
+                }
+            )
+
+    return {
+        "file": str(file_path),
+        "replace_mode": replace,
+        "total_items": len(payload),
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors,
+    }
+
+
+def _parse_import_item(item: object) -> tuple[str, str | None, list[str], bool]:
+    if isinstance(item, str):
+        return item, None, [], True
+    if not isinstance(item, dict):
+        raise MonitorError("invalid_input", "Import item must be a string or object.")
+
+    ref = item.get("ref") or item.get("source_ref") or item.get("blogger_id")
+    if not isinstance(ref, str) or not ref.strip():
+        raise MonitorError("invalid_input", "Import item is missing ref/source_ref/blogger_id.")
+
+    alias = item.get("alias")
+    if alias is not None and not isinstance(alias, str):
+        raise MonitorError("invalid_input", "alias must be a string.")
+
+    tags = item.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise MonitorError("invalid_input", "tags must be an array of strings.")
+
+    enabled = item.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise MonitorError("invalid_input", "enabled must be true or false.")
+
+    return ref.strip(), alias.strip() if isinstance(alias, str) else None, tags, enabled

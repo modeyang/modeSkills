@@ -53,6 +53,27 @@ class StateStore:
             for blogger_id, entry in self._read().items()
         }
 
+    def migrate_legacy(self, *, apply: bool = False) -> dict[str, object]:
+        """Normalize legacy state keys and optionally write back to disk."""
+        original = self._read()
+        migrated = {
+            blogger_id: self._normalize_entry(entry)
+            for blogger_id, entry in original.items()
+        }
+        changed_ids = [
+            blogger_id
+            for blogger_id, entry in original.items()
+            if migrated.get(blogger_id) != entry
+        ]
+        if apply and changed_ids:
+            self._write(migrated)
+        return {
+            "total_entries": len(original),
+            "changed_entries": len(changed_ids),
+            "changed_blogger_ids": changed_ids,
+            "applied": apply,
+        }
+
     def clear(self, blogger_id: str | None = None) -> None:
         if blogger_id is None:
             self._write({})

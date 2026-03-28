@@ -34,6 +34,10 @@ python scripts/main.py blogger remove techalpha
 # 查看监听列表
 python scripts/main.py blogger list
 
+# 批量导入 / 导出监听博主
+python scripts/main.py blogger import --file ./bloggers-import.json
+python scripts/main.py blogger export --file ./bloggers-export.json
+
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
 python scripts/main.py blogger enable techalpha
@@ -41,6 +45,7 @@ python scripts/main.py blogger enable techalpha
 # 查看 / 清理状态
 python scripts/main.py state show
 python scripts/main.py state clear --blogger techalpha
+python scripts/main.py state migrate --apply
 ```
 
 ### 监控用法

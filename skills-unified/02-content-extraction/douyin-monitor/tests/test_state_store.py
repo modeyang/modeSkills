@@ -31,3 +31,19 @@ def test_state_store_reads_legacy_keys(tmp_path):
     entry = store.get("blogger-1")
     assert entry["last_seen_video_id"] == "video-1"
     assert entry["last_checked_at"] == "2026-03-28T12:00:00+08:00"
+
+
+def test_state_store_migrate_legacy_apply(tmp_path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        '{"blogger-1":{"last_video_id":"video-1","last_check":"2026-03-28T12:00:00+08:00"}}',
+        encoding="utf-8",
+    )
+    store = StateStore(state_path)
+
+    summary = store.migrate_legacy(apply=True)
+    assert summary["changed_entries"] == 1
+    assert summary["applied"] is True
+
+    migrated = store.get("blogger-1")
+    assert migrated["last_seen_video_id"] == "video-1"

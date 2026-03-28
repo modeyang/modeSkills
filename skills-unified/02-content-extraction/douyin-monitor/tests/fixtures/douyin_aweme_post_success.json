@@ -1,0 +1,30 @@
+{
+  "aweme_list": [
+    {
+      "aweme_id": "7613688746688449819",
+      "desc": "视频标题 A",
+      "create_time": 1772700060,
+      "share_url": "https://www.iesdouyin.com/share/video/7613688746688449819",
+      "video": {
+        "cover": {
+          "url_list": [
+            "https://p3-sign.douyinpic.com/cover-a.webp"
+          ]
+        }
+      }
+    },
+    {
+      "aweme_id": "7613688746688449820",
+      "desc": "视频标题 B",
+      "create_time": 1772600000,
+      "share_url": "https://www.iesdouyin.com/share/video/7613688746688449820",
+      "video": {
+        "cover": {
+          "url_list": [
+            "https://p3-sign.douyinpic.com/cover-b.webp"
+          ]
+        }
+      }
+    }
+  ]
+}

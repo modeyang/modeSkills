@@ -30,7 +30,7 @@ class DouyinClient:
         if not url_or_id.startswith("http"):
             return url_or_id
 
-        match = re.search(r"/user/([a-zA-Z0-9_-]+)", url_or_id)
+        match = re.search(r"/user/([^/?]+)", url_or_id)
         if match:
             return match.group(1)
 
@@ -39,7 +39,7 @@ class DouyinClient:
         except requests.RequestException as exc:
             raise MonitorError("network_error", f"Failed to resolve blogger url: {exc}") from exc
 
-        match = re.search(r"/user/([a-zA-Z0-9_-]+)", response.url)
+        match = re.search(r"/user/([^/?]+)", response.url)
         if match:
             return match.group(1)
 
