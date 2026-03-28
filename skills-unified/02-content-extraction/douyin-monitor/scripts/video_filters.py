@@ -11,6 +11,10 @@ from scripts.errors import MonitorError
 from scripts.models import VideoRecord
 
 
+def _video_sort_key(video: VideoRecord) -> int:
+    return video.create_time if isinstance(video.create_time, int) else 0
+
+
 def parse_date(date_str: str) -> datetime:
     """Parse a supported date string."""
     for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y%m%d", "%Y-%m-%d %H:%M:%S"):
@@ -60,11 +64,12 @@ def filter_videos_by_range(
 
 def detect_new_videos(videos: list[VideoRecord], last_seen_video_id: str | None) -> list[VideoRecord]:
     """Return videos published after the stored checkpoint."""
+    ordered_videos = sorted(videos, key=_video_sort_key, reverse=True)
     if not last_seen_video_id:
-        return list(videos[:1]) if videos else []
+        return list(ordered_videos[:1]) if ordered_videos else []
 
     new_videos: list[VideoRecord] = []
-    for video in videos:
+    for video in ordered_videos:
         if video.video_id == last_seen_video_id:
             break
         new_videos.append(video)
