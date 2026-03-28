@@ -16,6 +16,12 @@ from scripts.state_store import StateStore
 from scripts.video_filters import detect_new_videos, filter_videos_by_range
 
 
+def _latest_video_by_create_time(videos):
+    if not videos:
+        return None
+    return max(videos, key=lambda video: video.create_time if isinstance(video.create_time, int) else 0)
+
+
 class MonitorService:
     """Coordinate registry selection, fetching, filtering, and state updates."""
 
@@ -117,10 +123,11 @@ class MonitorService:
             previous_state = self.state_store.get(blogger.blogger_id)
             new_videos = detect_new_videos(videos, previous_state.get("last_seen_video_id"))
             state = {}
-            if videos:
+            latest_video = _latest_video_by_create_time(videos)
+            if latest_video is not None:
                 state = self.state_store.update_latest(
                     blogger.blogger_id,
-                    videos[0],
+                    latest_video,
                     dry_run=dry_run,
                 )
             return BloggerResult(
