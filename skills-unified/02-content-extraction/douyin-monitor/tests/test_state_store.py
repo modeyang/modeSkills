@@ -1,3 +1,6 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+
 from scripts.models import VideoRecord
 from scripts.state_store import StateStore
 
@@ -66,3 +69,37 @@ def test_state_store_normalize_keys_apply(tmp_path):
     state = store.list_all()
     assert "MS4w.normalized" in state
     assert "https://v.douyin.com/foo/" not in state
+
+
+def test_state_store_recovers_corrupted_json(tmp_path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text("{bad json", encoding="utf-8")
+
+    store = StateStore(state_path)
+    assert store.list_all() == {}
+    assert json.loads(state_path.read_text(encoding="utf-8")) == {}
+    assert len(list(tmp_path.glob("state.json.corrupt.*"))) == 1
+
+
+def test_state_store_concurrent_update_stress(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+
+    def worker(index: int) -> None:
+        blogger_id = f"blogger-{index % 12}"
+        video = VideoRecord(
+            video_id=f"video-{index}",
+            title="stress",
+            create_time=1700000000 + index,
+            share_url=f"https://example.com/{index}",
+        )
+        store.update_latest(blogger_id, video, dry_run=False)
+        assert store.get(blogger_id).get("last_seen_video_id") is not None
+
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        list(executor.map(worker, range(240)))
+
+    state = store.list_all()
+    assert len(state) == 12
+    for entry in state.values():
+        assert "last_seen_video_id" in entry
+        assert "last_seen_create_time" in entry

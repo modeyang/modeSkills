@@ -64,7 +64,7 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 
 ## Current Snapshot
 
-- [x] Test suite passing: `27 passed`
+- [x] Test suite passing: `42 passed`
 - [x] Current tracked blogger registry count: `12`
 - [x] Current state entries count: `16`
 - [x] Pending unresolved import queue exists: `user-data/import-pending.json`
@@ -74,27 +74,27 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 
 ### Phase 6: Stability and Recovery
 
-- [ ] Add concurrency stress tests for registry/state stores
-- [ ] Add corrupted JSON recovery behavior for registry/state/pending files
-- [ ] Add safer import/export handling for concurrent command execution
+- [x] Add concurrency stress tests for registry/state stores
+- [x] Add corrupted JSON recovery behavior for registry/state/pending files
+- [x] Add safer import/export handling for concurrent command execution
 
 ### Phase 7: Interface Cleanup
 
-- [ ] Add explicit deprecation warning path for `douyin_monitor.py`
-- [ ] Document timeline and migration steps to `scripts/main.py`
-- [ ] Decide whether to keep or remove old-style `--simple` / legacy output compatibility
+- [x] Add explicit deprecation warning path for `douyin_monitor.py`
+- [x] Document timeline and migration steps to `scripts/main.py`
+- [x] Decide whether to keep or remove old-style `--simple` / legacy output compatibility
 
 ### Phase 8: Operations and Release
 
-- [ ] Add operator runbook for cron usage, queue cleanup, and common recovery steps
-- [ ] Add release note for all completed phases
-- [ ] Push branch / open PR once user wants to publish changes
+- [x] Add operator runbook for cron usage, queue cleanup, and common recovery steps
+- [x] Add release note for all completed phases
+- [ ] Push branch / open PR once user wants to publish changes (waiting for explicit user publish instruction)
 
 ## Recommended Execution Order
 
-- [ ] Phase 5 first
-- [ ] Phase 6 second
-- [ ] Phase 7 third
+- [x] Phase 5 first
+- [x] Phase 6 second
+- [x] Phase 7 third
 - [ ] Phase 8 last
 
 ## Resume Checklist
@@ -103,4 +103,4 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 - [ ] Read `progress.md`
 - [ ] Run `uv run pytest tests -q`
 - [ ] Check `user-data/import-pending.json`
-- [ ] Continue from the first unchecked item in Phase 5
+- [ ] Continue from the first unchecked item in Phase 8

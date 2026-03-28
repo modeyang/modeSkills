@@ -185,15 +185,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
             if args.blogger_command == "export":
                 export_path = Path(args.file)
-                export_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(export_path, "w", encoding="utf-8") as file_obj:
-                    json.dump(registry_store.export(), file_obj, ensure_ascii=False, indent=2)
+                exported = registry_store.export()
+                write_json_atomic(export_path, exported)
                 print(
                     to_json(
                         {
                             "status": "success",
                             "file": str(export_path),
-                            "total_bloggers": len(registry_store.list()),
+                            "total_bloggers": len(exported),
                         }
                     )
                 )
@@ -357,11 +356,7 @@ def _import_bloggers_from_file(
     if not isinstance(payload, list):
         raise MonitorError("invalid_input", "Import file must be a JSON array.")
 
-    if replace:
-        registry_store.clear()
-
-    imported = 0
-    skipped = 0
+    resolved_items: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
     pending: list[dict[str, str]] = []
 
@@ -369,22 +364,15 @@ def _import_bloggers_from_file(
         try:
             ref, alias, tags, enabled = _parse_import_item(item)
             blogger_id = client.resolve_blogger_id(ref)
-            effective_alias = alias or blogger_id
-            try:
-                record = registry_store.add(
-                    blogger_id=blogger_id,
-                    alias=effective_alias,
-                    source_ref=ref,
-                    tags=tags,
-                )
-                if not enabled:
-                    registry_store.set_enabled(record.alias, False)
-                imported += 1
-            except MonitorError as exc:
-                if exc.code in {"duplicate_alias", "duplicate_blogger"}:
-                    skipped += 1
-                else:
-                    raise
+            resolved_items.append(
+                {
+                    "blogger_id": blogger_id,
+                    "alias": alias or blogger_id,
+                    "source_ref": ref,
+                    "tags": tags,
+                    "enabled": enabled,
+                }
+            )
         except MonitorError as exc:
             errors.append(
                 {
@@ -403,6 +391,8 @@ def _import_bloggers_from_file(
                     }
                 )
 
+    import_result = registry_store.import_batch(resolved_items, replace=replace)
+
     pending_written = 0
     if pending_file is not None and pending:
         pending_written = _append_pending_items(pending_file, pending)
@@ -411,8 +401,8 @@ def _import_bloggers_from_file(
         "file": str(file_path),
         "replace_mode": replace,
         "total_items": len(payload),
-        "imported": imported,
-        "skipped": skipped,
+        "imported": import_result["imported"],
+        "skipped": import_result["skipped"],
         "pending_written": pending_written,
         "pending_file": str(pending_file) if pending_file is not None else None,
         "errors": errors,
@@ -462,11 +452,9 @@ def _should_queue_pending(item: object, exc: MonitorError) -> bool:
 
 
 def _append_pending_items(file_path: Path, items: list[dict[str, str]]) -> int:
-    lock_path = file_path.with_suffix(file_path.suffix + ".lock")
+    lock_path = _pending_lock_path(file_path)
     with advisory_lock(lock_path):
-        existing = read_json(file_path, [])
-        if not isinstance(existing, list):
-            existing = []
+        existing = _read_pending_items_unlocked(file_path)
         existing_refs = {entry.get("ref") for entry in existing if isinstance(entry, dict)}
         appended = 0
         for item in items:
@@ -481,13 +469,12 @@ def _append_pending_items(file_path: Path, items: list[dict[str, str]]) -> int:
 
 
 def _read_pending_items(file_path: Path) -> list[dict[str, str]]:
-    data = read_json(file_path, [])
-    return data if isinstance(data, list) else []
+    with advisory_lock(_pending_lock_path(file_path)):
+        return _read_pending_items_unlocked(file_path)
 
 
 def _write_pending_items(file_path: Path, items: list[dict[str, str]]) -> None:
-    lock_path = file_path.with_suffix(file_path.suffix + ".lock")
-    with advisory_lock(lock_path):
+    with advisory_lock(_pending_lock_path(file_path)):
         write_json_atomic(file_path, items)
 
 
@@ -498,6 +485,7 @@ def _retry_pending_items(
     client: DouyinClient,
 ) -> dict[str, object]:
     pending_items = _read_pending_items(pending_file)
+    pending_refs = {item.get("ref", "") for item in pending_items if isinstance(item, dict)}
     remaining: list[dict[str, str]] = []
     retried = 0
     resolved = 0
@@ -528,14 +516,58 @@ def _retry_pending_items(
             updated_item["message"] = exc.message
             remaining.append(updated_item)
 
-    _write_pending_items(pending_file, remaining)
+    remaining = _prune_pending_items_with_registry(remaining, registry_store)
+    final_pending_count = len(remaining)
+    with advisory_lock(_pending_lock_path(pending_file)):
+        latest_pending = _read_pending_items_unlocked(pending_file)
+        carry_over = [
+            item
+            for item in latest_pending
+            if isinstance(item, dict) and item.get("ref", "") not in pending_refs
+        ]
+        final_items = _prune_pending_items_with_registry(remaining + carry_over, registry_store)
+        _write_pending_items_unlocked(pending_file, final_items)
+        final_pending_count = len(final_items)
+
     return {
         "pending_file": str(pending_file),
         "retried": retried,
         "resolved": resolved,
-        "remaining": len(remaining),
+        "remaining": final_pending_count,
         "skipped": skipped,
     }
+
+
+def _pending_lock_path(file_path: Path) -> Path:
+    return file_path.with_suffix(file_path.suffix + ".lock")
+
+
+def _read_pending_items_unlocked(file_path: Path) -> list[dict[str, str]]:
+    data = read_json(file_path, [])
+    if not isinstance(data, list):
+        write_json_atomic(file_path, [])
+        return []
+    normalized = [item for item in data if isinstance(item, dict)]
+    if len(normalized) != len(data):
+        write_json_atomic(file_path, normalized)
+    return normalized
+
+
+def _write_pending_items_unlocked(file_path: Path, items: list[dict[str, str]]) -> None:
+    write_json_atomic(file_path, items)
+
+
+def _prune_pending_items_with_registry(
+    items: list[dict[str, str]],
+    registry_store: RegistryStore,
+) -> list[dict[str, str]]:
+    pruned: list[dict[str, str]] = []
+    for item in items:
+        ref = item.get("ref", "")
+        if ref and registry_store.find(ref) is not None:
+            continue
+        pruned.append(item)
+    return pruned
 
 
 def _resolve_canonical_state_key(

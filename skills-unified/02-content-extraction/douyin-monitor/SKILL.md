@@ -185,4 +185,25 @@ python scripts/main.py --help
 - **监控频率**：建议不低于 30 分钟/次，避免触发风控
 - **博主 ID 获取**：从抖音主页链接提取，或直接使用分享链接
 - **运行时文件**：`user-data/` 下的文件属于本地运行数据，不应提交
-- **过渡入口**：根目录的 `douyin_monitor.py` 仍可用于旧流程，但新功能优先走 `scripts/main.py`
+- **主入口**：`scripts/main.py` 是唯一持续演进的接口
+
+## 旧入口迁移与时间线（Phase 7）
+
+- `douyin_monitor.py` 已在 `2026-03-28` 标记弃用，运行时会在 `stderr` 输出迁移提示。
+- `--simple` / `--json` 仅作短期兼容，计划在 `2026-06-30` 后移除。
+- `douyin_monitor.py` 计划在 `2026-09-30` 后下线，不再保证兼容。
+
+迁移示例：
+
+```bash
+# 旧
+python douyin_monitor.py --status MS4w.test
+# 新
+python scripts/main.py state show --blogger MS4w.test
+
+# 旧
+python douyin_monitor.py MS4w.test --simple
+# 新（使用 jq 构造简化输出）
+python scripts/main.py monitor latest --ref MS4w.test \
+  | jq '{has_new_video:(.summary.new_videos>0), blogger_id:(.bloggers[0].blogger_id), latest_video:(.bloggers[0].new_videos[0] // null)}'
+```

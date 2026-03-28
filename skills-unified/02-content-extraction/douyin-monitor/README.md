@@ -141,17 +141,56 @@ python scripts/main.py monitor latest --ref "https://v.douyin.com/xxx/" --dry-ru
 ```bash
 python3 scripts/main.py --help
 uv run pytest tests -q
-python3 -m py_compile scripts/*.py tests/*.py
+python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
 ```
 
 ## 变更记录
 
 - 分阶段变更记录见 `CHANGELOG.md`
+- 运维手册见 `docs/operator-runbook.md`
+- 发布说明见 `docs/release-notes-2026-03-28.md`
 
 ## 过渡说明
 
-- `scripts/main.py` 是新接口，后续阶段会围绕它继续扩展。
-- 根目录的 `douyin_monitor.py` 暂时保留为旧入口，方便过渡，但不再作为首选接口。
+- `scripts/main.py` 是主接口，后续功能仅在该入口扩展。
+- 根目录的 `douyin_monitor.py` 为兼容入口，保留但已弃用；弃用提示仅输出到 `stderr`，不会污染 `stdout` JSON。
+
+### 弃用时间线（Phase 7）
+
+- `2026-03-28`：`douyin_monitor.py` 进入弃用期，运行时输出迁移提示。
+- `2026-06-30`：`--simple` / `--json` 兼容参数保留截止日期（之后计划移除）。
+- `2026-09-30`：`douyin_monitor.py` 兼容入口计划下线日期（之后不再保证可用）。
+
+### 迁移步骤
+
+1. 先确认新命令入口：`python scripts/main.py --help`
+2. 将旧入口调用逐步替换为 `scripts/main.py`
+3. 从调用脚本中移除 `--json`，并把 `--simple` 改为 `jq` 后处理
+
+### 命令迁移示例
+
+```bash
+# 旧：查看状态
+python douyin_monitor.py --status MS4w.test
+# 新：
+python scripts/main.py state show --blogger MS4w.test
+
+# 旧：清理状态
+python douyin_monitor.py --clear MS4w.test
+# 新：
+python scripts/main.py state clear --blogger MS4w.test
+
+# 旧：日期范围检查
+python douyin_monitor.py MS4w.test --start 2026-03-20 --end 2026-03-28
+# 新：
+python scripts/main.py monitor range --start 2026-03-20 --end 2026-03-28 --ref MS4w.test
+
+# 旧：简化输出（--simple）
+python douyin_monitor.py MS4w.test --simple
+# 新：用 jq 显式构造简化输出
+python scripts/main.py monitor latest --ref MS4w.test \
+  | jq '{has_new_video:(.summary.new_videos>0), blogger_id:(.bloggers[0].blogger_id), latest_video:(.bloggers[0].new_videos[0] // null)}'
+```
 
 ## 文件结构
 

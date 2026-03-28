@@ -22,6 +22,10 @@ from scripts.errors import MonitorError
 from scripts.output_formatter import to_json
 from scripts.video_filters import resolve_date_window
 
+DEPRECATION_START_DATE = "2026-03-28"
+LEGACY_FLAGS_REMOVAL_DATE = "2026-06-30"
+LEGACY_ENTRY_REMOVAL_DATE = "2026-09-30"
+
 
 def build_legacy_parser() -> argparse.ArgumentParser:
     """Build the compatibility CLI parser."""
@@ -34,8 +38,8 @@ def build_legacy_parser() -> argparse.ArgumentParser:
     parser.add_argument("--date", help="检查特定日期的视频 (YYYY-MM-DD)")
     parser.add_argument("--start", help="开始日期 (YYYY-MM-DD)")
     parser.add_argument("--end", help="结束日期 (YYYY-MM-DD)")
-    parser.add_argument("--json", action="store_true", help="输出 JSON 格式（默认）")
-    parser.add_argument("--simple", action="store_true", help="输出简化格式（仅新视频）")
+    parser.add_argument("--json", action="store_true", help="输出 JSON 格式（默认，兼容参数，已弃用）")
+    parser.add_argument("--simple", action="store_true", help="输出简化格式（仅新视频，兼容参数，已弃用）")
     return parser
 
 
@@ -130,12 +134,80 @@ def _legacy_batch_output(run_result, blogger_inputs: list[str], *, mode: str) ->
     return {"status": "success", "count": len(blogger_inputs), "results": results}
 
 
+def _build_migration_hint(args: argparse.Namespace) -> str:
+    command = "python scripts/main.py"
+    if args.status:
+        if args.blogger_id:
+            return f"{command} state show --blogger {args.blogger_id}"
+        return f"{command} state show"
+    if args.clear:
+        if args.blogger_id:
+            return f"{command} state clear --blogger {args.blogger_id}"
+        return f"{command} state clear --all"
+    if args.batch:
+        return (
+            f"{command} blogger import --file {args.batch} && "
+            f"{command} monitor latest --all"
+        )
+    if args.blogger_id and args.date:
+        return f"{command} monitor date --date {args.date} --ref {args.blogger_id}"
+    if args.blogger_id and (args.after or args.start or args.end):
+        start_value = args.after or args.start or "<YYYY-MM-DD>"
+        end_value = args.end or "<YYYY-MM-DD>"
+        return f"{command} monitor range --start {start_value} --end {end_value} --ref {args.blogger_id}"
+    if args.blogger_id:
+        return f"{command} monitor latest --ref {args.blogger_id}"
+    return f"{command} --help"
+
+
+def _print_deprecation_warnings(args: argparse.Namespace) -> None:
+    print(
+        (
+            "[DEPRECATION] `douyin_monitor.py` 已于 "
+            f"{DEPRECATION_START_DATE} 进入弃用期，将在 {LEGACY_ENTRY_REMOVAL_DATE} 后移除。"
+        ),
+        file=sys.stderr,
+    )
+    print(
+        (
+            "[MIGRATION] 请切换到 `scripts/main.py`。"
+            f"建议命令：{_build_migration_hint(args)}"
+        ),
+        file=sys.stderr,
+    )
+    print(
+        (
+            "[TIMELINE] 兼容参数 `--simple/--json` 在 "
+            f"{LEGACY_FLAGS_REMOVAL_DATE} 前继续保留；{LEGACY_ENTRY_REMOVAL_DATE} 后不再保证兼容。"
+        ),
+        file=sys.stderr,
+    )
+    if args.simple:
+        print(
+            (
+                "[DEPRECATION] `--simple` 将在 "
+                f"{LEGACY_FLAGS_REMOVAL_DATE} 后移除。"
+                "迁移建议：使用 `python scripts/main.py ... | jq ...` 生成简化字段。"
+            ),
+            file=sys.stderr,
+        )
+    if args.json:
+        print(
+            (
+                "[DEPRECATION] `--json` 已为默认行为且即将移除，"
+                f"请在 {LEGACY_FLAGS_REMOVAL_DATE} 前从调用脚本中删除该参数。"
+            ),
+            file=sys.stderr,
+        )
+
+
 def main() -> None:
     """Run the compatibility CLI."""
     parser = build_legacy_parser()
     args = parser.parse_args()
 
     try:
+        _print_deprecation_warnings(args)
         _, registry_store, state_store, _, service = _build_runtime()
 
         if args.status:

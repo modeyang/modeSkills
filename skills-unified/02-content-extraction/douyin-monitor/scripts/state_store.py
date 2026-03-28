@@ -25,7 +25,17 @@ class StateStore:
         self.lock_path = self.file_path.with_suffix(self.file_path.suffix + ".lock")
 
     def _read_unlocked(self) -> dict[str, dict[str, object]]:
-        return read_json(self.file_path, {})
+        data = read_json(self.file_path, {})
+        if not isinstance(data, dict):
+            write_json_atomic(self.file_path, {})
+            return {}
+        normalized: dict[str, dict[str, object]] = {}
+        for key, value in data.items():
+            if isinstance(key, str) and isinstance(value, dict):
+                normalized[key] = value
+        if len(normalized) != len(data):
+            write_json_atomic(self.file_path, normalized)
+        return normalized
 
     def _write_unlocked(self, state: dict[str, dict[str, object]]) -> None:
         write_json_atomic(self.file_path, state)

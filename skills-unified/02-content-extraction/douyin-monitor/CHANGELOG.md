@@ -42,6 +42,40 @@ All notable changes to `douyin-monitor` are documented in this file.
 
 ### phase-6 (current)
 
-- Added `blogger pending list` and `blogger retry-pending`.
-- Added `state normalize-keys --apply` for canonical state-key remapping.
-- Expanded tests to cover pending queue retry and key normalization.
+- Added corrupted JSON auto-recovery for file-backed store reads:
+  - corrupted `registry/state/pending` files are backed up as `*.corrupt.*`
+  - affected files are restored atomically to safe defaults.
+- Hardened store read paths to self-heal invalid JSON structures (wrong top-level type or invalid item shape).
+- Added `RegistryStore.import_batch(...)` and switched CLI import to batch commit mode for safer concurrent execution, especially with `--replace`.
+- Switched CLI export file writing to atomic writes.
+- Reduced pending retry race windows by merging with latest pending queue contents before final writeback.
+- Expanded tests with:
+  - registry/state concurrency stress coverage
+  - corrupted JSON recovery coverage for registry/state/pending
+  - concurrent pending retry preservation and atomic export path assertions.
+
+### phase-7 (current)
+
+- Added explicit `stderr` deprecation warning path in `douyin_monitor.py` while keeping `stdout` strictly machine-readable JSON.
+- Added migration hints and dated timeline in the legacy entrypoint:
+  - deprecation start: `2026-03-28`
+  - `--simple` / `--json` compatibility window target end: `2026-06-30`
+  - legacy entrypoint sunset target: `2026-09-30`
+- Kept old-style `--simple` / `--json` temporarily for backward compatibility, but marked both as deprecated.
+- Updated `README.md` and `SKILL.md` with migration steps and command mapping examples to `scripts/main.py`.
+- Added legacy CLI tests to verify:
+  - deprecation notices are emitted on `stderr`
+  - `stdout` remains valid JSON payloads.
+
+### phase-8 (current)
+
+- Added operator runbook at `docs/operator-runbook.md`, including:
+  - cron deployment recommendations and ready-to-use examples
+  - pending queue daily checks, retry flow, and manual cleanup guardrails
+  - corrupted JSON recovery handling for `*.corrupt.*` backups
+  - troubleshooting playbook for cookie/network/partial blogger failures
+  - safe rollback and restore steps for operations teams.
+- Added consolidated release notes at `docs/release-notes-2026-03-28.md` covering:
+  - phase-design and phase-0..phase-7 outcomes
+  - compatibility strategy and deprecation timeline
+  - known limitations and upgrade recommendations.

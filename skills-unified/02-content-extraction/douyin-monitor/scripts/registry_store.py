@@ -24,9 +24,60 @@ class RegistryStore:
         self.file_path = file_path
         self.lock_path = self.file_path.with_suffix(self.file_path.suffix + ".lock")
 
+    def _deserialize_record(self, item: dict[str, object]) -> BloggerRecord | None:
+        blogger_id = item.get("blogger_id")
+        alias = item.get("alias")
+        source_ref = item.get("source_ref")
+        if not isinstance(blogger_id, str) or not isinstance(alias, str) or not isinstance(source_ref, str):
+            return None
+
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            enabled = True
+
+        tags = item.get("tags", [])
+        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+            tags = []
+
+        added_at = item.get("added_at", "")
+        if not isinstance(added_at, str):
+            added_at = ""
+
+        updated_at = item.get("updated_at", "")
+        if not isinstance(updated_at, str):
+            updated_at = ""
+
+        return BloggerRecord(
+            blogger_id=blogger_id,
+            alias=alias,
+            source_ref=source_ref,
+            enabled=enabled,
+            tags=tags,
+            added_at=added_at,
+            updated_at=updated_at,
+        )
+
     def _read_unlocked(self) -> list[BloggerRecord]:
         data = read_json(self.file_path, [])
-        return [BloggerRecord(**item) for item in data]
+        if not isinstance(data, list):
+            write_json_atomic(self.file_path, [])
+            return []
+        valid_items = [item for item in data if isinstance(item, dict)]
+        needs_rewrite = len(valid_items) != len(data)
+        records: list[BloggerRecord] = []
+        normalized_items: list[dict[str, object]] = []
+        for item in valid_items:
+            record = self._deserialize_record(item)
+            if record is None:
+                needs_rewrite = True
+                continue
+            records.append(record)
+            normalized_items.append(record.to_dict())
+            if item != record.to_dict():
+                needs_rewrite = True
+        if needs_rewrite:
+            write_json_atomic(self.file_path, normalized_items)
+        return records
 
     def _write_unlocked(self, records: list[BloggerRecord]) -> None:
         write_json_atomic(self.file_path, [record.to_dict() for record in records])
@@ -83,6 +134,51 @@ class RegistryStore:
             records.append(new_record)
             self._write_unlocked(records)
             return new_record
+
+    def import_batch(
+        self,
+        items: list[dict[str, object]],
+        *,
+        replace: bool = False,
+    ) -> dict[str, int]:
+        """Apply a resolved import payload in one locked write."""
+        with advisory_lock(self.lock_path):
+            records = [] if replace else self._read_unlocked()
+            alias_set = {record.alias for record in records}
+            blogger_set = {record.blogger_id for record in records}
+            imported = 0
+            skipped = 0
+
+            for item in items:
+                blogger_id = str(item["blogger_id"])
+                alias = str(item["alias"])
+                source_ref = str(item["source_ref"])
+                tags = item.get("tags", [])
+                enabled = bool(item.get("enabled", True))
+
+                if alias in alias_set or blogger_id in blogger_set:
+                    skipped += 1
+                    continue
+
+                now = _now_iso()
+                records.append(
+                    BloggerRecord(
+                        blogger_id=blogger_id,
+                        alias=alias,
+                        source_ref=source_ref,
+                        enabled=enabled,
+                        tags=list(tags) if isinstance(tags, list) else [],
+                        added_at=now,
+                        updated_at=now,
+                    )
+                )
+                alias_set.add(alias)
+                blogger_set.add(blogger_id)
+                imported += 1
+
+            self._write_unlocked(records)
+
+        return {"imported": imported, "skipped": skipped}
 
     def remove(self, key: str) -> BloggerRecord:
         with advisory_lock(self.lock_path):

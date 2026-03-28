@@ -276,3 +276,117 @@ def test_cli_state_normalize_keys(monkeypatch, tmp_path, capsys):
 
     migrated = json.loads(state_file.read_text(encoding="utf-8"))
     assert "MS4w.normalized" in migrated
+
+
+def test_cli_pending_list_recovers_corrupted_json(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+
+    pending_file = tmp_path / "pending.json"
+    pending_file.write_text("{bad json", encoding="utf-8")
+
+    exit_code = cli.run_cli(["blogger", "pending", "list", "--pending-file", str(pending_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["total_pending"] == 0
+    assert json.loads(pending_file.read_text(encoding="utf-8")) == []
+    assert len(list(tmp_path.glob("pending.json.corrupt.*"))) == 1
+
+
+def test_cli_retry_pending_preserves_new_concurrent_items(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+
+    pending_file = tmp_path / "pending.json"
+    pending_file.write_text(
+        json.dumps(
+            [{"index": "0", "ref": "https://v.douyin.com/retry-now/", "code": "invalid_input", "message": "fail"}],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_resolve(self, ref):
+        cli._append_pending_items(
+            pending_file,
+            [
+                {
+                    "index": "1",
+                    "ref": "https://v.douyin.com/new-late/",
+                    "code": "invalid_input",
+                    "message": "late",
+                }
+            ],
+        )
+        return "MS4w.resolved"
+
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", fake_resolve)
+
+    exit_code = cli.run_cli(["blogger", "retry-pending", "--pending-file", str(pending_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["resolved"] == 1
+    assert output["remaining"] == 1
+
+    remaining = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert len(remaining) == 1
+    assert remaining[0]["ref"] == "https://v.douyin.com/new-late/"
+
+
+def test_cli_blogger_export_uses_atomic_write(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.export.atomic")
+
+    cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "atomic"])
+    capsys.readouterr()
+
+    calls: list[str] = []
+    original_write = cli.write_json_atomic
+
+    def track_write(path, payload):
+        calls.append(str(path))
+        original_write(path, payload)
+
+    monkeypatch.setattr(cli, "write_json_atomic", track_write)
+
+    export_file = tmp_path / "export-atomic.json"
+    exit_code = cli.run_cli(["blogger", "export", "--file", str(export_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["total_bloggers"] == 1
+    assert str(export_file) in calls
+
+
+def test_cli_retry_pending_drops_ref_if_already_in_registry(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+
+    ref = "https://v.douyin.com/already-added/"
+    pending_file = tmp_path / "pending.json"
+    pending_file.write_text(
+        json.dumps([{"index": "0", "ref": ref, "code": "invalid_input", "message": "fail"}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    registry_store = cli.RegistryStore(tmp_path / "user-data" / "bloggers.json")
+    registry_store.add(
+        blogger_id="MS4w.concurrent.done",
+        alias="concurrent-done",
+        source_ref=ref,
+        tags=[],
+    )
+
+    def fake_resolve(self, value):
+        raise cli.MonitorError("invalid_input", f"Unable to resolve: {value}")
+
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", fake_resolve)
+
+    exit_code = cli.run_cli(["blogger", "retry-pending", "--pending-file", str(pending_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["resolved"] == 0
+    assert output["remaining"] == 0
+
+    pending = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert pending == []

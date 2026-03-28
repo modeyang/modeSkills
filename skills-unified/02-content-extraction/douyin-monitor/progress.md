@@ -6,7 +6,7 @@ Last updated: 2026-03-28
 
 - Project status: active
 - Primary interface: `scripts/main.py`
-- Legacy interface: `douyin_monitor.py` still available for compatibility
+- Legacy interface: `douyin_monitor.py` kept for short-term compatibility, now explicitly deprecated
 - Test status: passing
 - Context persistence files: `task.md`, `progress.md`, `CHANGELOG.md`
 
@@ -48,6 +48,9 @@ Last updated: 2026-03-28
 - GitHub Actions workflow for compile + pytest
 - Pending queue retry tests
 - State key normalization tests
+- Corrupted JSON recovery tests (registry/state/pending)
+- Concurrency stress tests for registry/state stores
+- Legacy CLI deprecation-path tests (`douyin_monitor.py` + stderr migration warning)
 
 ## Current Data Snapshot
 
@@ -72,7 +75,9 @@ Latest successful validation:
 
 ```text
 uv run pytest tests -q
-27 passed
+42 passed
+python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
+(no output)
 ```
 
 ## Important Notes
@@ -82,19 +87,31 @@ uv run pytest tests -q
 - During an earlier verification run, import/export was accidentally tested with `--replace`; registry contents were restored from current `state.json` afterwards.
 - Because some `state.json` keys are still short links, registry restore currently recovers only resolvable entries and pushes unresolved short links into the pending queue.
 - `blogger retry-pending` currently keeps unresolved short links in place, which is the intended safe behavior.
+- Phase 7 decision: keep `--simple` / `--json` short-term for compatibility, but mark both as deprecated now.
+- Deprecation timeline:
+  - `2026-03-28`: start warning for `douyin_monitor.py` in `stderr`
+  - `2026-06-30`: planned removal point for `--simple` / `--json`
+  - `2026-09-30`: planned sunset for `douyin_monitor.py`
 
 ## Open Issues
 
 1. Four short links remain unresolved in `user-data/import-pending.json`.
-2. Concurrency is hardened for writes, but dedicated stress tests are still missing.
-3. Legacy compatibility layer still exists and needs a deprecation plan.
-4. Corrupted JSON recovery behavior is still missing.
+
+## Phase 8 Progress
+
+- Added operator runbook: `docs/operator-runbook.md`
+  - cron 配置建议与示例
+  - pending 队列巡检、清理与重试流程
+  - 损坏 JSON 与 `*.corrupt.*` 备份恢复流程
+  - 常见故障排查与安全回滚步骤
+- Added release notes: `docs/release-notes-2026-03-28.md`
+  - 覆盖 `phase-design` 与 `phase-0` 到 `phase-7`
+  - 汇总兼容策略、已知限制和升级建议
+- Updated references in `README.md`, `task.md`, and `CHANGELOG.md` for Phase 8 closure.
 
 ## Next Recommended Work
 
-1. Add concurrency-focused tests for file-backed stores.
-2. Add corrupted JSON recovery behavior for registry/state/pending files.
-3. Decide deprecation path for `douyin_monitor.py`.
+1. Wait for explicit user publish instruction, then push branch / open PR.
 
 ## Session Handoff
 
@@ -104,4 +121,4 @@ If resuming later:
 2. Read `progress.md`
 3. Check `user-data/import-pending.json`
 4. Run `uv run pytest tests -q`
-5. Continue with Phase 5 from `task.md`
+5. Wait for user publish instruction, then execute Phase 8 final publish step from `task.md`
