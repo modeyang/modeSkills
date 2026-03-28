@@ -1,129 +1,120 @@
 ---
-description: 抖音博主视频监控技能。监听指定抖音博主的最新视频发布，自动检测新视频并发送通知。
+description: 抖音博主批量监听技能。支持添加和移除博主、批量检查最新作品或指定日期范围作品，并输出 JSON 供后续工作流处理。
 authors: [TechAlpha]
-version: 1.0.0
-keywords: [douyin, tiktok, monitor, blogger, video, notification]
+version: 2.0.0
+keywords: [douyin, tiktok, monitor, blogger, batch, workflow, json]
 ---
 
 # douyin-monitor-skill
 
-轻量级抖音博主监控技能，无需额外依赖。
+轻量级抖音博主批量监听技能。该 skill 只负责抖音数据获取、监听列表管理与状态记录，不负责通知发送。
 
 ## 功能
 
-1. **博主监控** - 监听指定抖音博主的最新视频
-2. **自动检测** - 自动识别新视频发布
-3. **状态持久化** - 记录已处理视频，避免重复通知
-4. **日期过滤** - 支持按日期范围查询视频
-5. **批量监控** - 支持同时监控多个博主
+1. **博主管理** - 添加、移除、启用、禁用监听博主
+2. **最新作品监听** - 检查相对历史状态新增的视频
+3. **日期范围查询** - 返回指定日期或日期范围内的视频
+4. **状态持久化** - 记录已处理视频，避免重复处理
+5. **批量监控** - 支持同时监控多个已注册博主
 6. **JSON 输出** - 结构化输出，方便工作流集成
 
-> 💡 **通知推送**：本 skill 只负责数据获取，通知由外部工作流通过 OpenClaw 内置的 `message` 工具发送。
+> 该 skill 把 stdout 视为机器可读输出，通知、转写、推送等动作由外部工作流决定。
 
 ## 使用方式
 
 ### 基础用法
 
 ```bash
-# 监控单个博主
-python douyin_monitor.py <博主 ID 或链接>
+# 添加监听博主
+python scripts/main.py blogger add "https://v.douyin.com/xxx/" --alias techalpha
 
-# 简化输出（仅新视频关键信息）
-python douyin_monitor.py <博主 ID> --simple
+# 移除监听博主
+python scripts/main.py blogger remove techalpha
 
-# 批量监控
-python douyin_monitor.py --batch <博主列表 JSON 文件>
+# 查看监听列表
+python scripts/main.py blogger list
 
-# 查看状态
-python douyin_monitor.py --status
+# 禁用 / 启用监听
+python scripts/main.py blogger disable techalpha
+python scripts/main.py blogger enable techalpha
 
-# 清除历史
-python douyin_monitor.py --clear
+# 查看 / 清理状态
+python scripts/main.py state show
+python scripts/main.py state clear --blogger techalpha
 ```
 
-### 日期过滤
+### 监控用法
 
 ```bash
-# 检查指定日期之后的视频
-python douyin_monitor.py <博主 ID> --after 2026-03-01
+# 检查所有启用博主的最新作品
+python scripts/main.py monitor latest --all
 
 # 检查特定日期的视频
-python douyin_monitor.py <博主 ID> --date 2026-03-04
+python scripts/main.py monitor date --date 2026-03-28 --blogger techalpha
 
 # 检查日期范围内的视频
-python douyin_monitor.py <博主 ID> --start 2026-03-01 --end 2026-03-05
+python scripts/main.py monitor range --start 2026-03-20 --end 2026-03-28 --all
+
+# 直接检查临时链接，不写入监听列表
+python scripts/main.py monitor latest --ref "https://v.douyin.com/xxx/" --dry-run
 ```
 
 ### 自然语言调用
 
 ```
-监控抖音博主 https://v.douyin.com/xxx/
-检查博主有没有新视频
-批量监控这 3 个博主
-查看监控状态
-检查 3 月 1 日之后的视频
-查看 2026-03-04 当天的视频
+添加这个抖音博主到监听列表
+移除这个博主
+检查所有启用博主有没有新作品
+检查 2026-03-28 当天发布的视频
+批量检查 3 月 20 日到 3 月 28 日的视频
 ```
 
 ### 工作流集成
 
 ```bash
-# 1. 获取监控结果
-RESULT=$(python3 ~/.agents/skills/douyin-monitor/douyin_monitor.py <博主 ID>)
+# 1. 先把博主加入监听列表
+python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger add <博主链接> --alias techalpha
 
-# 2. 判断是否有新视频
-HAS_NEW=$(echo $RESULT | jq -r '.has_new_video')
+# 2. 获取监控结果
+RESULT=$(python3 ~/.agents/skills/douyin-monitor/scripts/main.py monitor latest --blogger techalpha)
 
-# 3. 如果有新视频，发送飞书通知
-if [ "$HAS_NEW" = "true" ]; then
-    TITLE=$(echo $RESULT | jq -r '.latest_video.title')
-    URL=$(echo $RESULT | jq -r '.latest_video.share_url')
-    # 通过 OpenClaw message 工具发送
-    openclaw message send --channel feishu "🎬 新视频发布：$TITLE - $URL"
+# 3. 如果有新视频，交给外部工作流
+HAS_NEW=$(echo "$RESULT" | jq -r '.summary.new_videos')
+if [ "$HAS_NEW" != "0" ]; then
+    echo "$RESULT"
 fi
 ```
 
 ## 输出格式
 
-### 基础输出
+### 最新作品输出
 
 ```json
 {
-  "status": "success",
-  "blogger_id": "MS4wLjABAAAAxxx",
-  "has_new_video": true,
-  "latest_video": {
-    "video_id": "7613436533730708774",
-    "title": "视频标题",
-    "create_time": 1741132972,
-    "share_url": "https://..."
+  "schema_version": "1.0",
+  "mode": "latest",
+  "summary": {
+    "total_bloggers": 1,
+    "succeeded": 1,
+    "failed": 0,
+    "matched_videos": 1,
+    "new_videos": 1,
+    "state_updated": 0
   },
-  "total_videos": 5
+  "bloggers": []
 }
 ```
 
-### 日期过滤输出（返回所有匹配视频）
+### 日期过滤输出
 
 ```json
 {
-  "status": "success",
-  "blogger_id": "MS4wLjABAAAAxxx",
-  "has_new_video": true,
-  "total_videos": 3,
-  "videos": [
-    {
-      "video_id": "7613436533730708774",
-      "title": "视频标题 1",
-      "create_time": 1741132972,
-      "share_url": "https://..."
-    },
-    {
-      "video_id": "7613436533730708775",
-      "title": "视频标题 2",
-      "create_time": 1741046572,
-      "share_url": "https://..."
-    }
-  ]
+  "schema_version": "1.0",
+  "mode": "date",
+  "summary": {
+    "matched_videos": 2
+  },
+  "bloggers": []
 }
 ```
 
@@ -131,7 +122,13 @@ fi
 
 ### Cookie 配置
 
-编辑 `cookie.json`：
+优先使用环境变量：
+
+```bash
+export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
+```
+
+或使用本地未跟踪文件 `user-data/cookie.json`：
 
 ```json
 {
@@ -145,29 +142,32 @@ fi
 
 ```json
 {
-  "interval_minutes": 30
+  "interval_minutes": 30,
+  "max_videos_per_blogger": 20,
+  "request_timeout_seconds": 15,
+  "schema_version": "1.0"
 }
 ```
 
-> 💡 **通知配置**：本 skill 不处理通知，由外部工作流通过 OpenClaw `message` 工具发送。
+> 运行时状态、监听列表与日志保存在 `user-data/` 目录，不应提交到仓库。
 
 ## 依赖
 
-- Python 3.8+
-- requests (唯一依赖)
+- Python 3.10+
+- requests
+- pytest
 
 ## 安装
 
 ```bash
 # 1. 安装依赖
-pip install requests
+uv sync
 
-# 2. 配置 Cookie
-cp cookie.json.example cookie.json
-# 编辑 cookie.json 填入实际 Cookie
+# 2. 配置 Cookie（推荐环境变量）
+export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
 
 # 3. 测试
-python douyin_monitor.py <博主 ID>
+python scripts/main.py --help
 ```
 
 ## 注意事项
@@ -175,3 +175,5 @@ python douyin_monitor.py <博主 ID>
 - **Cookie 有效期**：Cookie 可能过期，失效需重新获取
 - **监控频率**：建议不低于 30 分钟/次，避免触发风控
 - **博主 ID 获取**：从抖音主页链接提取，或直接使用分享链接
+- **运行时文件**：`user-data/` 下的文件属于本地运行数据，不应提交
+- **过渡入口**：根目录的 `douyin_monitor.py` 仍可用于旧流程，但新功能优先走 `scripts/main.py`
