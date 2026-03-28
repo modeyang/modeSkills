@@ -38,6 +38,8 @@ python scripts/main.py blogger list
 python scripts/main.py blogger import --file ./bloggers-import.json
 python scripts/main.py blogger export --file ./bloggers-export.json
 python scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
+python scripts/main.py blogger pending list
+python scripts/main.py blogger retry-pending
 
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
@@ -47,6 +49,7 @@ python scripts/main.py blogger enable techalpha
 python scripts/main.py state show
 python scripts/main.py state clear --blogger techalpha
 python scripts/main.py state migrate --apply
+python scripts/main.py state normalize-keys --apply
 ```
 
 ### 监控用法

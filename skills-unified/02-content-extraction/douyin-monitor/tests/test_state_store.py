@@ -47,3 +47,22 @@ def test_state_store_migrate_legacy_apply(tmp_path):
 
     migrated = store.get("blogger-1")
     assert migrated["last_seen_video_id"] == "video-1"
+
+
+def test_state_store_normalize_keys_apply(tmp_path):
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        '{"https://v.douyin.com/foo/":{"last_video_id":"video-1","last_check":"2026-03-28T12:00:00+08:00"}}',
+        encoding="utf-8",
+    )
+    store = StateStore(state_path)
+
+    summary = store.normalize_keys(
+        resolve_key=lambda key: "MS4w.normalized" if key.startswith("http") else key,
+        apply=True,
+    )
+    assert summary["changed_entries"] == 1
+
+    state = store.list_all()
+    assert "MS4w.normalized" in state
+    assert "https://v.douyin.com/foo/" not in state

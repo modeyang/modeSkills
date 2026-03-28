@@ -34,3 +34,14 @@ All notable changes to `douyin-monitor` are documented in this file.
 - Added file-lock + atomic write helpers and applied them to registry/state stores.
 - Added import pending queue support for unresolved short links.
 - Added GitHub Actions workflow for compile checks and tests.
+
+### phase-5 (`d64cbbb`)
+
+- Added `task.md` and `progress.md` as persistent on-disk working memory.
+- Documented current project status, next tasks, and resume steps.
+
+### phase-6 (current)
+
+- Added `blogger pending list` and `blogger retry-pending`.
+- Added `state normalize-keys --apply` for canonical state-key remapping.
+- Expanded tests to cover pending queue retry and key normalization.

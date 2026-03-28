@@ -16,7 +16,7 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 - [x] Use phased commits for each independent stage of work.
 - [x] Keep `stdout` machine-readable and push logs to stderr or files.
 - [x] Treat `scripts/main.py` as the primary interface.
-- [ ] Keep `task.md` and `progress.md` updated before and after each major phase.
+- [x] Keep `task.md` and `progress.md` updated before and after each major phase.
 
 ## Completed Work
 
@@ -55,22 +55,22 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 - [x] Added import pending queue for unresolved short links
 - [x] Added GitHub Actions workflow for compile checks and tests
 
-## Current Snapshot
-
-- [x] Test suite passing: `24 passed`
-- [x] Current tracked blogger registry count: `12`
-- [x] Current state entries count: `18`
-- [x] Pending unresolved import queue exists: `user-data/import-pending.json`
-- [x] Legacy state keys already migrated in place
-
-## Next Tasks
-
 ### Phase 5: Data Consistency
 
-- [ ] Add `blogger retry-pending` to retry unresolved short links from `user-data/import-pending.json`
-- [ ] Add `blogger pending list` to inspect unresolved queue without opening JSON manually
-- [ ] Add state-key normalization command to remap short-link keys to canonical `blogger_id`
-- [ ] Add tests for pending-queue retry and canonical state-key remap
+- [x] Added `blogger pending list`
+- [x] Added `blogger retry-pending`
+- [x] Added `state normalize-keys --apply`
+- [x] Added tests for pending queue retry and canonical state-key remap
+
+## Current Snapshot
+
+- [x] Test suite passing: `27 passed`
+- [x] Current tracked blogger registry count: `12`
+- [x] Current state entries count: `16`
+- [x] Pending unresolved import queue exists: `user-data/import-pending.json`
+- [x] Legacy state keys already migrated and partially normalized in place
+
+## Next Tasks
 
 ### Phase 6: Stability and Recovery
 

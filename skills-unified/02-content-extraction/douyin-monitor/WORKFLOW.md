@@ -141,6 +141,9 @@ python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger add <博主链�
 python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger import --file ./bloggers-import.json
 # 导入失败短链会写入待处理队列
 python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
+# 查看或重试待处理短链
+python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger pending list
+python3 ~/.agents/skills/douyin-monitor/scripts/main.py blogger retry-pending
 ```
 
 ### 3. 设置定时任务

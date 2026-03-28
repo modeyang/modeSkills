@@ -18,6 +18,7 @@ Last updated: 2026-03-28
 4. `7d77706` `phase-2: migrate docs/workflows and add legacy CLI compatibility`
 5. `fb56278` `phase-3: add changelog plus import/export, state migrate, and client fixtures`
 6. `afda081` `phase-4: harden file stores, add import pending queue, and CI workflow`
+7. `d64cbbb` `phase-5: add persistent task and progress tracking files`
 
 ## What Exists Now
 
@@ -32,7 +33,9 @@ Last updated: 2026-03-28
 ### Commands Available
 
 - `blogger add/remove/list/enable/disable/import/export`
-- `state show/clear/migrate`
+- `blogger pending list`
+- `blogger retry-pending`
+- `state show/clear/migrate/normalize-keys`
 - `monitor latest/date/range`
 
 ### Testing
@@ -43,14 +46,16 @@ Last updated: 2026-03-28
 - Video filter tests
 - Douyin client fixture tests
 - GitHub Actions workflow for compile + pytest
+- Pending queue retry tests
+- State key normalization tests
 
 ## Current Data Snapshot
 
 - Registry count: `12`
-- State entries count: `18`
+- State entries count: `16`
 - Pending unresolved short-link entries: `4`
 
-Known unresolved short-link refs currently came from restoring registry data from existing state entries and were written to `user-data/import-pending.json`.
+Known unresolved short-link refs currently came from restoring registry data from existing state entries and were written to `user-data/import-pending.json`. A later normalization run resolved 2 short-link state keys automatically and left 4 unresolved.
 
 ## Validation History
 
@@ -59,33 +64,37 @@ Known unresolved short-link refs currently came from restoring registry data fro
 - [x] `python3 scripts/main.py blogger import --file ... --pending-file ...`
 - [x] `python3 scripts/main.py blogger export --file ...`
 - [x] `python3 scripts/main.py state migrate --apply`
+- [x] `python3 scripts/main.py blogger pending list`
+- [x] `python3 scripts/main.py blogger retry-pending`
+- [x] `python3 scripts/main.py state normalize-keys --apply`
 
 Latest successful validation:
 
 ```text
 uv run pytest tests -q
-24 passed
+27 passed
 ```
 
 ## Important Notes
 
-- The project directory itself is clean from uncommitted changes at the end of Phase 4 work.
+- `task.md` and `progress.md` are now the primary disk-based session memory for resuming work.
 - There are unrelated dirty/untracked files elsewhere in the monorepo. Do not touch them unless explicitly requested.
 - During an earlier verification run, import/export was accidentally tested with `--replace`; registry contents were restored from current `state.json` afterwards.
 - Because some `state.json` keys are still short links, registry restore currently recovers only resolvable entries and pushes unresolved short links into the pending queue.
+- `blogger retry-pending` currently keeps unresolved short links in place, which is the intended safe behavior.
 
 ## Open Issues
 
-1. Pending short-link retry flow does not exist yet.
-2. Canonical remap from legacy short-link state keys to `blogger_id` keys is not implemented yet.
-3. Concurrency is hardened for writes, but dedicated stress tests are still missing.
-4. Legacy compatibility layer still exists and needs a deprecation plan.
+1. Four short links remain unresolved in `user-data/import-pending.json`.
+2. Concurrency is hardened for writes, but dedicated stress tests are still missing.
+3. Legacy compatibility layer still exists and needs a deprecation plan.
+4. Corrupted JSON recovery behavior is still missing.
 
 ## Next Recommended Work
 
-1. Implement `blogger retry-pending` and `blogger pending list`.
-2. Add canonical state-key migration from short links to `blogger_id`.
-3. Add concurrency-focused tests for file-backed stores.
+1. Add concurrency-focused tests for file-backed stores.
+2. Add corrupted JSON recovery behavior for registry/state/pending files.
+3. Decide deprecation path for `douyin_monitor.py`.
 
 ## Session Handoff
 

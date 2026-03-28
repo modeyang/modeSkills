@@ -31,6 +31,10 @@ python scripts/main.py blogger export --file ./bloggers-export.json
 # 导入时将短链解析失败项写入待处理队列
 python scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
 
+# 查看和重试待处理队列
+python scripts/main.py blogger pending list
+python scripts/main.py blogger retry-pending
+
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
 python scripts/main.py blogger enable techalpha
@@ -39,6 +43,7 @@ python scripts/main.py blogger enable techalpha
 python scripts/main.py state show
 python scripts/main.py state clear --blogger techalpha
 python scripts/main.py state migrate --apply
+python scripts/main.py state normalize-keys --apply
 
 # 监控所有启用博主的最新作品
 python scripts/main.py monitor latest --all

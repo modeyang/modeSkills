@@ -213,3 +213,66 @@ def test_cli_blogger_import_writes_pending(monkeypatch, tmp_path, capsys):
     assert pending_file.exists()
     pending = json.loads(pending_file.read_text(encoding="utf-8"))
     assert len(pending) == 2
+
+
+def test_cli_pending_list_and_retry(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+
+    pending_file = tmp_path / "pending.json"
+    pending_file.write_text(
+        json.dumps(
+            [
+                {"index": "0", "ref": "https://v.douyin.com/retry-one/", "code": "invalid_input", "message": "fail"},
+                {"index": "1", "ref": "https://v.douyin.com/retry-two/", "code": "invalid_input", "message": "fail"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.run_cli(["blogger", "pending", "list", "--pending-file", str(pending_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["total_pending"] == 2
+
+    def fake_resolve(self, ref):
+        if "retry-one" in ref:
+            return "MS4w.retry.one"
+        raise cli.MonitorError("invalid_input", f"Unable to resolve blogger id from: {ref}")
+
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", fake_resolve)
+
+    exit_code = cli.run_cli(["blogger", "retry-pending", "--pending-file", str(pending_file)])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["resolved"] == 1
+    assert output["remaining"] == 1
+
+    remaining = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert len(remaining) == 1
+    assert remaining[0]["ref"].endswith("retry-two/")
+
+
+def test_cli_state_normalize_keys(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+    state_file = tmp_path / "user-data" / "state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps(
+            {"https://v.douyin.com/foo/": {"last_video_id": "video-1", "last_check": "2026-03-28T12:00:00+08:00"}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.normalized")
+
+    exit_code = cli.run_cli(["state", "normalize-keys", "--apply"])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["changed_entries"] == 1
+
+    migrated = json.loads(state_file.read_text(encoding="utf-8"))
+    assert "MS4w.normalized" in migrated

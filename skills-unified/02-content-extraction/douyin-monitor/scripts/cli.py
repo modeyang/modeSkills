@@ -55,6 +55,15 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_export = blogger_subparsers.add_parser("export", help="导出监听博主到 JSON 文件")
     blogger_export.add_argument("--file", required=True, help="导出文件路径")
 
+    blogger_pending = blogger_subparsers.add_parser("pending", help="查看导入待处理队列")
+    blogger_pending_subparsers = blogger_pending.add_subparsers(dest="pending_command", required=True)
+
+    blogger_pending_list = blogger_pending_subparsers.add_parser("list", help="列出待处理短链")
+    blogger_pending_list.add_argument("--pending-file", help="待处理队列文件路径")
+
+    blogger_retry_pending = blogger_subparsers.add_parser("retry-pending", help="重试导入待处理短链")
+    blogger_retry_pending.add_argument("--pending-file", help="待处理队列文件路径")
+
     state_parser = subparsers.add_parser("state", help="查看或清理监控状态")
     state_subparsers = state_parser.add_subparsers(dest="state_command", required=True)
 
@@ -67,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     state_migrate = state_subparsers.add_parser("migrate", help="迁移旧版状态字段到新版结构")
     state_migrate.add_argument("--apply", action="store_true", help="实际写回迁移结果")
+
+    state_normalize = state_subparsers.add_parser("normalize-keys", help="将状态键标准化为 blogger_id")
+    state_normalize.add_argument("--apply", action="store_true", help="实际写回标准化结果")
 
     monitor_parser = subparsers.add_parser("monitor", help="执行批量监控")
     monitor_subparsers = monitor_parser.add_subparsers(dest="monitor_command", required=True)
@@ -187,6 +199,32 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 )
                 return 0
 
+            if args.blogger_command == "pending":
+                pending_file = Path(args.pending_file) if args.pending_file else config.pending_imports_file
+                if args.pending_command == "list":
+                    pending_items = _read_pending_items(pending_file)
+                    print(
+                        to_json(
+                            {
+                                "status": "success",
+                                "pending_file": str(pending_file),
+                                "total_pending": len(pending_items),
+                                "items": pending_items,
+                            }
+                        )
+                    )
+                    return 0
+
+            if args.blogger_command == "retry-pending":
+                pending_file = Path(args.pending_file) if args.pending_file else config.pending_imports_file
+                summary = _retry_pending_items(
+                    pending_file=pending_file,
+                    registry_store=registry_store,
+                    client=client,
+                )
+                print(to_json({"status": "success", **summary}))
+                return 0
+
         if args.command == "state":
             if args.state_command == "show":
                 filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
@@ -219,6 +257,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
             if args.state_command == "migrate":
                 summary = state_store.migrate_legacy(apply=args.apply)
+                print(to_json({"status": "success", **summary}))
+                return 0
+
+            if args.state_command == "normalize-keys":
+                summary = state_store.normalize_keys(
+                    resolve_key=lambda key: _resolve_canonical_state_key(key, registry_store, client),
+                    apply=args.apply,
+                )
                 print(to_json({"status": "success", **summary}))
                 return 0
 
@@ -432,3 +478,77 @@ def _append_pending_items(file_path: Path, items: list[dict[str, str]]) -> int:
             appended += 1
         write_json_atomic(file_path, existing)
     return appended
+
+
+def _read_pending_items(file_path: Path) -> list[dict[str, str]]:
+    data = read_json(file_path, [])
+    return data if isinstance(data, list) else []
+
+
+def _write_pending_items(file_path: Path, items: list[dict[str, str]]) -> None:
+    lock_path = file_path.with_suffix(file_path.suffix + ".lock")
+    with advisory_lock(lock_path):
+        write_json_atomic(file_path, items)
+
+
+def _retry_pending_items(
+    *,
+    pending_file: Path,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+) -> dict[str, object]:
+    pending_items = _read_pending_items(pending_file)
+    remaining: list[dict[str, str]] = []
+    retried = 0
+    resolved = 0
+    skipped = 0
+
+    for item in pending_items:
+        ref = item.get("ref", "")
+        if not ref:
+            skipped += 1
+            continue
+        retried += 1
+        try:
+            blogger_id = client.resolve_blogger_id(ref)
+            try:
+                registry_store.add(
+                    blogger_id=blogger_id,
+                    alias=blogger_id,
+                    source_ref=ref,
+                    tags=[],
+                )
+            except MonitorError as exc:
+                if exc.code not in {"duplicate_alias", "duplicate_blogger"}:
+                    raise
+            resolved += 1
+        except MonitorError as exc:
+            updated_item = dict(item)
+            updated_item["code"] = exc.code
+            updated_item["message"] = exc.message
+            remaining.append(updated_item)
+
+    _write_pending_items(pending_file, remaining)
+    return {
+        "pending_file": str(pending_file),
+        "retried": retried,
+        "resolved": resolved,
+        "remaining": len(remaining),
+        "skipped": skipped,
+    }
+
+
+def _resolve_canonical_state_key(
+    key: str,
+    registry_store: RegistryStore,
+    client: DouyinClient,
+) -> str | None:
+    record = registry_store.find(key)
+    if record is not None:
+        return record.blogger_id
+    if not key.startswith("http"):
+        return key
+    try:
+        return client.resolve_blogger_id(key)
+    except MonitorError:
+        return None
