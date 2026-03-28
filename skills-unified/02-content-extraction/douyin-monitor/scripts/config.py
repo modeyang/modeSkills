@@ -25,6 +25,7 @@ class AppConfig:
     config_file: Path
     registry_file: Path
     state_file: Path
+    pending_imports_file: Path
     log_file: Path
     cookie_file: Path
     request_timeout_seconds: int
@@ -62,6 +63,7 @@ def load_app_config(base_dir: Path | None = None) -> AppConfig:
         config_file=config_file,
         registry_file=runtime_dir / "bloggers.json",
         state_file=runtime_dir / "state.json",
+        pending_imports_file=runtime_dir / "import-pending.json",
         log_file=runtime_dir / "monitor.log",
         cookie_file=cookie_file,
         request_timeout_seconds=int(config_data.get("request_timeout_seconds", 15)),

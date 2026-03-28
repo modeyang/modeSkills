@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 
 from scripts.models import VideoRecord
+from scripts.store_utils import advisory_lock, read_json, write_json_atomic
 
 
 def _now_iso() -> str:
@@ -21,17 +21,17 @@ class StateStore:
 
     def __init__(self, file_path: Path) -> None:
         self.file_path = file_path
+        self.lock_path = self.file_path.with_suffix(self.file_path.suffix + ".lock")
+
+    def _read_unlocked(self) -> dict[str, dict[str, object]]:
+        return read_json(self.file_path, {})
+
+    def _write_unlocked(self, state: dict[str, dict[str, object]]) -> None:
+        write_json_atomic(self.file_path, state)
 
     def _read(self) -> dict[str, dict[str, object]]:
-        if not self.file_path.exists():
-            return {}
-        with open(self.file_path, "r", encoding="utf-8") as file_obj:
-            return json.load(file_obj)
-
-    def _write(self, state: dict[str, dict[str, object]]) -> None:
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.file_path, "w", encoding="utf-8") as file_obj:
-            json.dump(state, file_obj, ensure_ascii=False, indent=2)
+        with advisory_lock(self.lock_path):
+            return self._read_unlocked()
 
     def _normalize_entry(self, entry: dict[str, object]) -> dict[str, object]:
         normalized = dict(entry)
@@ -66,7 +66,8 @@ class StateStore:
             if migrated.get(blogger_id) != entry
         ]
         if apply and changed_ids:
-            self._write(migrated)
+            with advisory_lock(self.lock_path):
+                self._write_unlocked(migrated)
         return {
             "total_entries": len(original),
             "changed_entries": len(changed_ids),
@@ -75,12 +76,13 @@ class StateStore:
         }
 
     def clear(self, blogger_id: str | None = None) -> None:
-        if blogger_id is None:
-            self._write({})
-            return
-        state = self._read()
-        state.pop(blogger_id, None)
-        self._write(state)
+        with advisory_lock(self.lock_path):
+            if blogger_id is None:
+                self._write_unlocked({})
+                return
+            state = self._read_unlocked()
+            state.pop(blogger_id, None)
+            self._write_unlocked(state)
 
     def update_latest(self, blogger_id: str, latest_video: VideoRecord, *, dry_run: bool = False) -> dict[str, object]:
         previous = self.get(blogger_id)
@@ -91,9 +93,10 @@ class StateStore:
             "last_success_at": _now_iso(),
         }
         if not dry_run:
-            state = self._read()
-            state[blogger_id] = current
-            self._write(state)
+            with advisory_lock(self.lock_path):
+                state = self._read_unlocked()
+                state[blogger_id] = current
+                self._write_unlocked(state)
         return {
             "previous_last_seen_video_id": previous.get("last_seen_video_id"),
             "current_last_seen_video_id": latest_video.video_id,

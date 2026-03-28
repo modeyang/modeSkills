@@ -5,3 +5,4 @@ __pycache__/
 uv.lock
 user-data/*.json
 user-data/*.log
+user-data/*.lock

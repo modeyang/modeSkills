@@ -18,6 +18,7 @@ from scripts.monitor_service import MonitorService
 from scripts.output_formatter import to_json
 from scripts.registry_store import RegistryStore
 from scripts.state_store import StateStore
+from scripts.store_utils import advisory_lock, read_json, write_json_atomic
 from scripts.video_filters import resolve_date_window
 
 
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_import = blogger_subparsers.add_parser("import", help="从 JSON 文件导入监听博主")
     blogger_import.add_argument("--file", required=True, help="导入文件路径")
     blogger_import.add_argument("--replace", action="store_true", help="先清空注册表再导入")
+    blogger_import.add_argument("--pending-file", help="导入失败待处理队列文件路径")
 
     blogger_export = blogger_subparsers.add_parser("export", help="导出监听博主到 JSON 文件")
     blogger_export.add_argument("--file", required=True, help="导出文件路径")
@@ -116,7 +118,6 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     try:
         config, registry_store, state_store, client, service = _build_runtime()
-        del config  # Keep unpacking explicit even when not all values are used in every branch.
 
         if args.command == "blogger":
             if args.blogger_command == "add":
@@ -165,6 +166,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     replace=args.replace,
                     registry_store=registry_store,
                     client=client,
+                    pending_file=Path(args.pending_file) if args.pending_file else config.pending_imports_file,
                 )
                 print(to_json({"status": "success", **summary}))
                 return 0
@@ -299,6 +301,7 @@ def _import_bloggers_from_file(
     replace: bool,
     registry_store: RegistryStore,
     client: DouyinClient,
+    pending_file: Path | None,
 ) -> dict[str, object]:
     if not file_path.exists():
         raise MonitorError("invalid_input", f"Import file not found: {file_path}")
@@ -314,6 +317,7 @@ def _import_bloggers_from_file(
     imported = 0
     skipped = 0
     errors: list[dict[str, str]] = []
+    pending: list[dict[str, str]] = []
 
     for idx, item in enumerate(payload):
         try:
@@ -343,6 +347,19 @@ def _import_bloggers_from_file(
                     "message": exc.message,
                 }
             )
+            if _should_queue_pending(item, exc):
+                pending.append(
+                    {
+                        "index": str(idx),
+                        "ref": _extract_import_ref(item),
+                        "code": exc.code,
+                        "message": exc.message,
+                    }
+                )
+
+    pending_written = 0
+    if pending_file is not None and pending:
+        pending_written = _append_pending_items(pending_file, pending)
 
     return {
         "file": str(file_path),
@@ -350,6 +367,8 @@ def _import_bloggers_from_file(
         "total_items": len(payload),
         "imported": imported,
         "skipped": skipped,
+        "pending_written": pending_written,
+        "pending_file": str(pending_file) if pending_file is not None else None,
         "errors": errors,
     }
 
@@ -377,3 +396,39 @@ def _parse_import_item(item: object) -> tuple[str, str | None, list[str], bool]:
         raise MonitorError("invalid_input", "enabled must be true or false.")
 
     return ref.strip(), alias.strip() if isinstance(alias, str) else None, tags, enabled
+
+
+def _extract_import_ref(item: object) -> str:
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        ref = item.get("ref") or item.get("source_ref") or item.get("blogger_id")
+        if isinstance(ref, str):
+            return ref
+    return ""
+
+
+def _should_queue_pending(item: object, exc: MonitorError) -> bool:
+    ref = _extract_import_ref(item)
+    if not ref.startswith("http"):
+        return False
+    return exc.code in {"invalid_input", "network_error"}
+
+
+def _append_pending_items(file_path: Path, items: list[dict[str, str]]) -> int:
+    lock_path = file_path.with_suffix(file_path.suffix + ".lock")
+    with advisory_lock(lock_path):
+        existing = read_json(file_path, [])
+        if not isinstance(existing, list):
+            existing = []
+        existing_refs = {entry.get("ref") for entry in existing if isinstance(entry, dict)}
+        appended = 0
+        for item in items:
+            ref = item.get("ref")
+            if not ref or ref in existing_refs:
+                continue
+            existing.append(item)
+            existing_refs.add(ref)
+            appended += 1
+        write_json_atomic(file_path, existing)
+    return appended

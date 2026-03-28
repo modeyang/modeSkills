@@ -28,6 +28,9 @@ python scripts/main.py blogger list
 python scripts/main.py blogger import --file ./bloggers-import.json
 python scripts/main.py blogger export --file ./bloggers-export.json
 
+# 导入时将短链解析失败项写入待处理队列
+python scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
+
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
 python scripts/main.py blogger enable techalpha
@@ -90,6 +93,7 @@ python scripts/main.py monitor latest --ref "https://v.douyin.com/xxx/" --dry-ru
 ### 运行时文件
 
 - `user-data/bloggers.json`：监听博主注册表
+- `user-data/import-pending.json`：导入失败待处理队列
 - `user-data/state.json`：监控状态
 - `user-data/monitor.log`：运行日志
 - `user-data/cookie.json`：本地 Cookie 文件（可选，且不应提交）

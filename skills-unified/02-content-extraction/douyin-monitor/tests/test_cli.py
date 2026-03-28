@@ -170,3 +170,46 @@ def test_cli_state_migrate(monkeypatch, tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["changed_entries"] == 1
     assert output["applied"] is True
+
+
+def test_cli_blogger_import_writes_pending(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+
+    def fake_resolve(self, ref):
+        if ref.startswith("https://"):
+            raise cli.MonitorError("invalid_input", f"Unable to resolve blogger id from: {ref}")
+        return ref
+
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", fake_resolve)
+
+    import_file = tmp_path / "import-pending-source.json"
+    import_file.write_text(
+        json.dumps(
+            [
+                "https://v.douyin.com/failOne/",
+                "https://v.douyin.com/failTwo/",
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    pending_file = tmp_path / "pending.json"
+    exit_code = cli.run_cli(
+        [
+            "blogger",
+            "import",
+            "--file",
+            str(import_file),
+            "--pending-file",
+            str(pending_file),
+        ]
+    )
+    assert exit_code == 0
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["pending_written"] == 2
+    assert pending_file.exists()
+    pending = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert len(pending) == 2

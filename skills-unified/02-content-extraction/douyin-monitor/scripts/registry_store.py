@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 
 from scripts.errors import MonitorError
 from scripts.models import BloggerRecord
+from scripts.store_utils import advisory_lock, read_json, write_json_atomic
 
 
 def _now_iso() -> str:
@@ -22,21 +22,22 @@ class RegistryStore:
 
     def __init__(self, file_path: Path) -> None:
         self.file_path = file_path
+        self.lock_path = self.file_path.with_suffix(self.file_path.suffix + ".lock")
 
-    def _read(self) -> list[BloggerRecord]:
-        if not self.file_path.exists():
-            return []
-        with open(self.file_path, "r", encoding="utf-8") as file_obj:
-            data = json.load(file_obj)
+    def _read_unlocked(self) -> list[BloggerRecord]:
+        data = read_json(self.file_path, [])
         return [BloggerRecord(**item) for item in data]
 
-    def _write(self, records: list[BloggerRecord]) -> None:
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.file_path, "w", encoding="utf-8") as file_obj:
-            json.dump([record.to_dict() for record in records], file_obj, ensure_ascii=False, indent=2)
+    def _write_unlocked(self, records: list[BloggerRecord]) -> None:
+        write_json_atomic(self.file_path, [record.to_dict() for record in records])
+
+    def _read(self) -> list[BloggerRecord]:
+        with advisory_lock(self.lock_path):
+            return self._read_unlocked()
 
     def clear(self) -> None:
-        self._write([])
+        with advisory_lock(self.lock_path):
+            self._write_unlocked([])
 
     def export(self) -> list[dict]:
         return [record.to_dict() for record in self._read()]
@@ -61,54 +62,57 @@ class RegistryStore:
         source_ref: str,
         tags: list[str] | None = None,
     ) -> BloggerRecord:
-        records = self._read()
-        for record in records:
-            if record.alias == alias:
-                raise MonitorError("duplicate_alias", f"Alias already exists: {alias}")
-            if record.blogger_id == blogger_id:
-                raise MonitorError("duplicate_blogger", f"Blogger already exists: {blogger_id}")
+        with advisory_lock(self.lock_path):
+            records = self._read_unlocked()
+            for record in records:
+                if record.alias == alias:
+                    raise MonitorError("duplicate_alias", f"Alias already exists: {alias}")
+                if record.blogger_id == blogger_id:
+                    raise MonitorError("duplicate_blogger", f"Blogger already exists: {blogger_id}")
 
-        now = _now_iso()
-        new_record = BloggerRecord(
-            blogger_id=blogger_id,
-            alias=alias,
-            source_ref=source_ref,
-            enabled=True,
-            tags=tags or [],
-            added_at=now,
-            updated_at=now,
-        )
-        records.append(new_record)
-        self._write(records)
-        return new_record
+            now = _now_iso()
+            new_record = BloggerRecord(
+                blogger_id=blogger_id,
+                alias=alias,
+                source_ref=source_ref,
+                enabled=True,
+                tags=tags or [],
+                added_at=now,
+                updated_at=now,
+            )
+            records.append(new_record)
+            self._write_unlocked(records)
+            return new_record
 
     def remove(self, key: str) -> BloggerRecord:
-        records = self._read()
-        remaining: list[BloggerRecord] = []
-        removed: BloggerRecord | None = None
-        for record in records:
-            if removed is None and key in {record.alias, record.blogger_id, record.source_ref}:
-                removed = record
-                continue
-            remaining.append(record)
-        if removed is None:
-            raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
-        self._write(remaining)
-        return removed
+        with advisory_lock(self.lock_path):
+            records = self._read_unlocked()
+            remaining: list[BloggerRecord] = []
+            removed: BloggerRecord | None = None
+            for record in records:
+                if removed is None and key in {record.alias, record.blogger_id, record.source_ref}:
+                    removed = record
+                    continue
+                remaining.append(record)
+            if removed is None:
+                raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
+            self._write_unlocked(remaining)
+            return removed
 
     def set_enabled(self, key: str, enabled: bool) -> BloggerRecord:
-        records = self._read()
-        target: BloggerRecord | None = None
-        for record in records:
-            if key in {record.alias, record.blogger_id, record.source_ref}:
-                record.enabled = enabled
-                record.updated_at = _now_iso()
-                target = record
-                break
-        if target is None:
-            raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
-        self._write(records)
-        return target
+        with advisory_lock(self.lock_path):
+            records = self._read_unlocked()
+            target: BloggerRecord | None = None
+            for record in records:
+                if key in {record.alias, record.blogger_id, record.source_ref}:
+                    record.enabled = enabled
+                    record.updated_at = _now_iso()
+                    target = record
+                    break
+            if target is None:
+                raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
+            self._write_unlocked(records)
+            return target
 
     def resolve_many(self, keys: list[str] | None = None, *, enabled_only: bool = False) -> tuple[list[BloggerRecord], list[str]]:
         records = self.list(enabled_only=enabled_only)

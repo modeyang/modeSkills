@@ -37,6 +37,7 @@ python scripts/main.py blogger list
 # 批量导入 / 导出监听博主
 python scripts/main.py blogger import --file ./bloggers-import.json
 python scripts/main.py blogger export --file ./bloggers-export.json
+python scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
 
 # 禁用 / 启用监听
 python scripts/main.py blogger disable techalpha
