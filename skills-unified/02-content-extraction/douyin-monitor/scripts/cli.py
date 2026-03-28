@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""Command-line interface for douyin-monitor."""
+
+from __future__ import annotations
+
+import argparse
+from typing import Sequence
+
+from scripts.config import load_app_config
+from scripts.douyin_client import DouyinClient
+from scripts.errors import MonitorError
+from scripts.models import RunResult
+from scripts.monitor_service import MonitorService
+from scripts.output_formatter import to_json
+from scripts.registry_store import RegistryStore
+from scripts.state_store import StateStore
+from scripts.video_filters import resolve_date_window
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the top-level CLI parser."""
+    parser = argparse.ArgumentParser(description="抖音博主管理与批量监控")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    blogger_parser = subparsers.add_parser("blogger", help="管理监听博主")
+    blogger_subparsers = blogger_parser.add_subparsers(dest="blogger_command", required=True)
+
+    blogger_add = blogger_subparsers.add_parser("add", help="添加监听博主")
+    blogger_add.add_argument("ref", help="博主链接或 sec_user_id")
+    blogger_add.add_argument("--alias", help="自定义别名")
+    blogger_add.add_argument("--tag", action="append", default=[], help="重复添加标签")
+
+    blogger_remove = blogger_subparsers.add_parser("remove", help="移除监听博主")
+    blogger_remove.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    blogger_list = blogger_subparsers.add_parser("list", help="列出监听博主")
+    blogger_list.add_argument("--enabled-only", action="store_true", help="仅显示启用项")
+
+    blogger_enable = blogger_subparsers.add_parser("enable", help="启用监听博主")
+    blogger_enable.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    blogger_disable = blogger_subparsers.add_parser("disable", help="禁用监听博主")
+    blogger_disable.add_argument("key", help="alias、blogger_id 或 source_ref")
+
+    state_parser = subparsers.add_parser("state", help="查看或清理监控状态")
+    state_subparsers = state_parser.add_subparsers(dest="state_command", required=True)
+
+    state_show = state_subparsers.add_parser("show", help="查看监控状态")
+    state_show.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+
+    state_clear = state_subparsers.add_parser("clear", help="清理监控状态")
+    state_clear.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+    state_clear.add_argument("--all", action="store_true", help="清空所有状态")
+
+    monitor_parser = subparsers.add_parser("monitor", help="执行批量监控")
+    monitor_subparsers = monitor_parser.add_subparsers(dest="monitor_command", required=True)
+
+    latest = monitor_subparsers.add_parser("latest", help="检查最新作品")
+    _add_monitor_selection_args(latest)
+    latest.add_argument("--dry-run", action="store_true", help="只检查，不更新状态")
+
+    date_parser = monitor_subparsers.add_parser("date", help="检查指定日期的作品")
+    _add_monitor_selection_args(date_parser)
+    date_parser.add_argument("--date", required=True, help="日期，格式 YYYY-MM-DD")
+
+    range_parser = monitor_subparsers.add_parser("range", help="检查日期范围内的作品")
+    _add_monitor_selection_args(range_parser)
+    range_parser.add_argument("--start", required=True, help="开始日期，格式 YYYY-MM-DD")
+    range_parser.add_argument("--end", required=True, help="结束日期，格式 YYYY-MM-DD")
+
+    return parser
+
+
+def _add_monitor_selection_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--all", action="store_true", help="检查所有启用的博主")
+    parser.add_argument("--blogger", action="append", default=[], help="重复传入 alias 或 blogger_id")
+    parser.add_argument("--ref", action="append", default=[], help="直接传入链接或 sec_user_id，不写入注册表")
+
+
+def _build_runtime():
+    config = load_app_config()
+    registry_store = RegistryStore(config.registry_file)
+    state_store = StateStore(config.state_file)
+    client = DouyinClient(
+        cookie=config.cookie,
+        user_agent=config.user_agent,
+        timeout=config.request_timeout_seconds,
+    )
+    service = MonitorService(
+        config=config,
+        registry_store=registry_store,
+        state_store=state_store,
+        douyin_client=client,
+    )
+    return config, registry_store, state_store, client, service
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and print JSON output to stdout."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        config, registry_store, state_store, client, service = _build_runtime()
+        del config  # Keep unpacking explicit even when not all values are used in every branch.
+
+        if args.command == "blogger":
+            if args.blogger_command == "add":
+                blogger_id = client.resolve_blogger_id(args.ref)
+                alias = args.alias or blogger_id
+                record = registry_store.add(
+                    blogger_id=blogger_id,
+                    alias=alias,
+                    source_ref=args.ref,
+                    tags=args.tag,
+                )
+                print(to_json({"status": "success", "blogger": record.to_dict()}))
+                return 0
+
+            if args.blogger_command == "remove":
+                removed = registry_store.remove(args.key)
+                print(to_json({"status": "success", "removed": removed.to_dict()}))
+                return 0
+
+            if args.blogger_command == "list":
+                bloggers = registry_store.list(enabled_only=args.enabled_only)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "total_bloggers": len(bloggers),
+                            "bloggers": [blogger.to_dict() for blogger in bloggers],
+                        }
+                    )
+                )
+                return 0
+
+            if args.blogger_command == "enable":
+                enabled = registry_store.set_enabled(args.key, True)
+                print(to_json({"status": "success", "blogger": enabled.to_dict()}))
+                return 0
+
+            if args.blogger_command == "disable":
+                disabled = registry_store.set_enabled(args.key, False)
+                print(to_json({"status": "success", "blogger": disabled.to_dict()}))
+                return 0
+
+        if args.command == "state":
+            if args.state_command == "show":
+                filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
+                print(
+                    to_json(
+                        {
+                            "status": "success",
+                            "total_bloggers": len(filtered_state),
+                            "state": filtered_state,
+                        }
+                    )
+                )
+                return 0
+
+            if args.state_command == "clear":
+                if args.all:
+                    state_store.clear()
+                    print(to_json({"status": "success", "cleared_all": True, "cleared": []}))
+                    return 0
+                if not args.blogger:
+                    raise MonitorError("invalid_input", "Use --all or pass at least one --blogger.")
+
+                cleared: list[str] = []
+                for key in args.blogger:
+                    blogger_id = _resolve_state_key(key, registry_store)
+                    state_store.clear(blogger_id)
+                    cleared.append(blogger_id)
+                print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
+                return 0
+
+        if args.command == "monitor":
+            if args.monitor_command == "latest":
+                result = service.monitor_latest(
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                    dry_run=args.dry_run,
+                )
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+            if args.monitor_command == "date":
+                start_date, end_date = resolve_date_window(date_str=args.date)
+                result = service.monitor_range(
+                    start_date=start_date,
+                    end_date=end_date,
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                )
+                result.mode = "date"
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+            if args.monitor_command == "range":
+                start_date, end_date = resolve_date_window(
+                    start_str=args.start,
+                    end_str=args.end,
+                )
+                result = service.monitor_range(
+                    start_date=start_date,
+                    end_date=end_date,
+                    blogger_keys=args.blogger,
+                    direct_refs=args.ref,
+                    all_selected=args.all,
+                )
+                result.mode = "range"
+                print(to_json(_run_result_to_dict(result)))
+                return 0
+
+        raise MonitorError("invalid_input", "Unsupported command combination.")
+    except MonitorError as exc:
+        print(to_json({"status": "error", "error": exc.to_dict()}))
+        return 1
+
+
+def _run_result_to_dict(run_result: RunResult) -> dict:
+    return run_result.to_dict()
+
+
+def _resolve_state_key(key: str, registry_store: RegistryStore) -> str:
+    record = registry_store.find(key)
+    if record is not None:
+        return record.blogger_id
+    return key
+
+
+def _filter_state(
+    state: dict[str, dict[str, object]],
+    registry_store: RegistryStore,
+    blogger_keys: list[str],
+) -> dict[str, dict[str, object]]:
+    if not blogger_keys:
+        return state
+
+    filtered: dict[str, dict[str, object]] = {}
+    for key in blogger_keys:
+        blogger_id = _resolve_state_key(key, registry_store)
+        if blogger_id in state:
+            filtered[blogger_id] = state[blogger_id]
+    return filtered
