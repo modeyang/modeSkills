@@ -244,6 +244,30 @@ def build_ths_sector_rows(profile, top_n=5):
     return rows[:top_n]
 
 
+def build_profile_sector_fallback(profile):
+    """当外部板块榜单不可用时，用公司行业信息构造最小可用板块结果。"""
+    labels = unique_preserve(
+        [
+            profile.get("sector_text", ""),
+            profile.get("industry", ""),
+            *(build_sector_keywords(profile)[:2]),
+        ]
+    )
+    rows = []
+    for label in labels[:3]:
+        rows.append(
+            {
+                "name": label,
+                "change": 0.0,
+                "turnover": 0.0,
+                "net_flow": 0.0,
+                "net_ratio": 0.0,
+                "source": "profile_fallback",
+            }
+        )
+    return rows
+
+
 def infer_relative_strength_from_ths(rows):
     """根据同花顺行业榜单相对位置判断板块强弱。"""
     if not rows:
@@ -558,6 +582,13 @@ def fetch_sector_analysis(code):
 
     if not result.get("related_sectors"):
         related_sectors = build_ths_sector_rows(profile)
+        if related_sectors:
+            result["related_sectors"] = related_sectors
+            if related_sectors[0].get("name") and not result["sector_name"]:
+                result["sector_name"] = related_sectors[0]["name"]
+
+    if not result.get("related_sectors"):
+        related_sectors = build_profile_sector_fallback(profile)
         if related_sectors:
             result["related_sectors"] = related_sectors
             if related_sectors[0].get("name") and not result["sector_name"]:
