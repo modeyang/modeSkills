@@ -11,7 +11,14 @@ dependencies = [
 ]
 
 [project.scripts]
-a-stock-news = "a_stock_news_analyzer:main"
+a-stock-news = "src:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
