@@ -202,9 +202,9 @@ def _datalist_to_rows(
 
 async def query_MX_StockPick(
         query: str,
-        selectType: str,
-        output_dir: Path | None = None
-) -> dict[str, Any]:
+        selectType: str | None,
+        output_dir = None
+):
     """
     通过自然语言查询进行选股（A股/港股/美股）、选板块、选基金；
     使用 MCP 股票基金筛选工具，将返回的 datalist 按 columns 转为中文列名 CSV 并生成描述文件。
@@ -221,7 +221,7 @@ async def query_MX_StockPick(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    result: dict[str, Any] = {
+    result = {
         "csv_path": None,
         "description_path": None,
         "row_count": 0,
@@ -252,7 +252,7 @@ async def query_MX_StockPick(
     if not isinstance(columns, list):
         columns = []
 
-    rows: list[dict[str, str]] = []
+    rows = []
     data_source = ""
 
     if dataList:
@@ -273,7 +273,8 @@ async def query_MX_StockPick(
         return result
 
     fieldnames = list(rows[0].keys())
-    safe_name = _safe_filename(selectType+'_'+query)
+    select_type_label = (selectType or "").strip()
+    safe_name = _safe_filename(f"{select_type_label + '_' if select_type_label else ''}{query}")
     csv_path = output_dir / f"MX_StockPick_{safe_name}.csv"
     desc_path = output_dir / f"MX_StockPick_{safe_name}_description.txt"
 
@@ -301,7 +302,7 @@ async def query_MX_StockPick(
     return result
 
 
-def run_cli() -> None:
+def run_cli():
     import argparse
     import sys
     """命令行入口：从参数或 stdin 读取查询文本，执行并打印结果路径。"""
@@ -324,7 +325,7 @@ def run_cli() -> None:
         print("示例: 股价大于1000元的股票 / 港股科技龙头 / 新能源板块 / 白酒主题基金")
         sys.exit(1)
 
-    async def _main() -> None:
+    async def _main():
         out_dir = Path(os.environ.get("MX_StockPick_OUTPUT_DIR", str(DEFAULT_OUTPUT_DIR)))
         r = await query_MX_StockPick(args.query, output_dir=out_dir, selectType=args.selectType)
         if "error" in r:
