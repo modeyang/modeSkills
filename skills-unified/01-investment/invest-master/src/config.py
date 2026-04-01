@@ -10,18 +10,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger("invest-master")
 
-# Load .env file
-# Try to find .env in the current working directory or skill directory
+def _load_candidate_env(path: Path) -> None:
+    if path.exists():
+        load_dotenv(path)
+        logger.info(f"Loaded configuration from {path}")
+
+
+_load_candidate_env(Path.home() / ".config/openclaw/env")
+
+# Fallback to .env in cwd or skill directory
 env_path = Path(".env")
 if not env_path.exists():
-    # Fallback to looking relative to this file
     env_path = Path(__file__).parent.parent / ".env"
-
-if env_path.exists():
-    load_dotenv(env_path)
-    logger.info(f"Loaded configuration from {env_path}")
-else:
-    logger.warning("No .env file found. Please ensure environment variables are set.")
+_load_candidate_env(env_path)
 
 class Config:
     TOKEN = os.getenv("JVQUANT_TOKEN")

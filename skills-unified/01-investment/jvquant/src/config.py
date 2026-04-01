@@ -2,13 +2,12 @@ import os
 from pathlib import Path
 
 
-def _load_local_env():
-    """Load a local .env file without requiring extra dependencies."""
-    env_path = Path(__file__).resolve().parent.parent / ".env"
-    if not env_path.exists():
+def _load_env_file(path: Path):
+    """Load a simple KEY=VALUE env file without extra dependencies."""
+    if not path.exists():
         return
 
-    for line in env_path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -16,7 +15,8 @@ def _load_local_env():
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
-_load_local_env()
+_load_env_file(Path.home() / ".config/openclaw/env")
+_load_env_file(Path(__file__).resolve().parent.parent / ".env")
 
 # jvQuant Token
 # 优先从环境变量获取，也可以在此处直接设置
