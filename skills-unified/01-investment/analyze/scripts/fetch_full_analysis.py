@@ -24,6 +24,9 @@ from datetime import datetime, timedelta
 
 warnings.filterwarnings('ignore')
 
+_A_STOCK_PROFILE_CACHE = {}
+_THS_INDUSTRY_SUMMARY_CACHE = None
+
 
 def log(msg):
     print(msg, file=sys.stderr)
@@ -36,6 +39,279 @@ def safe_float(val, default=0.0):
         return round(float(val), 4)
     except:
         return default
+
+
+def safe_int(val, default=0):
+    try:
+        if pd.isna(val):
+            return default
+        return int(float(val))
+    except Exception:
+        return default
+
+
+def unique_preserve(items):
+    seen = set()
+    result = []
+    for item in items:
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        result.append(item)
+    return result
+
+
+def normalize_sector_label(text):
+    if not text:
+        return ""
+    value = str(text).strip()
+    if " " in value:
+        prefix, suffix = value.split(" ", 1)
+        if len(prefix) == 1 and prefix.isalpha():
+            return suffix.strip()
+    return value
+
+
+def load_a_stock_profile(code):
+    """获取A股名称和行业信息，优先使用本地可用的通用信息源。"""
+    code = str(code).zfill(6)
+    if code in _A_STOCK_PROFILE_CACHE:
+        return _A_STOCK_PROFILE_CACHE[code]
+
+    profile = {
+        "code": code,
+        "name": "",
+        "industry": "",
+        "sector_text": "",
+        "market": "A股",
+    }
+
+    try:
+        df = ak.stock_info_a_code_name()
+        if df is not None and not df.empty:
+            match = df[df["code"].astype(str).str.zfill(6) == code]
+            if not match.empty:
+                profile["name"] = str(match.iloc[0].get("name", ""))
+    except Exception as e:
+        log(f"获取股票名称失败: {e}")
+
+    try:
+        if code.startswith("6"):
+            df = ak.stock_info_sh_name_code()
+            code_col = "证券代码"
+            name_col = "证券简称"
+        else:
+            df = ak.stock_info_sz_name_code()
+            code_col = "A股代码"
+            name_col = "A股简称"
+
+        if df is not None and not df.empty:
+            match = df[df[code_col].astype(str).str.zfill(6) == code]
+            if not match.empty:
+                row = match.iloc[0]
+                if not profile["name"]:
+                    profile["name"] = str(row.get(name_col, ""))
+                profile["industry"] = str(row.get("所属行业", "") or "")
+                market = str(row.get("板块", "") or "")
+                if market:
+                    profile["market"] = market
+    except Exception as e:
+        log(f"获取股票行业失败: {e}")
+
+    profile["sector_text"] = normalize_sector_label(profile["industry"])
+    _A_STOCK_PROFILE_CACHE[code] = profile
+    return profile
+
+
+def load_ths_industry_summary():
+    """加载同花顺行业榜单，作为东财接口失败时的降级来源。"""
+    global _THS_INDUSTRY_SUMMARY_CACHE
+    if _THS_INDUSTRY_SUMMARY_CACHE is not None:
+        return _THS_INDUSTRY_SUMMARY_CACHE
+
+    try:
+        df = ak.stock_board_industry_summary_ths()
+        if df is None or df.empty:
+            _THS_INDUSTRY_SUMMARY_CACHE = pd.DataFrame()
+            return _THS_INDUSTRY_SUMMARY_CACHE
+
+        df = df.copy()
+        for col in ("涨跌幅", "净流入", "总成交额"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        _THS_INDUSTRY_SUMMARY_CACHE = df
+    except Exception as e:
+        log(f"获取同花顺行业榜单失败: {e}")
+        _THS_INDUSTRY_SUMMARY_CACHE = pd.DataFrame()
+
+    return _THS_INDUSTRY_SUMMARY_CACHE
+
+
+def build_sector_keywords(profile):
+    """根据公司名称和行业信息提取匹配关键词。"""
+    corpus = " ".join(
+        filter(
+            None,
+            [
+                profile.get("name", ""),
+                profile.get("industry", ""),
+                profile.get("sector_text", ""),
+            ],
+        )
+    )
+    candidates = [
+        "通信",
+        "光通信",
+        "光模块",
+        "芯片",
+        "半导体",
+        "人工智能",
+        "AI",
+        "机器人",
+        "医药",
+        "创新药",
+        "新能源",
+        "电池",
+        "汽车",
+        "消费",
+        "白酒",
+        "证券",
+        "银行",
+        "地产",
+        "军工",
+        "算力",
+        "软件",
+        "传媒",
+        "游戏",
+        "光伏",
+        "储能",
+        "锂电",
+        "有色",
+        "化工",
+        "家电",
+        "消费电子",
+        "通信设备",
+        "通信服务",
+    ]
+    matched = [kw for kw in candidates if kw in corpus]
+    if profile.get("sector_text"):
+        matched.append(profile["sector_text"])
+    return unique_preserve(matched)
+
+
+def build_ths_sector_rows(profile, top_n=5):
+    """用同花顺行业榜单构建相关板块信息。"""
+    df = load_ths_industry_summary()
+    if df is None or df.empty:
+        return []
+
+    keywords = build_sector_keywords(profile)
+    rows = []
+    for _, row in df.iterrows():
+        name = str(row.get("板块", ""))
+        if keywords and not any(kw in name for kw in keywords):
+            continue
+        change = safe_float(row.get("涨跌幅", 0))
+        net_flow = safe_float(row.get("净流入", 0))
+        turnover = safe_float(row.get("总成交额", 0))
+        rows.append(
+            {
+                "name": name,
+                "change": change,
+                "turnover": turnover,
+                "net_flow": net_flow,
+                "net_ratio": safe_float(net_flow / turnover * 100) if turnover else 0,
+            }
+        )
+
+    if not rows:
+        # 没有命中关键词时，取涨跌幅最高的前几项兜底。
+        for _, row in df.sort_values("涨跌幅", ascending=False).head(top_n).iterrows():
+            change = safe_float(row.get("涨跌幅", 0))
+            net_flow = safe_float(row.get("净流入", 0))
+            turnover = safe_float(row.get("总成交额", 0))
+            rows.append(
+                {
+                    "name": str(row.get("板块", "")),
+                    "change": change,
+                    "turnover": turnover,
+                    "net_flow": net_flow,
+                    "net_ratio": safe_float(net_flow / turnover * 100) if turnover else 0,
+                }
+            )
+
+    rows.sort(key=lambda x: x["change"], reverse=True)
+    return rows[:top_n]
+
+
+def infer_relative_strength_from_ths(rows):
+    """根据同花顺行业榜单相对位置判断板块强弱。"""
+    if not rows:
+        return ""
+
+    target_change = rows[0].get("change", 0)
+    df = load_ths_industry_summary()
+    if df is None or df.empty or "涨跌幅" not in df.columns:
+        if target_change > 1:
+            return "领涨"
+        if target_change > 0:
+            return "跟涨"
+        if target_change > -1:
+            return "跟跌"
+        return "领跌"
+
+    changes = pd.to_numeric(df["涨跌幅"], errors="coerce").dropna().tolist()
+    if not changes:
+        return ""
+
+    percentile = sum(1 for item in changes if item <= target_change) / len(changes)
+    if percentile >= 0.7:
+        return "领涨"
+    if percentile >= 0.5:
+        return "跟涨"
+    if percentile >= 0.3:
+        return "跟跌"
+    return "领跌"
+
+
+def fallback_market_sentiment_from_ths():
+    """基于同花顺行业榜单生成市场情绪降级结果。"""
+    df = load_ths_industry_summary()
+    if df is None or df.empty or "涨跌幅" not in df.columns:
+        return {}
+
+    changes = pd.to_numeric(df["涨跌幅"], errors="coerce").dropna()
+    if changes.empty:
+        return {}
+
+    up_count = int((changes > 0).sum())
+    down_count = int((changes < 0).sum())
+    flat_count = int((changes == 0).sum())
+    total = int(changes.shape[0])
+    up_ratio = up_count / total * 100 if total else 0
+
+    if up_ratio > 70:
+        sentiment = "极度乐观"
+    elif up_ratio > 55:
+        sentiment = "偏乐观"
+    elif up_ratio > 45:
+        sentiment = "中性"
+    elif up_ratio > 30:
+        sentiment = "偏悲观"
+    else:
+        sentiment = "极度悲观"
+
+    top_board = df.sort_values("涨跌幅", ascending=False).iloc[0]
+    return {
+        "up_count": up_count,
+        "down_count": down_count,
+        "flat_count": flat_count,
+        "up_ratio": safe_float(up_ratio),
+        "sentiment": sentiment,
+        "source": "ths_industry_summary",
+        "top_board": str(top_board.get("板块", "")),
+        "top_board_change": safe_float(top_board.get("涨跌幅", 0)),
+    }
 
 
 # ============ 第一层：宏观环境分析 ============
@@ -194,6 +470,29 @@ def fetch_macro_environment():
     except Exception as e:
         log(f"获取市场情绪失败: {e}")
 
+    if not result["market_sentiment"]:
+        result["market_sentiment"] = fallback_market_sentiment_from_ths()
+
+    if not result["market_sentiment"] and result["market_trend"]:
+        cycle = result["market_trend"].get("cycle", "")
+        if cycle in ("牛市", "震荡偏多"):
+            up_ratio = 58.0
+        elif cycle == "震荡":
+            up_ratio = 50.0
+        elif cycle == "震荡偏空":
+            up_ratio = 40.0
+        else:
+            up_ratio = 30.0
+
+        result["market_sentiment"] = {
+            "up_count": None,
+            "down_count": None,
+            "flat_count": None,
+            "up_ratio": up_ratio,
+            "sentiment": "偏乐观" if up_ratio >= 55 else "中性" if up_ratio >= 45 else "偏悲观",
+            "source": "macro_trend_fallback",
+        }
+
     return result
 
 
@@ -204,10 +503,17 @@ def fetch_sector_analysis(code):
     log("【行业】获取行业数据...")
     result = {
         "sector_name": "",
+        "company_name": "",
         "sector_performance": {},
         "sector_rank": {},
         "sector_flow": {}
     }
+
+    profile = load_a_stock_profile(code)
+    if profile.get("name"):
+        result["company_name"] = profile["name"]
+    if profile.get("sector_text"):
+        result["sector_name"] = profile["sector_text"]
 
     # 根据代码判断所属行业
     sector_mapping = {
@@ -250,6 +556,13 @@ def fetch_sector_analysis(code):
     except Exception as e:
         log(f"获取板块行情失败: {e}")
 
+    if not result.get("related_sectors"):
+        related_sectors = build_ths_sector_rows(profile)
+        if related_sectors:
+            result["related_sectors"] = related_sectors
+            if related_sectors[0].get("name") and not result["sector_name"]:
+                result["sector_name"] = related_sectors[0]["name"]
+
     # 2. 获取板块资金流向
     try:
         df = ak.stock_sector_fund_flow_rank(indicator="今日", sector_type="概念资金流")
@@ -272,6 +585,18 @@ def fetch_sector_analysis(code):
             result["sector_flow"] = tech_flow[:5]
     except Exception as e:
         log(f"获取板块资金流失败: {e}")
+
+    if not result.get("sector_flow"):
+        ths_rows = result.get("related_sectors", [])
+        if ths_rows:
+            result["sector_flow"] = [
+                {
+                    "name": item["name"],
+                    "net_flow": item["net_flow"],
+                    "net_ratio": item["net_ratio"],
+                }
+                for item in ths_rows
+            ]
 
     # 3. 行业对比（ETF对比）
     try:
@@ -321,6 +646,9 @@ def fetch_sector_analysis(code):
                 result["relative_strength"] = "领跌"
     except Exception as e:
         log(f"获取ETF对比失败: {e}")
+
+    if not result.get("relative_strength"):
+        result["relative_strength"] = infer_relative_strength_from_ths(result.get("related_sectors", []))
 
     return result
 
@@ -376,7 +704,7 @@ def fetch_stock_data(code, market="a"):
             df = ak.stock_zh_a_hist(symbol=code, period="daily", adjust="qfq")
 
         if df.empty:
-            return None
+            raise ValueError("empty dataframe")
 
         df.columns = [c.lower() for c in df.columns]
         if '日期' in df.columns:
@@ -386,7 +714,35 @@ def fetch_stock_data(code, market="a"):
         df = df.sort_values('date').tail(250)
         return df
     except Exception as e:
-        log(f"获取K线失败: {e}")
+        log(f"获取K线失败(东财): {e}")
+
+    try:
+        if market == "hk":
+            df = ak.stock_hk_hist(symbol=code, period="daily", adjust="qfq")
+        else:
+            tx_symbol = ("sh" if code.startswith("6") else "sz") + str(code).zfill(6)
+            df = ak.stock_zh_a_hist_tx(
+                symbol=tx_symbol,
+                start_date=(datetime.now() - timedelta(days=550)).strftime("%Y%m%d"),
+                end_date=datetime.now().strftime("%Y%m%d"),
+                adjust="qfq",
+            )
+
+        if df is None or df.empty:
+            return None
+
+        df = df.copy()
+        df.columns = [str(c).lower() for c in df.columns]
+        if "amount" in df.columns and "volume" not in df.columns:
+            df["volume"] = df["amount"]
+        if "date" not in df.columns and "日期" in df.columns:
+            df = df.rename(columns={'日期': 'date', '开盘': 'open', '收盘': 'close',
+                                    '最高': 'high', '最低': 'low', '成交量': 'volume'})
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.sort_values('date').tail(250)
+        return df
+    except Exception as e:
+        log(f"获取K线失败(备用): {e}")
         return None
 
 
