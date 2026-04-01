@@ -280,8 +280,8 @@ def _extract_data_table_dto_list(api_result: Any) -> tuple[list[Any] | None, str
 def _check_business_status(api_result: Any) -> str | None:
     """
     校验新接口业务状态字段：
-    - code == 0
-    - status == 0
+    - code == 0 或 200
+    - status == 0 或 200
     若字段缺失则不拦截，保持兼容。
     """
     if not isinstance(api_result, dict):
@@ -289,7 +289,7 @@ def _check_business_status(api_result: Any) -> str | None:
 
     code = api_result.get("code")
     status = api_result.get("status")
-    if code not in (None, 200) or status not in (None, 200):
+    if code not in (None, 0, 200) or status not in (None, 0, 200):
         message = _flatten_value(api_result.get("message") or "业务状态非成功")
         return f"接口业务错误: code={code}, status={status}, message={message}"
     return None
