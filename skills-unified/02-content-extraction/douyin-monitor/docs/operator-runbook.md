@@ -32,7 +32,15 @@ python scripts/main.py --help
 ```bash
 mkdir -p ~/.config/douyin-monitor
 cat > ~/.config/douyin-monitor/env <<'EOF'
-export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
+export SKILL_DIR="$HOME/.agents/skills/douyin-monitor"
+
+# 推荐：自动从浏览器读取 douyin.com Cookie（需本机浏览器已登录抖音）
+export DOUYIN_COOKIE_AUTO=1
+export DOUYIN_COOKIE_HELPER_DIR="$HOME/.agents/skills/browser-cookie-helper"
+export DOUYIN_COOKIE_BROWSER=chrome
+
+# 可选：手动 Cookie（若设置将覆盖自动获取）
+# export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
 EOF
 chmod 600 ~/.config/douyin-monitor/env
 ```
@@ -41,13 +49,13 @@ chmod 600 ~/.config/douyin-monitor/env
 
 ```cron
 # 每 30 分钟检查所有启用博主最新作品
-*/30 * * * * cd /Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-monitor && . ~/.config/douyin-monitor/env && python scripts/main.py monitor latest --all >> user-data/cron-latest.log 2>> user-data/cron-latest.err
+*/30 * * * * . ~/.config/douyin-monitor/env && cd "$SKILL_DIR" && python scripts/main.py monitor latest --all >> user-data/cron-latest.log 2>> user-data/cron-latest.err
 
 # 每天 08:10 重试 pending 队列
-10 8 * * * cd /Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-monitor && . ~/.config/douyin-monitor/env && python scripts/main.py blogger retry-pending >> user-data/cron-pending.log 2>> user-data/cron-pending.err
+10 8 * * * . ~/.config/douyin-monitor/env && cd "$SKILL_DIR" && python scripts/main.py blogger retry-pending >> user-data/cron-pending.log 2>> user-data/cron-pending.err
 
 # 每天 08:20 输出 pending 快照（便于巡检）
-20 8 * * * cd /Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-monitor && python scripts/main.py blogger pending list >> user-data/cron-pending-list.log 2>> user-data/cron-pending-list.err
+20 8 * * * . ~/.config/douyin-monitor/env && cd "$SKILL_DIR" && python scripts/main.py blogger pending list >> user-data/cron-pending-list.log 2>> user-data/cron-pending-list.err
 ```
 
 ## 3. pending queue 日常检查与清理/重试
@@ -202,4 +210,3 @@ python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
 - [ ] `user-data/*.corrupt.*` 无新增，或新增已处理
 - [ ] 最近一次 `monitor latest --all` 返回 JSON 结构完整
 - [ ] 定时任务日志无持续认证失败/网络失败
-

@@ -75,7 +75,7 @@ Latest successful validation:
 
 ```text
 uv run pytest tests -q
-42 passed
+45 passed
 python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
 (no output)
 ```
@@ -92,6 +92,9 @@ python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
   - `2026-03-28`: start warning for `douyin_monitor.py` in `stderr`
   - `2026-06-30`: planned removal point for `--simple` / `--json`
   - `2026-09-30`: planned sunset for `douyin_monitor.py`
+- Cookie automation:
+  - If `DOUYIN_COOKIE` is absent, config now auto-tries `browser-cookie-helper` (`douyin.com`) by default.
+  - Auto mode can be disabled via `DOUYIN_COOKIE_AUTO=0`.
 
 ## Open Issues
 

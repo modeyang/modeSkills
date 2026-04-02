@@ -42,6 +42,20 @@ import pandas as pd
 # ██                                                                  ██
 # █████████████████████████████████████████████████████████████████████████
 
+def _load_env_file(path: Path) -> None:
+    """加载简单的 KEY=VALUE 环境变量文件。"""
+    if not path.exists():
+        return
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env_file(Path.home() / ".config/openclaw/env")
 
 EM_API_KEY = os.environ.get("EM_API_KEY", "em_8D1cxaRszmn5n4Z4wYYsJ4NrjfKXqJrD")
 
@@ -280,8 +294,8 @@ def _extract_data_table_dto_list(api_result: Any) -> tuple[list[Any] | None, str
 def _check_business_status(api_result: Any) -> str | None:
     """
     校验新接口业务状态字段：
-    - code == 0
-    - status == 0
+    - code == 0 或 200
+    - status == 0 或 200
     若字段缺失则不拦截，保持兼容。
     """
     if not isinstance(api_result, dict):
@@ -289,7 +303,7 @@ def _check_business_status(api_result: Any) -> str | None:
 
     code = api_result.get("code")
     status = api_result.get("status")
-    if code not in (None, 200) or status not in (None, 200):
+    if code not in (None, 0, 200) or status not in (None, 0, 200):
         message = _flatten_value(api_result.get("message") or "业务状态非成功")
         return f"接口业务错误: code={code}, status={status}, message={message}"
     return None

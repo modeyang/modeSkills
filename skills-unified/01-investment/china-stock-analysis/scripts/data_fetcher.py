@@ -11,6 +11,8 @@ import json
 import sys
 import time
 import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from typing import Optional, Callable
 from functools import wraps
@@ -56,6 +58,14 @@ def safe_float(value) -> Optional[float]:
         return None
 
 
+def safe_int(value) -> Optional[int]:
+    """安全转换为整数"""
+    num = safe_float(value)
+    if num is None:
+        return None
+    return int(num)
+
+
 def get_cache_path(code: str, data_type: str) -> str:
     """获取缓存文件路径"""
     cache_dir = os.path.join(os.path.dirname(__file__), '.cache')
@@ -86,6 +96,60 @@ def save_cache(code: str, data_type: str, data: dict):
         pass
 
 
+def get_secid(code: str) -> str:
+    """转换为东方财富 secid"""
+    if code.startswith("6"):
+        return f"1.{code}"
+    return f"0.{code}"
+
+
+def fetch_em_quote_fallback(code: str) -> dict:
+    """使用 Eastmoney 轻量 quote 接口兜底核心字段"""
+    fields = "f2,f9,f12,f14,f20,f21"
+    url = "https://push2.eastmoney.com/api/qt/ulist.np/get?" + urllib.parse.urlencode(
+        {
+            "fltt": "2",
+            "invt": "2",
+            "fields": fields,
+            "secids": get_secid(code),
+        }
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        obj = json.loads(resp.read().decode("utf-8", "ignore"))
+
+    diff = obj.get("data", {}).get("diff", [])
+    if not diff:
+        raise ValueError("fallback quote returned empty diff")
+
+    item = diff[0]
+    current_price = safe_float(item.get("f2"))
+    market_cap = safe_float(item.get("f20"))
+    float_cap = safe_float(item.get("f21"))
+
+    total_shares = None
+    float_shares = None
+    if current_price and current_price > 0:
+        if market_cap is not None:
+            total_shares = int(market_cap / current_price)
+        if float_cap is not None:
+            float_shares = int(float_cap / current_price)
+
+    return {
+        "code": str(item.get("f12", code)),
+        "name": item.get("f14", ""),
+        "industry": "",
+        "market_cap": market_cap,
+        "float_cap": float_cap,
+        "total_shares": total_shares,
+        "float_shares": float_shares,
+        "pe_ttm": safe_float(item.get("f9")),
+        "pb": None,
+        "listing_date": "",
+        "fallback_source": "eastmoney_ulist_quote",
+    }
+
+
 @retry_on_failure(max_retries=2, delay=1.0)
 def get_stock_info(code: str) -> dict:
     """获取股票基本信息"""
@@ -94,7 +158,7 @@ def get_stock_info(code: str) -> dict:
         info = {}
         for _, row in df.iterrows():
             info[row['item']] = row['value']
-        return {
+        result = {
             "code": code,
             "name": info.get("股票简称", ""),
             "industry": info.get("行业", ""),
@@ -106,8 +170,23 @@ def get_stock_info(code: str) -> dict:
             "pb": safe_float(info.get("市净率")),
             "listing_date": info.get("上市时间", "")
         }
+        if result.get("name"):
+            return result
     except Exception as e:
-        return {"code": code, "error": str(e)}
+        primary_error = str(e)
+    else:
+        primary_error = "stock_individual_info_em returned empty name"
+
+    try:
+        result = fetch_em_quote_fallback(code)
+        result["primary_error"] = primary_error
+        return result
+    except Exception as fallback_error:
+        return {
+            "code": code,
+            "error": primary_error,
+            "fallback_error": str(fallback_error),
+        }
 
 
 @retry_on_failure(max_retries=2, delay=1.0)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -38,7 +39,22 @@ from typing import Any
 # █████████████████████████████████████████████████████████████████████████
 
 
-EM_API_KEY = "em_8D1cxaRszmn5n4Z4wYYsJ4NrjfKXqJrD"
+def _load_env_file(path: Path) -> None:
+    """加载简单的 KEY=VALUE 环境变量文件。"""
+    if not path.exists():
+        return
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env_file(Path.home() / ".config/openclaw/env")
+
+EM_API_KEY = os.getenv("EM_API_KEY") or "em_8D1cxaRszmn5n4Z4wYYsJ4NrjfKXqJrD"
 
 if not EM_API_KEY or EM_API_KEY == "YOUR_EM_API_KEY":
     raise RuntimeError(

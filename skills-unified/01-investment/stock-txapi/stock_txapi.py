@@ -103,7 +103,9 @@ def get_realtime_quotes(codes: List[str]) -> List[dict]:
 def get_kline(code: str, ktype: str = "day", num: int = 100, fq: str = "qfq") -> dict:
     """获取K线数据"""
     url = f"https://{BASE_URL_WEB}/appstock/app/fqkline/get"
-    params = {'param': f"{code},{ktype},,{num},{fq}"}
+    # 腾讯 fqkline 接口要求保留起止日期两个占位字段：
+    # symbol,period,start,end,count,fq
+    params = {'param': f"{code},{ktype},,,{num},{fq}"}
     result = _get(url, params)
     
     if result['status'] == 'ok':
@@ -114,6 +116,8 @@ def get_kline(code: str, ktype: str = "day", num: int = 100, fq: str = "qfq") ->
                 return {'status': 'error', 'message': data.get('msg', 'error')}
             
             stock_data = data.get('data', {}).get(code, {})
+            if not isinstance(stock_data, dict):
+                return {'status': 'error', 'message': 'unexpected kline payload structure'}
             
             # 尝试多种字段名
             klines = stock_data.get('qfqday', [])
@@ -125,16 +129,18 @@ def get_kline(code: str, ktype: str = "day", num: int = 100, fq: str = "qfq") ->
             result = []
             for k in klines:
                 if len(k) >= 5:
+                    volume = int(float(k[5])) if len(k) > 5 and k[5] else 0
                     result.append({
                         'date': k[0],
                         'open': float(k[1]),
                         'close': float(k[2]),
                         'high': float(k[3]),
                         'low': float(k[4]),
-                        'volume': int(k[5]) if len(k) > 5 else 0,
+                        'volume': volume,
                     })
             
-            return {'status': 'ok', 'data': result[:num], 'count': len(result)}
+            sliced = result[:num]
+            return {'status': 'ok', 'data': sliced, 'count': len(sliced)}
             
         except Exception as e:
             return {'status': 'error', 'message': str(e)}
