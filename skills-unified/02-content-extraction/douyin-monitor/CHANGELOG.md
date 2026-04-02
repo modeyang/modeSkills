@@ -79,3 +79,8 @@ All notable changes to `douyin-monitor` are documented in this file.
   - phase-design and phase-0..phase-7 outcomes
   - compatibility strategy and deprecation timeline
   - known limitations and upgrade recommendations.
+- Added cookie automation integration with `browser-cookie-helper`:
+  - when `DOUYIN_COOKIE` is missing, config auto-loads `douyin.com` cookies via helper by default
+  - helper output is normalized into HTTP Cookie header format and cached to `user-data/cookie.json`
+  - supports runtime toggles: `DOUYIN_COOKIE_AUTO`, `DOUYIN_COOKIE_HELPER_DIR`, `DOUYIN_COOKIE_BROWSER`, `DOUYIN_COOKIE_FORCE_REFRESH`.
+- Added config-layer tests for cookie source priority and helper integration.

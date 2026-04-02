@@ -64,7 +64,7 @@ Build `douyin-monitor` into a maintainable file-backed CLI skill for:
 
 ## Current Snapshot
 
-- [x] Test suite passing: `42 passed`
+- [x] Test suite passing: `45 passed`
 - [x] Current tracked blogger registry count: `12`
 - [x] Current state entries count: `16`
 - [x] Pending unresolved import queue exists: `user-data/import-pending.json`

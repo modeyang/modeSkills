@@ -131,13 +131,34 @@ fi
 
 ### Cookie 配置
 
-优先使用环境变量：
+Cookie 解析优先级：
+
+1. 环境变量 `DOUYIN_COOKIE`
+2. 自动 Cookie 获取（`browser-cookie-helper`，默认开启）
+3. 本地 `user-data/cookie.json`
+
+手动配置（可选）：
 
 ```bash
 export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
 ```
 
-或使用本地未跟踪文件 `user-data/cookie.json`：
+自动 Cookie 相关环境变量：
+
+```bash
+export DOUYIN_COOKIE_AUTO=1
+export DOUYIN_COOKIE_HELPER_DIR="$HOME/.agents/skills/browser-cookie-helper"
+export DOUYIN_COOKIE_BROWSER=chrome
+export DOUYIN_COOKIE_FORCE_REFRESH=0
+```
+
+关闭自动 Cookie（仅使用手动配置）：
+
+```bash
+export DOUYIN_COOKIE_AUTO=0
+```
+
+本地未跟踪文件 `user-data/cookie.json` 示例：
 
 ```json
 {

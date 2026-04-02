@@ -48,7 +48,14 @@ class DouyinClient:
     def fetch_blogger_videos(self, blogger_id: str, *, count: int) -> list[VideoRecord]:
         """Fetch latest posted videos for a blogger."""
         if not self.cookie:
-            raise MonitorError("auth_missing", "Missing Douyin cookie. Set DOUYIN_COOKIE or user-data/cookie.json.")
+            raise MonitorError(
+                "auth_missing",
+                (
+                    "Missing Douyin cookie. "
+                    "Set DOUYIN_COOKIE, or enable browser-cookie-helper auto loading "
+                    "(~/.agents/skills/browser-cookie-helper)."
+                ),
+            )
 
         response = None
         try:

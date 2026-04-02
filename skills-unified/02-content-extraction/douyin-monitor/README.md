@@ -8,7 +8,7 @@
 # 1. 安装依赖
 uv sync
 
-# 2. 配置 Cookie（推荐环境变量）
+# 2. （可选）手动配置 Cookie（推荐环境变量）
 export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
 
 # 或使用本地未跟踪文件
@@ -72,7 +72,42 @@ python scripts/main.py monitor latest --ref "https://v.douyin.com/xxx/" --dry-ru
 
 ### Cookie 配置
 
-优先使用环境变量 `DOUYIN_COOKIE`。
+优先级如下：
+
+1. 环境变量 `DOUYIN_COOKIE`
+2. 自动 Cookie 获取（`browser-cookie-helper`，默认开启）
+3. 本地文件 `user-data/cookie.json`
+
+#### 自动 Cookie（默认开启）
+
+当未设置 `DOUYIN_COOKIE` 时，系统会自动尝试从浏览器读取 `douyin.com` Cookie：
+
+- 默认 helper 路径：`~/.agents/skills/browser-cookie-helper`
+- 默认浏览器：`chrome`
+- 要求：运行机器上的浏览器已登录抖音
+
+可用环境变量：
+
+- `DOUYIN_COOKIE_AUTO`：是否启用自动获取（默认 `1`）
+- `DOUYIN_COOKIE_HELPER_DIR`：helper 目录（默认 `~/.agents/skills/browser-cookie-helper`）
+- `DOUYIN_COOKIE_BROWSER`：浏览器（`chrome/firefox/safari/edge`）
+- `DOUYIN_COOKIE_FORCE_REFRESH`：是否强制刷新（默认 `0`）
+- `DOUYIN_COOKIE_DOMAIN`：目标域名（默认 `douyin.com`）
+- `DOUYIN_COOKIE_HELPER_CACHE_DIR`：helper 缓存目录（可选）
+
+自动化监控推荐配置示例：
+
+```bash
+export DOUYIN_COOKIE_AUTO=1
+export DOUYIN_COOKIE_HELPER_DIR="$HOME/.agents/skills/browser-cookie-helper"
+export DOUYIN_COOKIE_BROWSER=chrome
+```
+
+如果你希望完全手动管理 Cookie，可关闭自动获取：
+
+```bash
+export DOUYIN_COOKIE_AUTO=0
+```
 
 可选本地文件：`user-data/cookie.json`
 
