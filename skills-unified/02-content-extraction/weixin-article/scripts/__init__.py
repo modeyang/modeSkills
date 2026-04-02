@@ -1,0 +1,1 @@
+"""Weixin article CLI package."""

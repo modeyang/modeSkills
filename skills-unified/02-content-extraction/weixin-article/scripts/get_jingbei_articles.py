@@ -1,150 +1,106 @@
 #!/usr/bin/env python3
 """
-京北月光公众号文章获取脚本
-用法:
-    1. 先访问 https://down.mptext.top/dashboard/api 扫码登录获取新的API密钥
-    2. 将新的API密钥保存到 ~/.claude/.weixin_api_key
-    3. 运行: python3 get_jingbei_articles.py
+Fetch articles from a target WeChat official account and save them locally.
 """
 
-import json
-import requests
-from pathlib import Path
+from __future__ import annotations
+
+import os
 from datetime import datetime
-import urllib.parse
+from pathlib import Path
 
-# 配置
-AUTH_KEY_FILE = Path.home() / ".claude" / ".weixin_api_key"
-OUTPUT_DIR = Path("/Users/yanggenxing/Documents/Obsidian Vault/DiaryFinance/2026-01-25/Assets")
-BASE_URL = "https://down.mptext.top"
-TARGET_DATE = "2026-01-25"
-# 使用提供的API密钥
-PROVIDED_AUTH_KEY = "5dd0c56c8f8249b6b8d88348a696eccc"
+try:
+    from .client import WeixinArticleClient
+    from .output import sanitize_filename
+    from .service import download_article, list_articles, search_account
+except ImportError:
+    from client import WeixinArticleClient
+    from output import sanitize_filename
+    from service import download_article, list_articles, search_account
 
-def get_auth_key():
-    """获取保存的API密钥"""
-    if AUTH_KEY_FILE.exists():
-        return AUTH_KEY_FILE.read_text().strip()
-    return None
 
-def search_account(client, keyword):
-    """搜索公众号"""
-    url = f"{BASE_URL}/api/public/v1/account"
-    params = {"keyword": keyword, "begin": 0, "size": 5}
-    resp = requests.get(url, params=params, headers={"X-Auth-Key": client["key"]})
-    return resp.json()
+OUTPUT_DIR = Path(
+    os.environ.get(
+        "WEIXIN_ARTICLE_OUTPUT_DIR",
+        str(Path.cwd() / "output" / "jingbei_articles"),
+    )
+)
+TARGET_DATE = os.environ.get("WEIXIN_TARGET_DATE", "2026-01-25")
+ACCOUNT_KEYWORD = os.environ.get("WEIXIN_ACCOUNT_KEYWORD", "京北月光")
 
-def get_article_list(client, fakeid, begin=0, size=20):
-    """获取公众号文章列表"""
-    url = f"{BASE_URL}/api/public/v1/article"
-    params = {"fakeid": fakeid, "begin": begin, "size": size}
-    resp = requests.get(url, params=params, headers={"X-Auth-Key": client["key"]})
-    return resp.json()
 
-def download_article(url, format="markdown"):
-    """下载文章内容"""
-    download_url = f"{BASE_URL}/api/public/v1/download"
-    params = {"url": urllib.parse.quote(url), "format": format}
-    resp = requests.get(download_url, params=params)
-    return resp.text
-
-def sanitize_filename(title):
-    """清理文件名"""
-    # 移除非法字符
-    invalid_chars = r'[<>:"/\\|?*]'
-    import re
-    filename = re.sub(invalid_chars, '', title)
-    # 限制长度
-    return filename[:50] if len(filename) > 50 else filename
-
-def main():
+def main() -> None:
     print("=" * 60)
-    print("京北月光公众号文章获取脚本")
+    print("公众号文章获取脚本")
     print("=" * 60)
 
-    # 使用提供的API密钥或从文件读取
-    auth_key = PROVIDED_AUTH_KEY
-    if not auth_key:
-        auth_key = get_auth_key()
-
-    if not auth_key:
-        print("错误: 未找到API密钥")
-        print("请访问 https://down.mptext.top/dashboard/api 扫码登录获取密钥")
-        print("然后将密钥保存到:", AUTH_KEY_FILE)
+    try:
+        client = WeixinArticleClient()
+        account_result = search_account(client, ACCOUNT_KEYWORD, size=5)
+    except Exception as error:
+        print(f"错误: {error}")
         return
 
-    print(f"已加载API密钥: {auth_key[:8]}...")
-    client = {"key": auth_key}
-
-    # 搜索公众号
-    print("\n正在搜索公众号 '京北月光'...")
-    result = search_account(client, "京北月光")
-
-    if result.get("base_resp", {}).get("ret") != 0:
-        print(f"搜索失败: {result}")
-        print("API密钥可能已过期，请重新登录获取")
-        return
-
-    accounts = result.get("list", [])
+    accounts = account_result.get("accounts", [])
     if not accounts:
         print("未找到公众号")
         return
 
-    print(f"找到公众号: {accounts[0].get('nick_name', 'Unknown')}")
-    fakeid = accounts[0].get("fakeid")
+    account = accounts[0]
+    fakeid = account.get("fakeid")
+    print(f"\n找到公众号: {account.get('nickname') or 'Unknown'}")
 
-    # 获取文章列表
-    print(f"\n正在获取文章列表...")
-    articles_result = get_article_list(client, fakeid)
-
-    if articles_result.get("base_resp", {}).get("ret") != 0:
-        print(f"获取文章列表失败: {articles_result}")
+    if not fakeid:
+        print("错误: 未获取到 fakeid")
         return
 
-    # 筛选目标日期的文章
+    try:
+        articles_result = list_articles(client, fakeid, size=20)
+    except Exception as error:
+        print(f"获取文章列表失败: {error}")
+        return
+
     print(f"目标日期: {TARGET_DATE}")
     target_articles = []
 
-    for item in articles_result.get("list", []):
-        for article in item.get("app_msg_ext_info", []):
-            publish_date = article.get("publish_time", "")[:10]  # YYYY-MM-DD格式
-            if publish_date == TARGET_DATE:
-                target_articles.append(article)
+    for article in articles_result.get("articles", []):
+        publish_time = article.get("publish_time_str")
+        create_time = article.get("create_time")
 
-        # 也检查多图文章
-        for article in item.get("app_msg_ext_info", []):
-            for multi_article in article.get("multi_app_msg_item_list", []):
-                publish_date = multi_article.get("publish_time", "")[:10]
-                if publish_date == TARGET_DATE:
-                    target_articles.append(multi_article)
+        if publish_time:
+            publish_date = publish_time[:10]
+        elif create_time:
+            publish_date = datetime.fromtimestamp(create_time).strftime("%Y-%m-%d")
+        else:
+            publish_date = ""
+
+        if publish_date == TARGET_DATE:
+            target_articles.append(article)
 
     print(f"找到 {len(target_articles)} 篇{TARGET_DATE}发布的文章")
-
-    # 确保输出目录存在
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 下载每篇文章
-    for i, article in enumerate(target_articles, 1):
-        title = article.get("title", f"article_{i}")
-        url = article.get("link", "")
+    for index, article in enumerate(target_articles, 1):
+        title = article.get("title", f"article_{index}")
+        url = article.get("link")
+        if not url:
+            print(f"\n[{index}/{len(target_articles)}] 跳过无链接文章: {title}")
+            continue
 
-        print(f"\n[{i}/{len(target_articles)}] 正在下载: {title}")
+        print(f"\n[{index}/{len(target_articles)}] 正在下载: {title}")
 
         try:
-            content = download_article(url, "markdown")
-
-            # 保存文件
-            filename = sanitize_filename(title)
-            filepath = OUTPUT_DIR / f"{filename}.md"
-            filepath.write_text(content)
-            print(f"已保存: {filepath}")
-        except Exception as e:
-            print(f"下载失败: {e}")
+            output_path = OUTPUT_DIR / f"{sanitize_filename(title)}.md"
+            result = download_article(client, url, format="markdown", output=str(output_path))
+            print(f"已保存: {result['output_path']}")
+        except Exception as error:
+            print(f"下载失败: {error}")
 
     print("\n" + "=" * 60)
     print("下载完成!")
     print(f"文章保存在: {OUTPUT_DIR}")
     print("=" * 60)
+
 
 if __name__ == "__main__":
     main()

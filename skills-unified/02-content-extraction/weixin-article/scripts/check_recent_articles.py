@@ -1,89 +1,73 @@
 #!/usr/bin/env python3
 """
-检查京北月光公众号最近发布的文章
+Check recent articles for a WeChat official account.
 """
 
-import requests
-from pathlib import Path
-import urllib.parse
+from __future__ import annotations
 
-# 配置
-BASE_URL = "https://down.mptext.top"
-PROVIDED_AUTH_KEY = "5dd0c56c8f8249b6b8d88348a696eccc"
+import os
+from datetime import datetime
 
-def search_account(client, keyword):
-    """搜索公众号"""
-    url = f"{BASE_URL}/api/public/v1/account"
-    params = {"keyword": keyword, "begin": 0, "size": 5}
-    resp = requests.get(url, params=params, headers={"X-Auth-Key": client["key"]})
-    return resp.json()
+try:
+    from .client import WeixinArticleClient
+    from .service import list_articles, search_account
+except ImportError:
+    from client import WeixinArticleClient
+    from service import list_articles, search_account
 
-def get_article_list(client, fakeid, begin=0, size=20):
-    """获取公众号文章列表"""
-    url = f"{BASE_URL}/api/public/v1/article"
-    params = {"fakeid": fakeid, "begin": begin, "size": size}
-    resp = requests.get(url, params=params, headers={"X-Auth-Key": client["key"]})
-    return resp.json()
 
-def main():
+DEFAULT_ACCOUNT_KEYWORD = os.environ.get("WEIXIN_ACCOUNT_KEYWORD", "京北月光")
+
+
+def main() -> None:
     print("=" * 60)
-    print("检查京北月光公众号最近文章")
+    print(f"检查公众号最近文章: {DEFAULT_ACCOUNT_KEYWORD}")
     print("=" * 60)
 
-    client = {"key": PROVIDED_AUTH_KEY}
-
-    # 搜索公众号
-    print("\n正在搜索公众号 '京北月光'...")
-    result = search_account(client, "京北月光")
-
-    if result.get("base_resp", {}).get("ret") != 0:
-        print(f"搜索失败: {result}")
+    try:
+        client = WeixinArticleClient()
+        account_result = search_account(client, DEFAULT_ACCOUNT_KEYWORD, size=5)
+    except Exception as error:
+        print(f"错误: {error}")
         return
 
-    accounts = result.get("list", [])
+    accounts = account_result.get("accounts", [])
     if not accounts:
         print("未找到公众号")
         return
 
-    print(f"找到公众号: {accounts[0].get('nick_name', 'Unknown')}")
-    fakeid = accounts[0].get("fakeid")
+    account = accounts[0]
+    fakeid = account.get("fakeid")
+    print(f"\n找到公众号: {account.get('nickname') or 'Unknown'}")
 
-    # 获取最近的文章列表
-    print(f"\n正在获取最近文章列表...")
-    articles_result = get_article_list(client, fakeid)
-
-    if articles_result.get("base_resp", {}).get("ret") != 0:
-        print(f"获取文章列表失败: {articles_result}")
+    if not fakeid:
+        print("错误: 未获取到 fakeid")
         return
 
-    # 打印所有最近文章
+    try:
+        articles_result = list_articles(client, fakeid, size=20)
+    except Exception as error:
+        print(f"获取文章列表失败: {error}")
+        return
+
     print("\n最近发布的文章:")
     print("-" * 80)
 
-    for item in articles_result.get("list", []):
-        for article in item.get("app_msg_ext_info", []):
-            title = article.get("title", "Unknown")
-            publish_time = article.get("publish_time", "")
-            if publish_time:
-                date = publish_time[:10]
-                time = publish_time[11:19]
-                print(f"[{date} {time}] {title}")
-            else:
-                print(f"[未知日期] {title}")
+    for article in articles_result.get("articles", []):
+        title = article.get("title", "Unknown")
+        publish_time = article.get("publish_time_str")
+        create_time = article.get("create_time")
 
-        # 多图文章
-        for article in item.get("app_msg_ext_info", []):
-            for multi_article in article.get("multi_app_msg_item_list", []):
-                title = multi_article.get("title", "Unknown")
-                publish_time = multi_article.get("publish_time", "")
-                if publish_time:
-                    date = publish_time[:10]
-                    time = publish_time[11:19]
-                    print(f"[{date} {time}] {title}")
-                else:
-                    print(f"[未知日期] {title}")
+        if publish_time:
+            print(f"[{publish_time}] {title}")
+        elif create_time:
+            dt = datetime.fromtimestamp(create_time)
+            print(f"[{dt:%Y-%m-%d %H:%M:%S}] {title}")
+        else:
+            print(f"[未知日期] {title}")
 
     print("-" * 80)
+
 
 if __name__ == "__main__":
     main()

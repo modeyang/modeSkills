@@ -1,6 +1,0 @@
-# Add monitored accounts here (one fakeid per line)
-# Lines starting with # are ignored
-
-# Example accounts:
-# MzA3NzAyMzMyMA==
-# MjM5NTM0Mzg0MA==

@@ -1,0 +1,18 @@
+[project]
+name = "weixin-article"
+version = "0.1.0"
+description = "WeChat Official Account article export client"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.32.0",
+]
+
+[project.scripts]
+weixin-article = "scripts.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["scripts*"]

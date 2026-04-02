@@ -35,19 +35,14 @@ Find accounts by keyword or article URL.
 **Use when:** User wants to find a specific WeChat Official Account or identify which account published an article.
 
 **Methods:**
-- **By keyword:** Search account names using `search_account_by_keyword(keyword, begin=0, size=5)`
-- **By article URL:** Identify account from article URL using `search_account_by_url(url)`
+- **By keyword:** Search account names using the `search-account` CLI subcommand
+- **By article URL:** Identify account from article URL using `search-account-by-url`
 
 **Example workflow:**
 ```
 User: "搜索公众号 '科技观察'"
 → Use search_account_by_keyword("科技观察")
 → Returns account list with fakeid, name, alias
-```
-
-**Script:**
-```bash
-python scripts/weixin_api_client.py <auth_key> search <keyword>
 ```
 
 ---
@@ -58,7 +53,7 @@ Retrieve historical articles from a specific account.
 
 **Use when:** User needs to browse or analyze articles from a WeChat Official Account.
 
-**Method:** `get_article_list(fakeid, begin=0, size=5)`
+**Method:** `list-articles <fakeid> [--begin N] [--size N]`
 
 **Key parameters:**
 - `fakeid`: Account ID (from search results)
@@ -73,11 +68,6 @@ User: "获取这个公众号的文章列表"
 → Returns article list with titles, URLs, publish dates
 ```
 
-**Script:**
-```bash
-python scripts/weixin_api_client.py <auth_key> articles <fakeid>
-```
-
 ---
 
 ### 3. Download Article Content
@@ -86,7 +76,7 @@ Download full article content in various formats.
 
 **Use when:** User wants to save or analyze article content.
 
-**Method:** `download_article(url, format="markdown")`
+**Method:** `download <article_url> [--format markdown] [--output PATH]`
 
 **Supported formats:**
 - `html`: Full HTML with styling
@@ -103,11 +93,6 @@ User: "下载这篇文章的Markdown格式"
 → Save or display content
 ```
 
-**Script:**
-```bash
-python scripts/weixin_api_client.py <auth_key> download <url> markdown
-```
-
 ---
 
 ### 4. Query Account Information
@@ -117,17 +102,28 @@ Get WeChat Official Account owner details.
 **Use when:** User needs account verification or business entity information.
 
 **Methods:**
-- `get_author_info(fakeid)`: Get author/owner information
-- `get_biz_info(fakeid, key=None)`: Get business entity info (optional WeChat packet capture key)
+- `author-info <fakeid>`: Get author/owner information
+- `biz-info <fakeid> [--key X_WECHAT_KEY]`: Get business entity info
 
-**Note:** These endpoints do NOT require authentication.
-
-**Script:**
-```bash
-python scripts/weixin_api_client.py <auth_key> author <fakeid>
-```
+**Note:** `author-info` is currently usable without auth in practice. `biz-info` is less stable and should not be assumed to be unauthenticated despite older docs claiming so.
 
 ---
+
+## CLI Entry Point
+
+The primary interface is the subcommand CLI:
+
+```bash
+uv run weixin-article search-account "科技观察"
+uv run weixin-article search-account-by-url "https://mp.weixin.qq.com/s/xxx"
+uv run weixin-article list-articles <fakeid>
+uv run weixin-article download "https://mp.weixin.qq.com/s/xxx" --format markdown
+uv run weixin-article author-info <fakeid>
+uv run weixin-article biz-info <fakeid>
+uv run weixin-article monitor <fakeid> --summary-file ./summary.txt
+```
+
+`scripts/weixin_api_client.py` remains only as a thin compatibility wrapper for direct Python API use.
 
 ## Common Workflows
 
@@ -164,22 +160,6 @@ python scripts/weixin_api_client.py <auth_key> author <fakeid>
 
 ## Using the Python Script
 
-The bundled script at `scripts/weixin_api_client.py` provides direct CLI access:
-
-```bash
-# Search accounts
-python scripts/weixin_api_client.py <auth_key> search "科技"
-
-# Get articles
-python scripts/weixin_api_client.py <auth_key> articles <fakeid>
-
-# Download article (markdown format)
-python scripts/weixin_api_client.py <auth_key> download <article_url> markdown
-
-# Get author info
-python scripts/weixin_api_client.py <auth_key> author <fakeid>
-```
-
 **Programmatic usage:**
 ```python
 from scripts.weixin_api_client import WeixinArticleClient
@@ -209,14 +189,14 @@ content = client.download_article(articles[0]["url"], "markdown")
 
 ## Token Auto-Refresh
 
-When API calls return **401 Unauthorized**, the skill will automatically attempt to refresh the API key.
+When API calls return **401 Unauthorized**, refresh the API key and retry the command.
 
 ### Automatic Refresh Process
 
 1. **Detect Token Expiry**: API returns 401 status code
 2. **Fetch New Key**: Navigate to https://down.mptext.top/dashboard/api and click "查询API密钥" button
 3. **Save to Local**: Store the new key in `~/.claude/.weixin_api_key`
-4. **Retry Request**: Automatically retry the failed request with new key
+4. **Retry Request**: Run the CLI command again with the refreshed key
 
 ### Manual Key Refresh
 
@@ -229,8 +209,8 @@ If you need to manually refresh the API key:
 3. Click "查询API密钥" button
 4. Copy the displayed API key
 
-# Option 2: Use the built-in refresh function
-python scripts/weixin_api_client.py refresh
+# Option 2: Update the local key file directly
+printf '%s' "YOUR_NEW_KEY" > ~/.claude/.weixin_api_key
 ```
 
 ### Key Storage
@@ -238,19 +218,6 @@ python scripts/weixin_api_client.py refresh
 The API key is stored at:
 - **Path**: `~/.claude/.weixin_api_key`
 - **Format**: Plain text file containing only the key
-
-### Refresh Script
-
-The `scripts/weixin_api_client.py` supports a `refresh` command:
-
-```bash
-# Refresh API key (requires manual login in browser)
-python scripts/weixin_api_client.py refresh
-
-# After refresh, the key is saved to ~/.claude/.weixin_api_key
-```
-
-**Note:** The refresh command requires you to complete WeChat login in the browser manually.
 
 ---
 
@@ -283,14 +250,15 @@ Python API client with full implementation of all endpoints. Includes:
 
 ### references/api_docs.md
 
-Complete API documentation including:
+This reference has been replaced by `references/API_MPText.md`.
 
-- Detailed endpoint specifications
-- Parameter descriptions and constraints
-- Example curl commands
-- Response format reference
-- Authentication details
-- Rate limiting information
+Use `references/API_MPText.md` as the verified reference because it reflects actual 2026-04-03 endpoint behavior, including:
+
+- `/api/public/v1/article` returning `articles`
+- `/api/public/v1/accountbyurl` being unstable on real samples
+- `/api/public/beta/aboutbiz` drifting from the older “no auth required” claim
+
+The older static API summary is no longer the preferred source of truth.
 
 **When to use:**
 - Need detailed API parameter reference
