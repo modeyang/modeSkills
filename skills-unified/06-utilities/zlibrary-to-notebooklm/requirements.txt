@@ -1,8 +1,0 @@
-# This project uses uv for dependency management.
-# Dependencies are defined in pyproject.toml
-#
-# To install dependencies with uv:
-#   uv pip install -e .
-#
-# Or to run scripts with automatic dependency resolution:
-#   uv run python3 scripts/script.py <arguments>
