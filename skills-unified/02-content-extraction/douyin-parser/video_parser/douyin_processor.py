@@ -18,7 +18,7 @@ HEADERS = {
 }
 
 # 默认 API 配置
-DEFAULT_MODEL = "paraformer-v2"
+DEFAULT_MODEL = "paraformer-v1"
 
 logger = logging.getLogger(__name__)
 

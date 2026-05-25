@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .douyin_live_processor import DouyinLiveProcessor
 from .douyin_processor import DouyinProcessor
 from .generic_extractor import extract_generic_media
 from .xiaohongshu_processor import XiaohongshuProcessor
 
 
-DEFAULT_MODEL = "paraformer-v2"
+DEFAULT_MODEL = "paraformer-v1"
 
 DOUYIN_METADATA_FIELDS = (
     "author_nickname",
@@ -178,6 +179,34 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
         "create_time_iso": create_time_iso,
         "url": video_url,
         "text": text,
+    }
+
+
+def transcribe_douyin_live(share_link_or_url: str, model: str | None = None, duration: int = 120) -> dict[str, Any]:
+    api_key = os.getenv("DASHSCOPE_API_KEY")
+    if not api_key:
+        raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
+
+    actual_model = model or "paraformer-realtime-v2"
+    processor = DouyinLiveProcessor(api_key, actual_model)
+    input_text = share_link_or_url.strip()
+
+    text_chunks: list[str] = []
+
+    def on_text(text: str):
+        text_chunks.append(text)
+
+    result = processor.transcribe(input_text, on_text=on_text, duration=duration)
+
+    return {
+        "status": "success",
+        "type": "transcription",
+        "platform": "douyin",
+        "model": actual_model,
+        "is_live": True,
+        "text": result.get("text", ""),
+        "chunks": result.get("chunks", []),
+        "chunk_count": result.get("chunk_count", 0),
     }
 
 

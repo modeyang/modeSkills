@@ -9,6 +9,7 @@ from .core import parse_douyin_link
 from .core import parse_generic_link
 from .core import parse_xhs_link
 from .core import transcribe_douyin
+from .core import transcribe_douyin_live
 
 
 PLATFORM_ALIASES = {
@@ -109,6 +110,12 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe_parser.add_argument("--model", help="阿里云百炼 ASR 模型")
     transcribe_parser.add_argument("--json", action="store_true", help="输出原始 JSON")
 
+    live_parser = subparsers.add_parser("live", help="实时转写抖音直播")
+    live_parser.add_argument("input", help="抖音直播 URL")
+    live_parser.add_argument("--duration", type=int, default=30, help="最大转写时长（秒），默认 30")
+    live_parser.add_argument("--model", help="阿里云百炼 ASR 模型")
+    live_parser.add_argument("--json", action="store_true", help="输出原始 JSON")
+
     return parser
 
 
@@ -131,6 +138,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_parse_result(payload)
             return 0 if payload.get("status") != "error" else 1
+
+        if args.command == "live":
+            payload = transcribe_douyin_live(args.input, model=args.model, duration=args.duration)
+            if args.json:
+                _print_json(payload)
+            else:
+                _print_transcription_result(payload)
+            return 0
 
         platform = _normalize_platform(args.platform, {"douyin"})
         if platform != "douyin":

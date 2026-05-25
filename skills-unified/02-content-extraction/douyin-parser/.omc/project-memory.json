@@ -1,0 +1,255 @@
+{
+  "version": "1.0.0",
+  "lastScanned": 1779607745707,
+  "projectRoot": "/Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-parser",
+  "techStack": {
+    "languages": [
+      {
+        "name": "Python",
+        "version": null,
+        "confidence": "high",
+        "markers": [
+          "pyproject.toml"
+        ]
+      }
+    ],
+    "frameworks": [],
+    "packageManager": null,
+    "runtime": null
+  },
+  "build": {
+    "buildCommand": null,
+    "testCommand": "pytest",
+    "lintCommand": "ruff check",
+    "devCommand": null,
+    "scripts": {}
+  },
+  "conventions": {
+    "namingStyle": null,
+    "importStyle": null,
+    "testPattern": null,
+    "fileOrganization": null
+  },
+  "structure": {
+    "isMonorepo": false,
+    "workspaces": [],
+    "mainDirectories": [
+      "docs",
+      "scripts",
+      "tests"
+    ],
+    "gitBranches": {
+      "defaultBranch": "main",
+      "branchingStrategy": null
+    }
+  },
+  "customNotes": [],
+  "directoryMap": {
+    "__pycache__": {
+      "path": "__pycache__",
+      "purpose": null,
+      "fileCount": 4,
+      "lastAccessed": 1779607745659,
+      "keyFiles": [
+        "extract.cpython-314.pyc",
+        "transcribe.cpython-314.pyc",
+        "transcribe_local.cpython-314.pyc",
+        "transcribe_whisper.cpython-314.pyc"
+      ]
+    },
+    "agents": {
+      "path": "agents",
+      "purpose": null,
+      "fileCount": 1,
+      "lastAccessed": 1779607745661,
+      "keyFiles": [
+        "openai.yaml"
+      ]
+    },
+    "backup": {
+      "path": "backup",
+      "purpose": null,
+      "fileCount": 10,
+      "lastAccessed": 1779607745664,
+      "keyFiles": [
+        "README-TRANSCRIBE.md",
+        "README.md",
+        "TRANSCRIBE.md",
+        "extract-full.sh",
+        "extract.py"
+      ]
+    },
+    "docs": {
+      "path": "docs",
+      "purpose": "Documentation",
+      "fileCount": 0,
+      "lastAccessed": 1779607745668,
+      "keyFiles": []
+    },
+    "results": {
+      "path": "results",
+      "purpose": null,
+      "fileCount": 2,
+      "lastAccessed": 1779607745672,
+      "keyFiles": [
+        "douyin_2w8MvLyKNnE_auto.json",
+        "douyin_FFVrnT3hjoI_auto.json"
+      ]
+    },
+    "scripts": {
+      "path": "scripts",
+      "purpose": "Build/utility scripts",
+      "fileCount": 1,
+      "lastAccessed": 1779607745673,
+      "keyFiles": [
+        "douyin_skill.py"
+      ]
+    },
+    "tests": {
+      "path": "tests",
+      "purpose": "Test files",
+      "fileCount": 2,
+      "lastAccessed": 1779607745673,
+      "keyFiles": [
+        "__init__.py",
+        "test_douyin_skill.py"
+      ]
+    },
+    "video_parser": {
+      "path": "video_parser",
+      "purpose": null,
+      "fileCount": 8,
+      "lastAccessed": 1779607745673,
+      "keyFiles": [
+        "__init__.py",
+        "__main__.py",
+        "cli.py",
+        "core.py",
+        "douyin_processor.py"
+      ]
+    }
+  },
+  "hotPaths": [
+    {
+      "path": "video_parser/douyin_live_processor.py",
+      "accessCount": 75,
+      "lastAccessed": 1779638934454,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/core.py",
+      "accessCount": 13,
+      "lastAccessed": 1779638626502,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/cli.py",
+      "accessCount": 8,
+      "lastAccessed": 1779638630739,
+      "type": "file"
+    },
+    {
+      "path": "CLAUDE.md",
+      "accessCount": 5,
+      "lastAccessed": 1779639018120,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/douyin_processor.py",
+      "accessCount": 4,
+      "lastAccessed": 1779609514519,
+      "type": "file"
+    },
+    {
+      "path": "pyproject.toml",
+      "accessCount": 3,
+      "lastAccessed": 1779610072834,
+      "type": "file"
+    },
+    {
+      "path": ".env",
+      "accessCount": 2,
+      "lastAccessed": 1779609520629,
+      "type": "file"
+    },
+    {
+      "path": ".venv/lib/python3.13/site-packages/dashscope/common/constants.py",
+      "accessCount": 1,
+      "lastAccessed": 1779608408740,
+      "type": "file"
+    },
+    {
+      "path": ".venv/lib/python3.13/site-packages/dashscope/client/base_api.py",
+      "accessCount": 1,
+      "lastAccessed": 1779608417131,
+      "type": "file"
+    },
+    {
+      "path": ".venv/lib/python3.13/site-packages/dashscope/audio/asr/transcription.py",
+      "accessCount": 1,
+      "lastAccessed": 1779608448552,
+      "type": "file"
+    },
+    {
+      "path": ".venv/lib/python3.13/site-packages/dashscope/api_entities/api_request_factory.py",
+      "accessCount": 1,
+      "lastAccessed": 1779608478781,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/__init__.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609514424,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/xiaohongshu_processor.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609514469,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/generic_extractor.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609520429,
+      "type": "file"
+    },
+    {
+      "path": "scripts/douyin_skill.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609520545,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/skill_runner.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609520676,
+      "type": "file"
+    },
+    {
+      "path": "video_parser/__main__.py",
+      "accessCount": 1,
+      "lastAccessed": 1779609520756,
+      "type": "file"
+    },
+    {
+      "path": ".venv/lib/python3.13/site-packages/dashscope/audio/qwen_omni/omni_realtime.py",
+      "accessCount": 1,
+      "lastAccessed": 1779610456077,
+      "type": "file"
+    },
+    {
+      "path": "SKILL.md",
+      "accessCount": 1,
+      "lastAccessed": 1779638933962,
+      "type": "file"
+    },
+    {
+      "path": "docs/douyin-live-transcription.md",
+      "accessCount": 1,
+      "lastAccessed": 1779638974126,
+      "type": "file"
+    }
+  ],
+  "userDirectives": []
+}
