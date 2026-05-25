@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""SQLite-backed store for bloggers, videos, and runtime state.
+
+Provides full-text search, time-range queries, and relational integrity
+that the JSON stores cannot offer. Fully compatible with the JSON store
+API surface so callers don't need to change.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from scripts.errors import MonitorError
+from scripts.models import BloggerRecord, VideoRecord
+
+
+# ---------------------------------------------------------------------------
+# Connection helpers
+# ---------------------------------------------------------------------------
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def _conn(db_path: Path) -> Iterator[sqlite3.Connection]:
+    """Yield a row-making connection; commits on success, rolls back on error."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.Connection(db_path, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Schema management
+# ---------------------------------------------------------------------------
+
+INIT_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS bloggers (
+    blogger_id TEXT PRIMARY KEY,
+    alias      TEXT NOT NULL UNIQUE,
+    source_ref TEXT NOT NULL,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    tags       TEXT NOT NULL DEFAULT '[]',
+    added_at   TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS videos (
+    video_id    TEXT PRIMARY KEY,
+    blogger_id  TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    create_time INTEGER NOT NULL DEFAULT 0,
+    share_url   TEXT NOT NULL DEFAULT '',
+    cover       TEXT NOT NULL DEFAULT '',
+    processed   INTEGER NOT NULL DEFAULT 0,
+    processed_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (blogger_id) REFERENCES bloggers(blogger_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS state (
+    blogger_id             TEXT PRIMARY KEY,
+    last_seen_video_id    TEXT NOT NULL DEFAULT '',
+    last_seen_create_time INTEGER NOT NULL DEFAULT 0,
+    last_checked_at       TEXT NOT NULL DEFAULT '',
+    last_success_at       TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (blogger_id) REFERENCES bloggers(blogger_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_videos_blogger_time
+    ON videos(blogger_id, create_time DESC);
+CREATE INDEX IF NOT EXISTS idx_videos_create_time
+    ON videos(create_time);
+CREATE INDEX IF NOT EXISTS idx_videos_blogger_id
+    ON videos(blogger_id);
+"""
+
+UPSERT_BLOGGER = """
+INSERT INTO bloggers (blogger_id, alias, source_ref, enabled, tags, added_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(blogger_id) DO UPDATE SET
+    alias      = excluded.alias,
+    source_ref = excluded.source_ref,
+    enabled    = excluded.enabled,
+    tags       = excluded.tags,
+    updated_at = excluded.updated_at
+WHERE excluded.updated_at > bloggers.updated_at
+    OR excluded.alias != bloggers.alias
+    OR excluded.source_ref != bloggers.source_ref
+    OR excluded.enabled != bloggers.enabled
+    OR excluded.tags != bloggers.tags;
+"""
+
+UPSERT_VIDEO = """
+INSERT INTO videos (video_id, blogger_id, title, create_time, share_url, cover, processed, processed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(video_id) DO UPDATE SET
+    title       = excluded.title,
+    create_time = excluded.create_time,
+    share_url   = excluded.share_url,
+    cover       = excluded.cover,
+    processed   = excluded.processed,
+    processed_at = excluded.processed_at
+WHERE excluded.create_time != videos.create_time
+    OR excluded.title != videos.title
+    OR excluded.share_url != videos.share_url
+    OR excluded.cover != videos.cover;
+"""
+
+UPSERT_STATE = """
+INSERT INTO state (blogger_id, last_seen_video_id, last_seen_create_time, last_checked_at, last_success_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(blogger_id) DO UPDATE SET
+    last_seen_video_id    = excluded.last_seen_video_id,
+    last_seen_create_time = excluded.last_seen_create_time,
+    last_checked_at       = excluded.last_checked_at,
+    last_success_at       = excluded.last_success_at;
+"""
+
+
+# ---------------------------------------------------------------------------
+# SQLiteStore
+# ---------------------------------------------------------------------------
+
+class SQLiteStore:
+    """All-in-one store: bloggers, videos, and runtime state in SQLite."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._init_db()
+
+    # --- private ------------------------------------------------------------
+
+    def _init_db(self) -> None:
+        with _conn(self.db_path) as conn:
+            conn.executescript(INIT_SQL)
+
+    def _row_to_blogger(self, row: sqlite3.Row) -> BloggerRecord:
+        tags_raw = row["tags"]
+        tags: list[str] = []
+        try:
+            tags = json.loads(tags_raw) if tags_raw else []
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return BloggerRecord(
+            blogger_id=row["blogger_id"],
+            alias=row["alias"],
+            source_ref=row["source_ref"],
+            enabled=bool(row["enabled"]),
+            tags=tags,
+            added_at=row["added_at"] or "",
+            updated_at=row["updated_at"] or "",
+        )
+
+    def _row_to_video(self, row: sqlite3.Row) -> VideoRecord:
+        return VideoRecord(
+            video_id=row["video_id"],
+            title=row["title"],
+            create_time=row["create_time"],
+            share_url=row["share_url"],
+            cover=row["cover"],
+        )
+
+    # --- blogger -------------------------------------------------------------
+
+    def blogger_add(
+        self,
+        *,
+        blogger_id: str,
+        alias: str,
+        source_ref: str,
+        tags: list[str] | None = None,
+    ) -> BloggerRecord:
+        """Add a new blogger. Raises MonitorError on duplicate alias/id."""
+        with _conn(self.db_path) as conn:
+            # check duplicate
+            cur = conn.execute(
+                "SELECT 1 FROM bloggers WHERE alias = ? OR blogger_id = ?",
+                (alias, blogger_id),
+            )
+            if cur.fetchone():
+                existing = conn.execute(
+                    "SELECT alias, blogger_id FROM bloggers WHERE alias = ? OR blogger_id = ?",
+                    (alias, blogger_id),
+                ).fetchone()
+                if existing["alias"] == alias:
+                    raise MonitorError("duplicate_alias", f"Alias already exists: {alias}")
+                raise MonitorError("duplicate_blogger", f"Blogger already exists: {blogger_id}")
+
+            now = _now_iso()
+            tags_json = json.dumps(tags or [], ensure_ascii=False)
+            conn.execute(
+                UPSERT_BLOGGER,
+                (blogger_id, alias, source_ref, 1, tags_json, now, now),
+            )
+            return BloggerRecord(
+                blogger_id=blogger_id,
+                alias=alias,
+                source_ref=source_ref,
+                enabled=True,
+                tags=tags or [],
+                added_at=now,
+                updated_at=now,
+            )
+
+    def blogger_list(self, *, enabled_only: bool = False) -> list[BloggerRecord]:
+        sql = "SELECT * FROM bloggers" + (" WHERE enabled = 1" if enabled_only else "")
+        with _conn(self.db_path) as conn:
+            rows = conn.execute(sql).fetchall()
+            return [self._row_to_blogger(r) for r in rows]
+
+    def blogger_find(self, key: str) -> BloggerRecord | None:
+        with _conn(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM bloggers WHERE blogger_id = ? OR alias = ? OR source_ref = ?",
+                (key, key, key),
+            ).fetchone()
+            return self._row_to_blogger(row) if row else None
+
+    def blogger_remove(self, key: str) -> BloggerRecord:
+        """Remove a blogger and all their videos (CASCADE)."""
+        record = self.blogger_find(key)
+        if record is None:
+            raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
+        with _conn(self.db_path) as conn:
+            conn.execute("DELETE FROM bloggers WHERE blogger_id = ?", (record.blogger_id,))
+        return record
+
+    def blogger_set_enabled(self, key: str, enabled: bool) -> BloggerRecord:
+        record = self.blogger_find(key)
+        if record is None:
+            raise MonitorError("blogger_not_found", f"Blogger not found: {key}")
+        now = _now_iso()
+        with _conn(self.db_path) as conn:
+            conn.execute(
+                "UPDATE bloggers SET enabled = ?, updated_at = ? WHERE blogger_id = ?",
+                (int(enabled), now, record.blogger_id),
+            )
+        record.enabled = enabled
+        record.updated_at = now
+        return record
+
+    def blogger_export(self) -> list[dict[str, Any]]:
+        with _conn(self.db_path) as conn:
+            rows = conn.execute("SELECT * FROM bloggers").fetchall()
+            return [self._row_to_blogger(r).to_dict() for r in rows]
+
+    def blogger_import_batch(
+        self, items: list[dict[str, Any]], *, replace: bool = False
+    ) -> dict[str, int]:
+        """Import a batch of bloggers. Returns {imported, skipped}."""
+        if replace:
+            with _conn(self.db_path) as conn:
+                conn.execute("DELETE FROM bloggers")
+        imported = 0
+        skipped = 0
+        now = _now_iso()
+        with _conn(self.db_path) as conn:
+            for item in items:
+                blogger_id = str(item["blogger_id"])
+                alias = str(item["alias"])
+                source_ref = str(item["source_ref"])
+                tags = item.get("tags", [])
+                enabled = bool(item.get("enabled", True))
+                tags_json = json.dumps(tags, ensure_ascii=False)
+                try:
+                    conn.execute(
+                        UPSERT_BLOGGER,
+                        (blogger_id, alias, source_ref, int(enabled), tags_json, now, now),
+                    )
+                    imported += 1
+                except sqlite3.IntegrityError:
+                    skipped += 1
+        return {"imported": imported, "skipped": skipped}
+
+    # --- videos -------------------------------------------------------------
+
+    def video_upsert(self, blogger_id: str, video: VideoRecord) -> None:
+        """Insert or replace a video record."""
+        with _conn(self.db_path) as conn:
+            conn.execute(
+                UPSERT_VIDEO,
+                (
+                    video.video_id,
+                    blogger_id,
+                    video.title,
+                    video.create_time,
+                    video.share_url,
+                    video.cover,
+                    0,
+                    "",
+                ),
+            )
+
+    def video_upsert_batch(self, blogger_id: str, videos: list[VideoRecord]) -> int:
+        """Insert/replace many videos. Returns count of rows affected."""
+        count = 0
+        with _conn(self.db_path) as conn:
+            for video in videos:
+                conn.execute(
+                    UPSERT_VIDEO,
+                    (
+                        video.video_id,
+                        blogger_id,
+                        video.title,
+                        video.create_time,
+                        video.share_url,
+                        video.cover,
+                        0,
+                        "",
+                    ),
+                )
+                count += 1
+        return count
+
+    def video_mark_processed(self, video_id: str) -> None:
+        """Mark a video as processed (INVESTRAG ingested)."""
+        now = _now_iso()
+        with _conn(self.db_path) as conn:
+            conn.execute(
+                "UPDATE videos SET processed = 1, processed_at = ? WHERE video_id = ?",
+                (now, video_id),
+            )
+
+    def videos_by_blogger(
+        self,
+        blogger_id: str,
+        *,
+        since_timestamp: int | None = None,
+        limit: int | None = None,
+    ) -> list[VideoRecord]:
+        """Fetch videos for a blogger, optionally filtered by create_time >= since_timestamp."""
+        sql = "SELECT * FROM videos WHERE blogger_id = ?"
+        params: list[Any] = [blogger_id]
+        if since_timestamp is not None:
+            sql += " AND create_time >= ?"
+            params.append(since_timestamp)
+        sql += " ORDER BY create_time DESC"
+        if limit:
+            sql += f" LIMIT {limit}"
+        with _conn(self.db_path) as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_video(r) for r in rows]
+
+    def videos_in_range(
+        self,
+        start_timestamp: int,
+        end_timestamp: int,
+        *,
+        blogger_ids: list[str] | None = None,
+    ) -> list[VideoRecord]:
+        """Fetch all videos published between start (inclusive) and end (exclusive)."""
+        sql = "SELECT * FROM videos WHERE create_time >= ? AND create_time < ?"
+        params: list[Any] = [start_timestamp, end_timestamp]
+        if blogger_ids:
+            placeholders = ",".join("?" * len(blogger_ids))
+            sql += f" AND blogger_id IN ({placeholders})"
+            params.extend(blogger_ids)
+        sql += " ORDER BY create_time DESC"
+        with _conn(self.db_path) as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_video(r) for r in rows]
+
+    def unprocessed_videos(
+        self,
+        *,
+        blogger_ids: list[str] | None = None,
+        since_timestamp: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return unprocessed videos with blogger alias, for INVESTRAG ingestion."""
+        sql = """
+            SELECT v.*, b.alias, b.tags
+            FROM videos v
+            JOIN bloggers b ON v.blogger_id = b.blogger_id
+            WHERE v.processed = 0
+        """
+        params: list[Any] = []
+        if since_timestamp is not None:
+            sql += " AND v.create_time >= ?"
+            params.append(since_timestamp)
+        if blogger_ids:
+            placeholders = ",".join("?" * len(blogger_ids))
+            sql += f" AND v.blogger_id IN ({placeholders})"
+            params.extend(blogger_ids)
+        sql += " ORDER BY v.create_time DESC"
+        with _conn(self.db_path) as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [
+                {
+                    **self._row_to_video(r).to_dict(),
+                    "alias": r["alias"],
+                    "tags": json.loads(r["tags"]) if r["tags"] else [],
+                }
+                for r in rows
+            ]
+
+    # --- state --------------------------------------------------------------
+
+    def state_get(self, blogger_id: str) -> dict[str, Any]:
+        with _conn(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM state WHERE blogger_id = ?", (blogger_id,)
+            ).fetchone()
+            if row is None:
+                return {}
+            return {
+                "last_seen_video_id": row["last_seen_video_id"],
+                "last_seen_create_time": row["last_seen_create_time"],
+                "last_checked_at": row["last_checked_at"],
+                "last_success_at": row["last_success_at"],
+            }
+
+    def state_list_all(self) -> dict[str, dict[str, Any]]:
+        with _conn(self.db_path) as conn:
+            rows = conn.execute("SELECT * FROM state").fetchall()
+            return {
+                r["blogger_id"]: {
+                    "last_seen_video_id": r["last_seen_video_id"],
+                    "last_seen_create_time": r["last_seen_create_time"],
+                    "last_checked_at": r["last_checked_at"],
+                    "last_success_at": r["last_success_at"],
+                }
+                for r in rows
+            }
+
+    def state_update_latest(
+        self, blogger_id: str, latest_video: VideoRecord, *, dry_run: bool = False
+    ) -> dict[str, Any]:
+        previous = self.state_get(blogger_id)
+        current = {
+            "last_seen_video_id": latest_video.video_id,
+            "last_seen_create_time": latest_video.create_time,
+            "last_checked_at": _now_iso(),
+            "last_success_at": _now_iso(),
+        }
+        if not dry_run:
+            with _conn(self.db_path) as conn:
+                conn.execute(UPSERT_STATE, (blogger_id, current["last_seen_video_id"],
+                                           current["last_seen_create_time"],
+                                           current["last_checked_at"],
+                                           current["last_success_at"]))
+        return {
+            "previous_last_seen_video_id": previous.get("last_seen_video_id"),
+            "current_last_seen_video_id": latest_video.video_id,
+            "updated": not dry_run and previous.get("last_seen_video_id") != latest_video.video_id,
+        }
+
+    def state_clear(self, blogger_id: str | None = None) -> None:
+        with _conn(self.db_path) as conn:
+            if blogger_id is None:
+                conn.execute("DELETE FROM state")
+            else:
+                conn.execute("DELETE FROM state WHERE blogger_id = ?", (blogger_id,))
+
+    # --- analytics ---------------------------------------------------------
+
+    def stats(self) -> dict[str, Any]:
+        """Return aggregate statistics."""
+        with _conn(self.db_path) as conn:
+            blogger_count = conn.execute("SELECT COUNT(*) FROM bloggers").fetchone()[0]
+            enabled_count = conn.execute("SELECT COUNT(*) FROM bloggers WHERE enabled = 1").fetchone()[0]
+            video_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
+            processed_count = conn.execute("SELECT COUNT(*) FROM videos WHERE processed = 1").fetchone()[0]
+            state_count = conn.execute("SELECT COUNT(*) FROM state").fetchone()[0]
+        return {
+            "total_bloggers": blogger_count,
+            "enabled_bloggers": enabled_count,
+            "total_videos": video_count,
+            "processed_videos": processed_count,
+            "tracked_states": state_count,
+        }

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Sequence
 
 from scripts.config import load_app_config
+from scripts.sqlite_store import SQLiteStore
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
 from scripts.models import RunResult
@@ -25,6 +26,12 @@ from scripts.video_filters import resolve_date_window
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI parser."""
     parser = argparse.ArgumentParser(description="抖音博主管理与批量监控")
+    parser.add_argument(
+        "--backend",
+        choices=["json", "sqlite"],
+        default="json",
+        help="存储后端：json（默认）或 sqlite（支持历史查询）",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     blogger_parser = subparsers.add_parser("blogger", help="管理监听博主")
@@ -34,6 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_add.add_argument("ref", help="博主链接或 sec_user_id")
     blogger_add.add_argument("--alias", help="自定义别名")
     blogger_add.add_argument("--tag", action="append", default=[], help="重复添加标签")
+
+    blogger_parse_ref = blogger_subparsers.add_parser(
+        "parse-ref",
+        help="从视频链接解析博主信息（支持短链接/v.douyin.com），不解码图文笔记",
+    )
+    blogger_parse_ref.add_argument("ref", help="视频链接（短链接、视频页、分享文本均可）")
+    blogger_parse_ref.add_argument("--add", metavar="ALIAS", help="解析成功后自动添加到监听列表，使用指定别名")
+    blogger_parse_ref.add_argument("--tag", action="append", default=[], help="重复添加标签")
 
     blogger_remove = blogger_subparsers.add_parser("remove", help="移除监听博主")
     blogger_remove.add_argument("key", help="alias、blogger_id 或 source_ref")
@@ -105,10 +120,11 @@ def _add_monitor_selection_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ref", action="append", default=[], help="直接传入链接或 sec_user_id，不写入注册表")
 
 
-def _build_runtime():
+def _build_runtime(backend: str = "json"):
     config = load_app_config()
     registry_store = RegistryStore(config.registry_file)
     state_store = StateStore(config.state_file)
+    sqlite_store = SQLiteStore(config.sqlite_file) if backend == "sqlite" else None
     client = DouyinClient(
         cookie=config.cookie,
         user_agent=config.user_agent,
@@ -120,7 +136,7 @@ def _build_runtime():
         state_store=state_store,
         douyin_client=client,
     )
-    return config, registry_store, state_store, client, service
+    return config, registry_store, state_store, sqlite_store, client, service
 
 
 def run_cli(argv: Sequence[str] | None = None) -> int:
@@ -129,28 +145,77 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
-        config, registry_store, state_store, client, service = _build_runtime()
+        config, registry_store, state_store, sqlite_store, client, service = _build_runtime(args.backend)
 
         if args.command == "blogger":
+            # 统一存储访问接口（JSON store 或 SQLite store）
+            blog_store = sqlite_store if sqlite_store else registry_store
+
             if args.blogger_command == "add":
                 blogger_id = client.resolve_blogger_id(args.ref)
                 alias = args.alias or blogger_id
-                record = registry_store.add(
-                    blogger_id=blogger_id,
-                    alias=alias,
-                    source_ref=args.ref,
-                    tags=args.tag,
-                )
+                if sqlite_store:
+                    record = sqlite_store.blogger_add(
+                        blogger_id=blogger_id,
+                        alias=alias,
+                        source_ref=args.ref,
+                        tags=args.tag,
+                    )
+                else:
+                    record = registry_store.add(
+                        blogger_id=blogger_id,
+                        alias=alias,
+                        source_ref=args.ref,
+                        tags=args.tag,
+                    )
                 print(to_json({"status": "success", "blogger": record.to_dict()}))
                 return 0
 
+            if args.blogger_command == "parse-ref":
+                blogger_info = client.resolve_blogger_from_video(args.ref)
+                result = {
+                    "status": "success",
+                    "platform": "douyin",
+                    "sec_uid": blogger_info["sec_uid"],
+                    "nickname": blogger_info["nickname"],
+                    "video_id": blogger_info["video_id"],
+                    "title": blogger_info["title"],
+                    "added": False,
+                }
+                if args.add is not None:
+                    alias = args.add
+                    if sqlite_store:
+                        record = sqlite_store.blogger_add(
+                            blogger_id=blogger_info["sec_uid"],
+                            alias=alias,
+                            source_ref=args.ref,
+                            tags=args.tag,
+                        )
+                    else:
+                        record = registry_store.add(
+                            blogger_id=blogger_info["sec_uid"],
+                            alias=alias,
+                            source_ref=args.ref,
+                            tags=args.tag,
+                        )
+                    result["added"] = True
+                    result["blogger"] = record.to_dict()
+                print(to_json(result))
+                return 0
+
             if args.blogger_command == "remove":
-                removed = registry_store.remove(args.key)
+                if sqlite_store:
+                    removed = sqlite_store.blogger_remove(args.key)
+                else:
+                    removed = registry_store.remove(args.key)
                 print(to_json({"status": "success", "removed": removed.to_dict()}))
                 return 0
 
             if args.blogger_command == "list":
-                bloggers = registry_store.list(enabled_only=args.enabled_only)
+                if sqlite_store:
+                    bloggers = sqlite_store.blogger_list(enabled_only=args.enabled_only)
+                else:
+                    bloggers = registry_store.list(enabled_only=args.enabled_only)
                 print(
                     to_json(
                         {
@@ -163,12 +228,18 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.blogger_command == "enable":
-                enabled = registry_store.set_enabled(args.key, True)
+                if sqlite_store:
+                    enabled = sqlite_store.blogger_set_enabled(args.key, True)
+                else:
+                    enabled = registry_store.set_enabled(args.key, True)
                 print(to_json({"status": "success", "blogger": enabled.to_dict()}))
                 return 0
 
             if args.blogger_command == "disable":
-                disabled = registry_store.set_enabled(args.key, False)
+                if sqlite_store:
+                    disabled = sqlite_store.blogger_set_enabled(args.key, False)
+                else:
+                    disabled = registry_store.set_enabled(args.key, False)
                 print(to_json({"status": "success", "blogger": disabled.to_dict()}))
                 return 0
 
@@ -177,6 +248,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     file_path=Path(args.file),
                     replace=args.replace,
                     registry_store=registry_store,
+                    sqlite_store=sqlite_store,
                     client=client,
                     pending_file=Path(args.pending_file) if args.pending_file else config.pending_imports_file,
                 )
@@ -184,14 +256,16 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.blogger_command == "export":
-                export_path = Path(args.file)
-                exported = registry_store.export()
-                write_json_atomic(export_path, exported)
+                if sqlite_store:
+                    exported = sqlite_store.blogger_export()
+                else:
+                    exported = registry_store.export()
+                write_json_atomic(Path(args.file), exported)
                 print(
                     to_json(
                         {
                             "status": "success",
-                            "file": str(export_path),
+                            "file": str(Path(args.file)),
                             "total_bloggers": len(exported),
                         }
                     )
@@ -226,7 +300,16 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "state":
             if args.state_command == "show":
-                filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
+                if sqlite_store:
+                    filtered_state = sqlite_store.state_list_all()
+                    # filter by blogger keys if provided
+                    if args.blogger:
+                        filtered_state = {
+                            k: v for k, v in filtered_state.items()
+                            if any(k == _resolve_state_key(key, registry_store) for key in args.blogger)
+                        }
+                else:
+                    filtered_state = _filter_state(state_store.list_all(), registry_store, args.blogger)
                 print(
                     to_json(
                         {
@@ -239,20 +322,34 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.state_command == "clear":
-                if args.all:
-                    state_store.clear()
-                    print(to_json({"status": "success", "cleared_all": True, "cleared": []}))
+                if sqlite_store:
+                    if args.all:
+                        sqlite_store.state_clear()
+                        print(to_json({"status": "success", "cleared_all": True, "cleared": []}))
+                        return 0
+                    if not args.blogger:
+                        raise MonitorError("invalid_input", "Use --all or pass at least one --blogger.")
+                    cleared: list[str] = []
+                    for key in args.blogger:
+                        blogger_id = _resolve_state_key(key, registry_store)
+                        sqlite_store.state_clear(blogger_id)
+                        cleared.append(blogger_id)
+                    print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
                     return 0
-                if not args.blogger:
-                    raise MonitorError("invalid_input", "Use --all or pass at least one --blogger.")
-
-                cleared: list[str] = []
-                for key in args.blogger:
-                    blogger_id = _resolve_state_key(key, registry_store)
-                    state_store.clear(blogger_id)
-                    cleared.append(blogger_id)
-                print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
-                return 0
+                else:
+                    if args.all:
+                        state_store.clear()
+                        print(to_json({"status": "success", "cleared_all": True, "cleared": []}))
+                        return 0
+                    if not args.blogger:
+                        raise MonitorError("invalid_input", "Use --all or pass at least one --blogger.")
+                    cleared: list[str] = []
+                    for key in args.blogger:
+                        blogger_id = _resolve_state_key(key, registry_store)
+                        state_store.clear(blogger_id)
+                        cleared.append(blogger_id)
+                    print(to_json({"status": "success", "cleared_all": False, "cleared": cleared}))
+                    return 0
 
             if args.state_command == "migrate":
                 summary = state_store.migrate_legacy(apply=args.apply)
@@ -268,6 +365,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 return 0
 
         if args.command == "monitor":
+            # SQLite 模式下先采集所有视频到数据库
             if args.monitor_command == "latest":
                 result = service.monitor_latest(
                     blogger_keys=args.blogger,
@@ -275,6 +373,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     all_selected=args.all,
                     dry_run=args.dry_run,
                 )
+                # SQLite 后端：保存视频记录
+                if sqlite_store and not args.dry_run:
+                    for br in result.bloggers:
+                        if br.status == "success" and br.matched_videos:
+                            blogger_record = (sqlite_store.blogger_find(br.blogger_id)
+                                             or RegistryStore(config.registry_file).find(br.blogger_id))
+                            if blogger_record:
+                                sqlite_store.video_upsert_batch(br.blogger_id, br.matched_videos)
                 print(to_json(_run_result_to_dict(result)))
                 return 0
 
@@ -287,6 +393,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     direct_refs=args.ref,
                     all_selected=args.all,
                 )
+                # SQLite 后端：保存视频记录
+                if sqlite_store:
+                    for br in result.bloggers:
+                        if br.status == "success" and br.matched_videos:
+                            blogger_record = (sqlite_store.blogger_find(br.blogger_id)
+                                             or RegistryStore(config.registry_file).find(br.blogger_id))
+                            if blogger_record:
+                                sqlite_store.video_upsert_batch(br.blogger_id, br.matched_videos)
                 result.mode = "date"
                 print(to_json(_run_result_to_dict(result)))
                 return 0
@@ -303,6 +417,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     direct_refs=args.ref,
                     all_selected=args.all,
                 )
+                # SQLite 后端：保存视频记录
+                if sqlite_store:
+                    for br in result.bloggers:
+                        if br.status == "success" and br.matched_videos:
+                            blogger_record = (sqlite_store.blogger_find(br.blogger_id)
+                                             or RegistryStore(config.registry_file).find(br.blogger_id))
+                            if blogger_record:
+                                sqlite_store.video_upsert_batch(br.blogger_id, br.matched_videos)
                 result.mode = "range"
                 print(to_json(_run_result_to_dict(result)))
                 return 0
@@ -345,6 +467,7 @@ def _import_bloggers_from_file(
     file_path: Path,
     replace: bool,
     registry_store: RegistryStore,
+    sqlite_store: SQLiteStore | None,
     client: DouyinClient,
     pending_file: Path | None,
 ) -> dict[str, object]:
@@ -391,7 +514,10 @@ def _import_bloggers_from_file(
                     }
                 )
 
-    import_result = registry_store.import_batch(resolved_items, replace=replace)
+    if sqlite_store:
+        import_result = sqlite_store.blogger_import_batch(resolved_items, replace=replace)
+    else:
+        import_result = registry_store.import_batch(resolved_items, replace=replace)
 
     pending_written = 0
     if pending_file is not None and pending:

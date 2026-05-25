@@ -5,7 +5,11 @@
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -114,3 +118,74 @@ class DouyinClient:
                 )
             )
         return videos
+
+    def resolve_blogger_from_video(self, video_link: str) -> dict[str, Any]:
+        """Resolve blogger info (sec_uid + nickname) from a video link using douyin-parser.
+
+        Handles:
+        - Short links:  https://v.douyin.com/xxx
+        - Video pages:  https://www.douyin.com/video/xxx
+        - Share text:   arbitrary text containing a douyin URL
+
+        Raises MonitorError on failure.
+        """
+        # douyin-parser skill 目录（绝对路径）
+        hermes_skills = Path.home() / ".hermes" / "skills" / "openclaw-imports"
+        parser_dir = hermes_skills / "douyin-parser"
+        cmd = [
+            "uv", "run", "video-parser", "parse", "--json", "douyin", video_link,
+        ]
+
+        try:
+            completed = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=40,
+                cwd=parser_dir,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MonitorError(
+                "network_error",
+                f"douyin-parser timed out resolving video link: {exc}",
+            ) from exc
+        except OSError as exc:
+            raise MonitorError(
+                "network_error",
+                f"Failed to invoke douyin-parser: {exc}",
+            ) from exc
+
+        if completed.returncode != 0:
+            raise MonitorError(
+                "parse_error",
+                f"douyin-parser failed (exit {completed.returncode}): {completed.stderr.strip()}",
+            )
+
+        try:
+            parsed = json.loads(completed.stdout.strip())
+        except json.JSONDecodeError as exc:
+            raise MonitorError(
+                "parse_error",
+                f"douyin-parser returned invalid JSON: {exc}",
+            ) from exc
+
+        status = parsed.get("status")
+        if status == "error":
+            raise MonitorError(
+                "parse_error",
+                f"douyin-parser error: {parsed.get('error', 'unknown')}",
+            )
+
+        sec_uid = parsed.get("author_sec_uid")
+        if not sec_uid:
+            raise MonitorError(
+                "parse_error",
+                "douyin-parser did not return author_sec_uid — link may not be a video",
+            )
+
+        return {
+            "sec_uid": sec_uid,
+            "nickname": parsed.get("author_nickname") or "",
+            "video_id": parsed.get("video_id") or "",
+            "title": parsed.get("title") or "",
+        }

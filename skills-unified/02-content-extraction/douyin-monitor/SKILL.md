@@ -228,3 +228,140 @@ python douyin_monitor.py MS4w.test --simple
 python scripts/main.py monitor latest --ref MS4w.test \
   | jq '{has_new_video:(.summary.new_videos>0), blogger_id:(.bloggers[0].blogger_id), latest_video:(.bloggers[0].new_videos[0] // null)}'
 ```
+
+## parse-ref 实现关键经验（2026-04-18）
+
+### 1. Path.resolve() 与 ".." 路径陷阱
+
+```python
+# ❌ 错误：.resolve() 后 .. 从 cwd 而非脚本位置解析
+parser_dir = Path(__file__).resolve().parents[1] / ".." / ".." / "douyin-parser"
+# 结果：/Users/yanggenxing/.hermes/skills/douyin-parser（错误！）
+
+# ✅ 正确：使用 Path.home() 构造绝对路径
+hermes_skills = Path.home() / ".hermes" / "skills" / "openclaw-imports"
+parser_dir = hermes_skills / "douyin-parser"
+```
+
+### 2. video-parser CLI 参数结构
+
+```bash
+# 正确顺序：parse <platform> <input>，--json 在 platform 之前
+uv run video-parser parse --json douyin "https://v.douyin.com/xxx/"
+```
+
+- 不支持 `--mode parse`（那是 skill_runner 的参数，不是 CLI）
+- `--json` 时返回 machine-readable JSON，包含 `author_sec_uid`
+
+### 3. resolve_blogger_id vs resolve_blogger_from_video
+
+| 方法 | 支持 | 不支持 |
+|------|------|--------|
+| `resolve_blogger_id()` | `/user/xxx` 主页链接，sec_uid 直传 | 视频页 `/video/xxx`，短链接 `v.douyin.com` |
+| `resolve_blogger_from_video()` | 任意包含视频 URL 的文本（短链接/视频页/分享文案） | 图文笔记（返回 error） |
+
+### 4. blogger list 不返回抖音真实昵称（2026-04-18）
+
+**问题**：`blogger list` 和 `monitor latest --all` 都只返回本地存储的 alias（别名），不返回抖音真实昵称。
+
+**原因**：API 响应中不包含博主昵称字段，bloggers.json 只存储 alias。
+
+**解决方案**：
+
+- **有 source_ref（分享链接）的博主**：直接用 `douyin-parser` 解析获取 `author_nickname`
+- **sec_uid 直传的博主**（source_ref 是 sec_uid 而非 URL）：无法直接解析，需要找任意一个历史视频链接
+  - 从 `user-data/state.json` 中的 `last_seen_video_id` 构造：`https://www.iesdouyin.com/share/video/{video_id}/`
+  - 或通过 web_search 搜索别名 + "抖音" 获取真实昵称
+
+**快速命令**：
+
+```bash
+# 从历史视频ID获取昵称
+VIDEO_ID=$(python3 -c "
+import json
+with open('~/.hermes/skills/openclaw-imports/douyin-monitor/user-data/state.json') as f:
+    data = json.load(f)
+# 手动指定 video_id
+")
+curl -s "https://www.iesdouyin.com/share/video/${VIDEO_ID}/" | grep -o '"nickname":"[^"]*"'
+```
+
+**建议**：添加博主时优先使用分享链接（v.douyin.com），而非直接传入 sec_uid，便于后续获取真实昵称。
+
+### 5. --tag 参数不能传逗号分隔的字符串（2026-04-18）
+
+**问题**：`--tag "宏观,财经"` 会被当成单个 tag `"宏观,财经"` 存储。
+
+**原因**：CLI 使用空格 split 解析 tag，逗号不是分隔符。
+
+**正确用法**：多个 tag 用空格分隔
+```bash
+python3 scripts/main.py blogger add "https://..." --alias "边风炜" --tag "宏观" "财经"
+```
+
+**修复已有数据**：直接编辑 `user-data/bloggers.json`，将 `"tags": ["宏观,财经"]` 改为 `"tags": ["宏观", "财经"]`。
+
+### 6. video-parser CLI 不在 PATH 中（2026-04-18）
+
+**问题**：直接执行 `video-parser` 报 "No such file or directory"。
+
+**原因**：video-parser 安装在 douyin-parser skill 目录的 venv 中，不在系统 PATH。
+
+**正确调用**（两种方式）：
+```bash
+# 方式1：从 douyin-parser 目录执行（推荐）
+cd ~/.hermes/skills/openclaw-imports/douyin-parser
+uv run video-parser parse --json douyin "https://v.douyin.com/xxx/"
+
+# 方式2：用绝对路径
+~/.hermes/skills/openclaw-imports/douyin-parser/.venv/bin/video-parser parse --json douyin "https://..."
+```
+
+## monitor latest vs monitor range：关键区别（2026-04-18）
+
+> **必读**：这两个命令有本质区别，混用会导致 batch processing 完全失败。
+
+| 命令 | 用途 | 获取数量 | 典型场景 |
+|------|------|---------|---------|
+| `monitor latest --all` | 检查**最新**作品 | 每博主约5-20个 | cron job 每日增量 |
+| `monitor range --start 2025-01-01 --end 2026-04-18 --all` | 获取**所有**历史视频 | 每博主可达50+ | 批量建库 |
+
+**`monitor latest` 只返回"最近的作品"**：
+- 基于 `state.json` 中的 `last_seen_video_id` 判断"最新"
+- 适合 cron job 增量监听（每次只处理新增视频）
+- **不适合 batch processing**（会漏掉大量历史视频）
+
+**`monitor range` 获取指定日期范围内的所有视频**：
+- 适合 INVESTRAG 批量建库（一次性获取所有历史视频）
+- 可以跨年查询（2025-01-01 到今天）
+- **注意**：大范围查询输出 JSON 可达 80KB+，直接 pipe 到 python 可能超时
+
+### 批量处理历史视频的正确流程
+
+```bash
+# 1. 获取所有博主的所有历史视频（一次性）
+python scripts/main.py monitor range --start 2025-01-01 --end 2026-04-18 --all > /tmp/all_videos.json
+
+# 2. 如果 JSON太大超时，分博主处理
+for blogger in $(python scripts/main.py blogger list | jq -r '.[].alias'); do
+    python scripts/main.py monitor range --start 2025-01-01 --end 2026-04-18 --blogger "$blogger" > "/tmp/${blogger}_videos.json"
+done
+
+# 3. 解析每个博主的视频列表
+for f in /tmp/*_videos.json; do
+    python3 -c "
+import json, sys
+data = json.load(open('$f'))
+for b in data.get('bloggers', []):
+    for v in b.get('videos', []):
+        print(v['aweme_id'], v.get('title',''), v.get('create_time',''))
+"
+done
+```
+
+## 实战经验（2026-04-18）
+
+- **大多数历史视频已经被处理过了**：`monitor range 2025-01-01` 返回的视频，大部分在 `01_sources/extracted/` 已有抽取笔记，batch processing 主要补充漏网视频
+- **子辉先生、达总不累**无法处理：bloggers.json 有 sec_uid 但查不到视频，可能是账号异常或 sec_uid 错误
+- **输出超时解法**：避免 `monitor range --all | python3 -c "..."` 的管道写法，直接重定向到文件再处理
+- **parse-ref 依赖**：`blogger parse-ref` 依赖 `douyin-parser` skill（`~/.hermes/skills/openclaw-imports/douyin-parser/`），无需额外 Cookie，自动解析视频 sec_uid + 昵称
