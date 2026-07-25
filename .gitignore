@@ -245,5 +245,5 @@ workspace/
 output
 cookies
 user_data
-.omc
-.omx
+.omc/
+.omx/

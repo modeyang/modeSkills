@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-05-24T23:22:55.923Z",
+  "updatedAt": "2026-05-27T23:46:23.289Z",
   "missions": [
     {
       "id": "session:927a7ac7-f789-4364-8113-a6a25b6afc08:none",
@@ -7,7 +7,7 @@
       "name": "none",
       "objective": "Session mission",
       "createdAt": "2026-05-24T07:58:24.609Z",
-      "updatedAt": "2026-05-24T23:22:55.923Z",
+      "updatedAt": "2026-05-27T23:46:23.289Z",
       "status": "done",
       "workerCount": 1,
       "taskCounts": {
@@ -27,7 +27,7 @@
           "currentStep": null,
           "latestUpdate": "completed",
           "completedSummary": null,
-          "updatedAt": "2026-05-24T23:22:55.923Z"
+          "updatedAt": "2026-05-27T23:46:23.289Z"
         }
       ],
       "timeline": [
@@ -94,6 +94,38 @@
           "agent": "Explore:a78bf26",
           "detail": "completed",
           "sourceKey": "session-stop:aacff07c9e8c61fb0"
+        },
+        {
+          "id": "session-stop:a070d416df6d3f1a0:2026-05-27T23:35:12.033Z",
+          "at": "2026-05-27T23:35:12.033Z",
+          "kind": "completion",
+          "agent": "Explore:a78bf26",
+          "detail": "completed",
+          "sourceKey": "session-stop:a070d416df6d3f1a0"
+        },
+        {
+          "id": "session-stop:a15daa6492f458a10:2026-05-27T23:37:07.580Z",
+          "at": "2026-05-27T23:37:07.580Z",
+          "kind": "completion",
+          "agent": "Explore:a78bf26",
+          "detail": "completed",
+          "sourceKey": "session-stop:a15daa6492f458a10"
+        },
+        {
+          "id": "session-stop:a75cbd3e4a3337369:2026-05-27T23:42:33.554Z",
+          "at": "2026-05-27T23:42:33.554Z",
+          "kind": "completion",
+          "agent": "Explore:a78bf26",
+          "detail": "completed",
+          "sourceKey": "session-stop:a75cbd3e4a3337369"
+        },
+        {
+          "id": "session-stop:af3e09a4b4c230e8f:2026-05-27T23:46:23.289Z",
+          "at": "2026-05-27T23:46:23.289Z",
+          "kind": "completion",
+          "agent": "Explore:a78bf26",
+          "detail": "completed",
+          "sourceKey": "session-stop:af3e09a4b4c230e8f"
         }
       ]
     }

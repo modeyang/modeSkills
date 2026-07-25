@@ -1,7 +1,7 @@
 {
   "tool_name": "Bash",
-  "tool_input_preview": "{\"command\":\"uv run python3 -c \\\"import dashscope; print(dashscope.__version__)\\\" 2>&1\",\"description\":\"Verify dashscope import via uv run\"}",
-  "error": "Exit code 1\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import dashscope; print(dashscope.__version__)\n                            ^^^^^^^^^^^^^^^^^^^^^\nAttributeError: module 'dashscope' has no attribute '__version__'",
-  "timestamp": "2026-05-24T23:19:08.058Z",
-  "retry_count": 4
+  "tool_input_preview": "{\"command\":\"uv run python3 -c \\\"\\nfrom video_parser.core import transcribe_douyin\\nimport logging\\nlogging.basicConfig(level=logging.INFO, format='%(message)s')\\n\\nprint('测试1: 不存在的模型 → 自动降级')\\nprint('...",
+  "error": "Exit code 1\n[抖音视频] 配额或模型错误，不重试: 任务提交失败: output=None, code=InvalidParameter, message=Model not exist.\n[抖音视频] 模型 fake-model-v1 不可用，尝试下一个模型\nTraceback (most recent call last):\n  File \"<string>\", line 8, in <module>\n    result = transcribe_douyin(\n        'https://www.douyin.com/video/7643546329612852218',\n        model='fake-model-v1'\n    )\n  File \"/Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-parser/video_parser/core.py\", line 216, in transcribe_douyin\n    raise ...",
+  "timestamp": "2026-05-27T23:36:38.189Z",
+  "retry_count": 2
 }

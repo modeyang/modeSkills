@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "lastScanned": 1779607745707,
+  "lastScanned": 1779924574511,
   "projectRoot": "/Users/yanggenxing/opensrc/modeSkills/skills-unified/02-content-extraction/douyin-parser",
   "techStack": {
     "languages": [
@@ -49,7 +49,7 @@
       "path": "__pycache__",
       "purpose": null,
       "fileCount": 4,
-      "lastAccessed": 1779607745659,
+      "lastAccessed": 1779924574492,
       "keyFiles": [
         "extract.cpython-314.pyc",
         "transcribe.cpython-314.pyc",
@@ -61,7 +61,7 @@
       "path": "agents",
       "purpose": null,
       "fileCount": 1,
-      "lastAccessed": 1779607745661,
+      "lastAccessed": 1779924574492,
       "keyFiles": [
         "openai.yaml"
       ]
@@ -70,7 +70,7 @@
       "path": "backup",
       "purpose": null,
       "fileCount": 10,
-      "lastAccessed": 1779607745664,
+      "lastAccessed": 1779924574492,
       "keyFiles": [
         "README-TRANSCRIBE.md",
         "README.md",
@@ -82,15 +82,17 @@
     "docs": {
       "path": "docs",
       "purpose": "Documentation",
-      "fileCount": 0,
-      "lastAccessed": 1779607745668,
-      "keyFiles": []
+      "fileCount": 1,
+      "lastAccessed": 1779924574492,
+      "keyFiles": [
+        "douyin-live-transcription.md"
+      ]
     },
     "results": {
       "path": "results",
       "purpose": null,
       "fileCount": 2,
-      "lastAccessed": 1779607745672,
+      "lastAccessed": 1779924574493,
       "keyFiles": [
         "douyin_2w8MvLyKNnE_auto.json",
         "douyin_FFVrnT3hjoI_auto.json"
@@ -100,7 +102,7 @@
       "path": "scripts",
       "purpose": "Build/utility scripts",
       "fileCount": 1,
-      "lastAccessed": 1779607745673,
+      "lastAccessed": 1779924574493,
       "keyFiles": [
         "douyin_skill.py"
       ]
@@ -109,7 +111,7 @@
       "path": "tests",
       "purpose": "Test files",
       "fileCount": 2,
-      "lastAccessed": 1779607745673,
+      "lastAccessed": 1779924574493,
       "keyFiles": [
         "__init__.py",
         "test_douyin_skill.py"
@@ -118,136 +120,40 @@
     "video_parser": {
       "path": "video_parser",
       "purpose": null,
-      "fileCount": 8,
-      "lastAccessed": 1779607745673,
+      "fileCount": 10,
+      "lastAccessed": 1779924574494,
       "keyFiles": [
+        "CLAUDE.md",
         "__init__.py",
         "__main__.py",
         "cli.py",
-        "core.py",
-        "douyin_processor.py"
+        "core.py"
       ]
     }
   },
   "hotPaths": [
     {
-      "path": "video_parser/douyin_live_processor.py",
-      "accessCount": 75,
-      "lastAccessed": 1779638934454,
+      "path": "video_parser/douyin_processor.py",
+      "accessCount": 12,
+      "lastAccessed": 1779924982187,
       "type": "file"
     },
     {
       "path": "video_parser/core.py",
-      "accessCount": 13,
-      "lastAccessed": 1779638626502,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/cli.py",
-      "accessCount": 8,
-      "lastAccessed": 1779638630739,
+      "accessCount": 11,
+      "lastAccessed": 1779924992196,
       "type": "file"
     },
     {
       "path": "CLAUDE.md",
-      "accessCount": 5,
-      "lastAccessed": 1779639018120,
+      "accessCount": 6,
+      "lastAccessed": 1779925098404,
       "type": "file"
     },
     {
-      "path": "video_parser/douyin_processor.py",
-      "accessCount": 4,
-      "lastAccessed": 1779609514519,
-      "type": "file"
-    },
-    {
-      "path": "pyproject.toml",
-      "accessCount": 3,
-      "lastAccessed": 1779610072834,
-      "type": "file"
-    },
-    {
-      "path": ".env",
-      "accessCount": 2,
-      "lastAccessed": 1779609520629,
-      "type": "file"
-    },
-    {
-      "path": ".venv/lib/python3.13/site-packages/dashscope/common/constants.py",
-      "accessCount": 1,
-      "lastAccessed": 1779608408740,
-      "type": "file"
-    },
-    {
-      "path": ".venv/lib/python3.13/site-packages/dashscope/client/base_api.py",
-      "accessCount": 1,
-      "lastAccessed": 1779608417131,
-      "type": "file"
-    },
-    {
-      "path": ".venv/lib/python3.13/site-packages/dashscope/audio/asr/transcription.py",
-      "accessCount": 1,
-      "lastAccessed": 1779608448552,
-      "type": "file"
-    },
-    {
-      "path": ".venv/lib/python3.13/site-packages/dashscope/api_entities/api_request_factory.py",
-      "accessCount": 1,
-      "lastAccessed": 1779608478781,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/__init__.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609514424,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/xiaohongshu_processor.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609514469,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/generic_extractor.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609520429,
-      "type": "file"
-    },
-    {
-      "path": "scripts/douyin_skill.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609520545,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/skill_runner.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609520676,
-      "type": "file"
-    },
-    {
-      "path": "video_parser/__main__.py",
-      "accessCount": 1,
-      "lastAccessed": 1779609520756,
-      "type": "file"
-    },
-    {
-      "path": ".venv/lib/python3.13/site-packages/dashscope/audio/qwen_omni/omni_realtime.py",
-      "accessCount": 1,
-      "lastAccessed": 1779610456077,
-      "type": "file"
-    },
-    {
-      "path": "SKILL.md",
-      "accessCount": 1,
-      "lastAccessed": 1779638933962,
-      "type": "file"
-    },
-    {
-      "path": "docs/douyin-live-transcription.md",
-      "accessCount": 1,
-      "lastAccessed": 1779638974126,
+      "path": "AGENTS.md",
+      "accessCount": 6,
+      "lastAccessed": 1779925160582,
       "type": "file"
     }
   ],
