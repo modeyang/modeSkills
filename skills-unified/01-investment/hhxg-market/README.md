@@ -1,6 +1,6 @@
 # hhxg-market — A 股量化数据助手
 
-> Claude Code / OpenClaw 技能：零配置获取 A 股日报、日历、融资融券、实时快讯
+> Claude Code / Codex Agents / OpenClaw 技能：零配置获取 A 股日报、日历、融资融券、实时快讯
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Data by hhxg.top](https://img.shields.io/badge/data-hhxg.top-blue.svg)](https://hhxg.top)
@@ -11,7 +11,7 @@
 
 ## 什么是 hhxg-market？
 
-一个 [Claude Code](https://claude.ai/code) / [OpenClaw](https://github.com/nicepkg/openclaw) 技能（Skill），安装后直接对 AI 说「今天 A 股怎么样」、「融资融券数据」、「明天是交易日吗」就能获取对应数据。
+一个 [Claude Code](https://claude.ai/code) / Codex Agents / [OpenClaw](https://github.com/nicepkg/openclaw) 技能（Skill），安装后直接对 AI 说「今天 A 股怎么样」、「融资融券数据」、「明天是交易日吗」就能获取对应数据。
 
 **无需注册、无需 Token、无需安装任何 Python 包**，仅需 Python 3 标准库。
 
@@ -28,6 +28,13 @@
 ---
 
 ## 安装
+
+**Codex Agents：**
+```bash
+git clone --depth 1 https://github.com/Niceck/hhxg-top-hhxg-python.git /tmp/hhxg-market && \
+  rm -rf ~/.agents/skills/hhxg-market && \
+  mv /tmp/hhxg-market ~/.agents/skills/hhxg-market
+```
 
 **Claude Code：**
 ```bash
@@ -46,6 +53,8 @@ git clone --depth 1 https://github.com/Niceck/hhxg-top-hhxg-python.git /tmp/hhxg
 ### 更新
 
 ```bash
+cd ~/.agents/skills/hhxg-market && git pull
+# Claude Code:
 cd ~/.claude/skills/hhxg-market && git pull
 # OpenClaw:
 cd ~/.openclaw/skills/hhxg-market && git pull
@@ -54,7 +63,11 @@ cd ~/.openclaw/skills/hhxg-market && git pull
 ### 卸载
 
 ```bash
+rm -rf ~/.agents/skills/hhxg-market
+# Claude Code:
 rm -rf ~/.claude/skills/hhxg-market
+# OpenClaw:
+rm -rf ~/.openclaw/skills/hhxg-market
 ```
 
 ---
@@ -95,8 +108,8 @@ rm -rf ~/.claude/skills/hhxg-market
 ### 终端独立使用
 
 ```bash
-# 定位脚本目录（兼容 Claude Code / OpenClaw）
-SKILL_DIR=$(find ~/.claude/skills ~/.openclaw/skills \
+# 定位脚本目录（兼容 Claude Code / Codex Agents / OpenClaw）
+SKILL_DIR=$(find ~/.agents/skills ~/.claude/skills ~/.openclaw/skills \
   -name _common.py -path '*/hhxg-market/*' 2>/dev/null \
   | head -1 | xargs dirname)
 
@@ -113,12 +126,51 @@ python3 "$SKILL_DIR/margin.py" --json
 
 ---
 
+## GPT Actions / Dify / Coze 集成
+
+通过公开 REST API 接入任意 AI 平台，无需安装 Python：
+
+**API 基础地址**：`https://hhxg.top`
+
+| 端点 | 说明 |
+|------|------|
+| `GET /api/snapshot` | A 股日报快照（市场情绪、连板、龙虎榜等） |
+| `GET /api/margin` | 近 7 日融资融券余额 |
+| `GET /api/news?limit=20` | 最新财经快讯（最多 50 条） |
+| `GET /api/calendar?type=trading` | A 股日历（交易日/解禁/财报/交割日） |
+
+### GPT Actions 配置
+
+1. 创建 Custom GPT → Actions → **Import from URL**
+2. 填入 OpenAPI Schema URL：
+   ```
+   https://raw.githubusercontent.com/Niceck/hhxg-top-hhxg-python/main/openapi.yaml
+   ```
+3. 保存，在 GPT System Prompt 中加入：
+   ```
+   你是 A 股量化数据助手。用户询问 A 股行情、连板、龙虎榜、融资融券、
+   财经新闻时，调用 getSnapshot/getMargin/getNews/getCalendar 获取数据，
+   数据每个交易日盘后 20:00 更新。
+   ```
+
+### Dify / Coze 配置
+
+1. 新建「自定义工具」→ 选择 **OpenAPI Schema** 导入方式
+2. 粘贴 [openapi.yaml](openapi.yaml) 内容，或填入 Raw URL：
+   ```
+   https://raw.githubusercontent.com/Niceck/hhxg-top-hhxg-python/main/openapi.yaml
+   ```
+3. 工具授权选「无需鉴权」，保存并添加到 Agent 工作流
+
+---
+
 ## 文件结构
 
 ```
 ├── README.md
 ├── LICENSE
-├── SKILL.md                  # Skill 定义文件（Claude Code / OpenClaw 读取）
+├── SKILL.md                  # Skill 定义文件（Claude Code / Codex Agents / OpenClaw 读取）
+├── openapi.yaml              # OpenAPI 3.1 规范（GPT Actions / Dify / Coze 使用）
 ├── scripts/
 │   ├── _common.py            # 共用工具（HTTP、本地缓存、schema 检查）
 │   ├── fetch_snapshot.py     # 日报快照

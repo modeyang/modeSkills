@@ -10,6 +10,12 @@ from .xiaohongshu_processor import XiaohongshuProcessor
 
 
 DEFAULT_MODEL = "paraformer-v1"
+MODEL_FALLBACK_LIST = [
+    "sensevoice-v1",      # 16kHz, 质量好, 有免费额度
+    "paraformer-8k-v2",   # 8kHz, 备用
+    "paraformer-8k-v1",   # 8kHz, 最后备用
+    "paraformer-v2",      # 16kHz, 速度最快, 质量最好
+]
 
 DOUYIN_METADATA_FIELDS = (
     "author_nickname",
@@ -134,14 +140,18 @@ def parse_generic_link(share_link: str) -> dict[str, Any]:
 
 
 def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) -> dict[str, Any]:
+    import logging
+    logger = logging.getLogger(__name__)
+
     api_key = os.getenv("DASHSCOPE_API_KEY")
     if not api_key:
         raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
 
-    processor = DouyinProcessor(api_key, model or DEFAULT_MODEL)
     input_text = share_link_or_video_url.strip()
 
     if "douyin.com" in input_text or "iesdouyin.com" in input_text:
+        # 先解析获取视频 URL（不需要 processor）
+        processor = DouyinProcessor(api_key, DEFAULT_MODEL)
         video_info = processor.parse_share_url(input_text)
         video_url = video_info["url"]
         title = video_info.get("title", "")
@@ -163,23 +173,47 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
         create_time = None
         create_time_iso = None
 
-    text = processor.extract_text_from_video_url(video_url)
-    return {
-        "status": "success",
-        "type": "transcription",
-        "platform": "douyin",
-        "model": processor.model,
-        "video_id": video_id,
-        "title": title,
-        "caption": caption,
-        "author_nickname": author_nickname,
-        "author_uid": author_uid,
-        "author_sec_uid": author_sec_uid,
-        "create_time": create_time,
-        "create_time_iso": create_time_iso,
-        "url": video_url,
-        "text": text,
-    }
+    # 模型降级逻辑
+    models_to_try = [model] if model else MODEL_FALLBACK_LIST
+    last_error = None
+
+    for try_model in models_to_try:
+        try:
+            processor = DouyinProcessor(api_key, try_model)
+            text = processor.extract_text_from_video_url(video_url)
+
+            if try_model != models_to_try[0]:
+                logger.info(f"[抖音视频] 使用备用模型 {try_model} 成功")
+
+            return {
+                "status": "success",
+                "type": "transcription",
+                "platform": "douyin",
+                "model": try_model,
+                "video_id": video_id,
+                "title": title,
+                "caption": caption,
+                "author_nickname": author_nickname,
+                "author_uid": author_uid,
+                "author_sec_uid": author_sec_uid,
+                "create_time": create_time,
+                "create_time_iso": create_time_iso,
+                "url": video_url,
+                "text": text,
+            }
+        except Exception as e:
+            error_msg = str(e).lower()
+            # 检查是否是配额/模型相关错误
+            if any(keyword in error_msg for keyword in ["quota", "free", "allocation", "limit", "model", "invalidparameter"]):
+                logger.warning(f"[抖音视频] 模型 {try_model} 不可用，尝试下一个模型")
+                last_error = e
+                continue
+            else:
+                # 其他错误直接抛出
+                raise
+
+    # 所有模型都失败
+    raise Exception(f"所有模型都不可用，最后错误: {last_error}")
 
 
 def transcribe_douyin_live(share_link_or_url: str, model: str | None = None, duration: int = 120) -> dict[str, Any]:

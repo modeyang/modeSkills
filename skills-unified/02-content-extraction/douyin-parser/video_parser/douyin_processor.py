@@ -253,45 +253,86 @@ class DouyinProcessor:
 
     def extract_text_from_video_url(self, video_url: str) -> str:
         """从视频URL中提取文字（使用阿里云百炼API）"""
-        try:
-            dashscope = self._dashscope or self._load_dashscope()
-            if self.api_key:
-                dashscope.api_key = self.api_key
+        import time
+        max_retries = 3
+        retry_delay = 2
 
-            # 发起异步转录任务
-            task_response = dashscope.audio.asr.Transcription.async_call(
-                model=self.model,
-                file_urls=[video_url],
-                language_hints=['zh', 'en']
-            )
+        for attempt in range(max_retries):
+            try:
+                dashscope = self._dashscope or self._load_dashscope()
+                if self.api_key:
+                    dashscope.api_key = self.api_key
 
-            # 等待转录完成
-            transcription_response = dashscope.audio.asr.Transcription.wait(
-                task=task_response.output.task_id
-            )
+                # 发起异步转录任务
+                task_response = dashscope.audio.asr.Transcription.async_call(
+                    model=self.model,
+                    file_urls=[video_url],
+                    language_hints=['zh', 'en']
+                )
 
-            if transcription_response.status_code == HTTPStatus.OK:
-                # 获取转录结果
-                for transcription in transcription_response.output['results']:
-                    url = transcription['transcription_url']
-                    result = json.loads(urlrequest.urlopen(url).read().decode('utf8'))
+                # 检查任务提交是否成功
+                if task_response.output is None or not hasattr(task_response.output, 'task_id'):
+                    error_code = getattr(task_response, 'code', '')
+                    error_msg = getattr(task_response, 'message', '')
 
-                    # 保存结果到临时文件
-                    temp_json_path = self.temp_dir / 'transcription.json'
-                    with open(temp_json_path, 'w') as f:
-                        json.dump(result, f, indent=4, ensure_ascii=False)
+                    # 配额/模型无效错误不重试，直接抛出让上层降级
+                    if error_code in ['AllocationQuota.FreeTierOnly', 'InvalidParameter'] or \
+                       'quota' in error_msg.lower() or 'model' in error_msg.lower():
+                        raise Exception(f"任务提交失败: output={task_response.output}, code={error_code}, message={error_msg}")
 
-                    # 提取文本内容
-                    if 'transcripts' in result and len(result['transcripts']) > 0:
-                        return result['transcripts'][0]['text']
+                    if attempt < max_retries - 1:
+                        logger.warning(f"[抖音视频] 任务提交失败，{retry_delay}秒后重试 (尝试 {attempt + 1}/{max_retries})")
+                        time.sleep(retry_delay)
+                        retry_delay *= 2
+                        continue
                     else:
-                        return "未识别到文本内容"
+                        raise Exception(f"任务提交失败: output={task_response.output}, code={error_code}, message={error_msg}")
 
-            else:
-                raise Exception(f"转录失败: {transcription_response.output.message}")
+                task_id = task_response.output.task_id
+                logger.info(f"[抖音视频] 转录任务已提交: {task_id}")
 
-        except Exception as e:
-            raise Exception(f"提取文字时出错: {str(e)}")
+                # 等待转录完成
+                transcription_response = dashscope.audio.asr.Transcription.wait(
+                    task=task_id
+                )
+
+                if transcription_response.status_code == HTTPStatus.OK:
+                    # 获取转录结果
+                    for transcription in transcription_response.output['results']:
+                        url = transcription['transcription_url']
+                        result = json.loads(urlrequest.urlopen(url).read().decode('utf8'))
+
+                        # 保存结果到临时文件
+                        temp_json_path = self.temp_dir / 'transcription.json'
+                        with open(temp_json_path, 'w') as f:
+                            json.dump(result, f, indent=4, ensure_ascii=False)
+
+                        # 提取文本内容
+                        if 'transcripts' in result and len(result['transcripts']) > 0:
+                            text = result['transcripts'][0]['text']
+                            # 清理 sensevoice-v1 的特殊标签
+                            text = re.sub(r'<\|/?Speech\|>', '', text)
+                            return text.strip()
+                        else:
+                            return "未识别到文本内容"
+
+                else:
+                    raise Exception(f"转录失败: {transcription_response.output.message}")
+
+            except Exception as e:
+                error_str = str(e).lower()
+                # 配额/模型错误不重试，直接抛出
+                if any(keyword in error_str for keyword in ['quota', 'allocation', 'invalidparameter', 'model']):
+                    logger.error(f"[抖音视频] 配额或模型错误，不重试: {e}")
+                    raise
+
+                if attempt < max_retries - 1:
+                    logger.warning(f"[抖音视频] 转录出错，{retry_delay}秒后重试 (尝试 {attempt + 1}/{max_retries}): {e}")
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
+                    continue
+                else:
+                    raise Exception(f"提取文字时出错: {str(e)}")
 
 if __name__ == "__main__":
     # 便捷测试：
