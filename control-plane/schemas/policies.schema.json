@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/policies.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "allowed_source_roots",
+    "allowed_source_types",
+    "allowed_statuses",
+    "allowed_trust_levels",
+    "default_load_policy",
+    "default_status",
+    "default_trust",
+    "ingestion_rules",
+    "registry_rules",
+    "profile_resolution"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "allowed_source_roots": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "allowed_source_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "allowed_statuses": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "allowed_trust_levels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_load_policy": {
+      "type": "string"
+    },
+    "default_status": {
+      "type": "string"
+    },
+    "default_trust": {
+      "type": "string"
+    },
+    "ingestion_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allow_external_cache_copies",
+        "allow_secrets",
+        "require_local_sources"
+      ],
+      "properties": {
+        "allow_external_cache_copies": {
+          "type": "boolean"
+        },
+        "allow_secrets": {
+          "type": "boolean"
+        },
+        "require_local_sources": {
+          "type": "boolean"
+        }
+      }
+    },
+    "registry_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id_prefix",
+        "metadata_hash",
+        "require_relative_paths"
+      ],
+      "properties": {
+        "id_prefix": {
+          "type": "string"
+        },
+        "metadata_hash": {
+          "type": "string"
+        },
+        "require_relative_paths": {
+          "type": "boolean"
+        }
+      }
+    },
+    "profile_resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent_base",
+        "agent_default",
+        "project_default"
+      ],
+      "properties": {
+        "agent_base": {
+          "type": "string"
+        },
+        "agent_default": {
+          "type": "string"
+        },
+        "project_default": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

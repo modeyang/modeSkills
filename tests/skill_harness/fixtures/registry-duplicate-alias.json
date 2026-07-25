@@ -1,0 +1,14 @@
+[
+  {
+    "name": "alpha",
+    "path": "skills/alpha/SKILL.md",
+    "aliases": ["shared-alias"],
+    "managed": true
+  },
+  {
+    "name": "beta",
+    "path": "skills/beta/SKILL.md",
+    "aliases": ["shared-alias"],
+    "managed": true
+  }
+]

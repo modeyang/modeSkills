@@ -1,0 +1,10 @@
+{
+  "$schema": "schemas/optimization.schema.json",
+  "profiles": {
+    "project/modeskills": {
+      "days": 60,
+      "max_batch_size": 20,
+      "prune_zero_usage": false
+    }
+  }
+}

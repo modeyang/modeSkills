@@ -225,6 +225,20 @@ dist/
 out/
 build/
 
+# Ignore only mutable skill-harness runtime files so tracked audit baselines remain visible.
+.skill-harness/cache/
+.skill-harness/backups/
+.skill-harness/overlays/
+.skill-harness/reports/
+.skill-harness/state/
+.skill-harness/*.jsonl
+.skill-harness/*.db
+.skill-harness/*.db-*
+.skill-harness/*.sqlite
+.skill-harness/*.sqlite-*
+.skill-harness/*.sqlite3
+.skill-harness/*.sqlite3-*
+
 skills/a-stock-news-analyzer/output
 skills/notebooklm/data/
 workspace/

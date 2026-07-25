@@ -1,76 +1,70 @@
+#!/usr/bin/env python3
 
-import os
+from __future__ import annotations
+
+import argparse
+import subprocess
 import sys
-import shutil
 from pathlib import Path
 
-# 配置
-SOURCE_ROOT = (Path(__file__).parent / "skills-unified").resolve()
-TARGET_ROOT = Path.home() / ".agents" / "skills"
 
-def deploy_skills():
-    print(f"🚀 开始部署 Skill: {SOURCE_ROOT} -> {TARGET_ROOT}")
-    
-    # 确保目标目录存在
-    TARGET_ROOT.mkdir(parents=True, exist_ok=True)
-    
-    # 遍历 source_root 下的所有分类目录
-    if not SOURCE_ROOT.exists():
-        print(f"❌ 源目录不存在: {SOURCE_ROOT}")
-        return
+REPO_ROOT = Path(__file__).resolve().parent
+HARNESS_SCRIPT = REPO_ROOT / "scripts" / "skill_harness.py"
 
-    # 统计
-    count_linked = 0
-    count_skipped = 0
-    count_updated = 0
 
-    # 遍历第一层：分类 (e.g. 01-investment)
-    for category_dir in SOURCE_ROOT.iterdir():
-        if not category_dir.is_dir() or category_dir.name.startswith("."):
-            continue
-            
-        print(f"\n📂 扫描分类: {category_dir.name}")
-        
-        # 遍历第二层：Skill (e.g. adata)
-        for skill_dir in category_dir.iterdir():
-            if not skill_dir.is_dir() or skill_dir.name.startswith("."):
-                continue
-                
-            skill_name = skill_dir.name
-            target_path = TARGET_ROOT / skill_name
-            
-            # 检查目标是否存在
-            if target_path.exists():
-                if target_path.is_symlink():
-                    current_link = target_path.readlink()
-                    if current_link == skill_dir:
-                        print(f"  ✅ {skill_name} 已链接 (跳过)")
-                        count_skipped += 1
-                        continue
-                    else:
-                        print(f"  🔄 {skill_name} 更新链接: {current_link} -> {skill_dir}")
-                        target_path.unlink()
-                        target_path.symlink_to(skill_dir)
-                        count_updated += 1
-                elif target_path.is_dir():
-                    print(f"  ⚠️ {skill_name} 目标是实体目录 (跳过，需手动处理)")
-                    count_skipped += 1
-                    continue
-                else:
-                    print(f"  ⚠️ {skill_name} 目标被占用 (跳过)")
-                    count_skipped += 1
-                    continue
-            else:
-                print(f"  🔗 {skill_name} 创建链接")
-                target_path.symlink_to(skill_dir)
-                count_linked += 1
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Compatibility wrapper for the skill harness deploy flow. "
+            "Defaults to a dry-run plan; pass --apply to execute changes."
+        )
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Run the harness apply step. Without this flag the wrapper only runs a dry-run plan.",
+    )
+    return parser
 
-    print("\n" + "="*40)
-    print(f"🎉 部署完成")
-    print(f"✅ 新增链接: {count_linked}")
-    print(f"🔄 更新链接: {count_updated}")
-    print(f"⏭️ 跳过处理: {count_skipped}")
-    print("="*40)
+
+def print_migration_banner(apply: bool) -> None:
+    mode = "apply" if apply else "plan"
+    print("ℹ️  `deploy_skills.py` is now a compatibility wrapper for the skill harness.")
+    print(f"ℹ️  Delegating to: {sys.executable} scripts/skill_harness.py deploy {mode}")
+    print(f"ℹ️  Direct dry-run: {sys.executable} scripts/skill_harness.py deploy plan")
+    print(f"ℹ️  Direct apply:   {sys.executable} scripts/skill_harness.py deploy apply")
+    if apply:
+        print("⚠️  Apply mode enabled by `--apply`.")
+    else:
+        print("✅ Dry-run mode. No deployment changes will be applied.")
+
+
+def run_harness(apply: bool) -> int:
+    if not HARNESS_SCRIPT.exists():
+        print(f"❌ Missing harness entrypoint: {HARNESS_SCRIPT}")
+        print("ℹ️  This wrapper no longer performs direct symlink deployment on its own.")
+        print("ℹ️  Pull the control-plane changes that add `scripts/skill_harness.py`, then rerun.")
+        return 1
+
+    command = [
+        sys.executable,
+        str(HARNESS_SCRIPT),
+        "deploy",
+        "apply" if apply else "plan",
+    ]
+    if apply:
+        command.append("--execute")
+    completed = subprocess.run(command, check=False)
+    if completed.returncode != 0:
+        print(f"❌ Harness deploy command failed with exit code {completed.returncode}.")
+    return completed.returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    print_migration_banner(args.apply)
+    return run_harness(args.apply)
+
 
 if __name__ == "__main__":
-    deploy_skills()
+    raise SystemExit(main())

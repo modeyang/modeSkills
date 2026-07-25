@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/deployments.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["targets"],
+  "properties": {
+    "targets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["adapter", "path", "profile", "strategy"],
+        "properties": {
+          "adapter": {"type": "string", "enum": ["codex", "claude", "agents", "generic"]},
+          "path": {"type": "string", "minLength": 1},
+          "profile": {"type": "string", "minLength": 1},
+          "strategy": {"type": "string", "enum": ["symlink"]}
+        }
+      }
+    }
+  }
+}

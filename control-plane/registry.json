@@ -1,0 +1,381 @@
+{
+  "$schema": "schemas/registry.schema.json",
+  "defaults": {
+    "aliases": [],
+    "category": "uncategorized",
+    "description": "ModeSkills-managed skill.",
+    "environment_variables": [],
+    "external_commands": [],
+    "license": "LicenseRef-ModeSkills-Internal",
+    "name": "",
+    "owner": "modeSkills",
+    "platforms": ["codex", "claude", "generic"],
+    "skill_dependencies": [],
+    "tags": []
+  },
+  "entries": [
+    {
+      "id": "mode/mx-findata",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "MX_FinData",
+        "skill_name": "MX_FinData"
+      },
+      "metadata_hash": "sha256:0deea274a06c174fbea74ce5b9ecf5cf0ca77cc61ac5dc84d3eb10da7e1ef567",
+      "source": {
+        "path": "skills-unified/01-investment/MX_FinData/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/mx-finsearch",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "MX_FinSearch",
+        "skill_name": "MX_FinSearch"
+      },
+      "metadata_hash": "sha256:933bb1bc496d88164dffb78495f13d469d96d952734a8e6adaf1fd3eead83cd9",
+      "source": {
+        "path": "skills-unified/01-investment/MX_FinSearch/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/mx-macrodata",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "MX_MacroData",
+        "skill_name": "MX_MacroData"
+      },
+      "metadata_hash": "sha256:cc469e130c1491fc9052f5a6dc4dd2992f8e96e7df04fa066ba9ed754e76b742",
+      "source": {
+        "path": "skills-unified/01-investment/MX_MacroData/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/mx-stockpick",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "MX_StockPick",
+        "skill_name": "MX_StockPick"
+      },
+      "metadata_hash": "sha256:31fc9de3c872e78ee9906c00bc5e29f123dc4ea8fb4eb482c2218b35ea432510",
+      "source": {
+        "path": "skills-unified/01-investment/MX_StockPick/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/a-share-stock-dossier",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "a-share-stock-dossier",
+        "skill_name": "a-share-stock-dossier"
+      },
+      "metadata_hash": "sha256:fdcc9118ed4ed53024887430fa6545df191c5d4956d3b74607c3d2f50a9701d9",
+      "source": {
+        "path": "skills-unified/01-investment/a-share-stock-dossier/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/a-stock-analysis",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "a-stock-analysis",
+        "skill_name": "a-stock-analysis"
+      },
+      "metadata_hash": "sha256:95986e4e69e0510fa4a0321ea6d4b27336ce2041128ae464b12fc43a13866ea9",
+      "source": {
+        "path": "skills-unified/01-investment/a-stock-analysis/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/adata",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "adata",
+        "skill_name": "adata"
+      },
+      "metadata_hash": "sha256:5bf5f37308d7cd079041e6c32f23fd0998c55d8364a581db039949fe97610918",
+      "source": {
+        "path": "skills-unified/01-investment/adata/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/hhxg-market",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "hhxg-market",
+        "skill_name": "hhxg-market"
+      },
+      "metadata_hash": "sha256:c648c7ed4fa7564b9510a01aff44e39c85db56739fa9b3c11c94f24fd401e050",
+      "source": {
+        "path": "skills-unified/01-investment/hhxg-market/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/invest-master",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "invest-master",
+        "skill_name": "invest-master"
+      },
+      "metadata_hash": "sha256:aeb76aee5e32850520d662f1f44fce21c63a934bbf1193bf37843bdd08682afc",
+      "source": {
+        "path": "skills-unified/01-investment/invest-master/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/investment-deep-research",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "investment-deep-research",
+        "skill_name": "investment-deep-research"
+      },
+      "metadata_hash": "sha256:93b53e4e60d4ad055b2b5a0229fc5faee25512fe45cded46f9619c20b614471d",
+      "source": {
+        "path": "skills-unified/01-investment/investment-deep-research/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/bilibili-parser",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "bilibili-parser",
+        "skill_name": "bilibili-parser"
+      },
+      "metadata_hash": "sha256:5a4ec2bbc0b9ceb3c326626c87c2a38409460f2e80c973a493c8440c36cf8635",
+      "source": {
+        "path": "skills-unified/02-content-extraction/bilibili-parser/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/douyin-monitor",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "douyin-monitor",
+        "skill_name": "douyin-monitor"
+      },
+      "metadata_hash": "sha256:34605770a64b9d38d3f6b9720aaf94a698a8a5e8ec53c4872645aec2ad99a5ab",
+      "source": {
+        "path": "skills-unified/02-content-extraction/douyin-monitor/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/douyin-parser",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "douyin-parser",
+        "skill_name": "douyin-parse-transcribe"
+      },
+      "metadata_hash": "sha256:925cdd5bdb1fead8d9803729b64b308b8e78377daf627b42b71f1cd49e5ccffd",
+      "source": {
+        "path": "skills-unified/02-content-extraction/douyin-parser/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/jina-reader",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "jina-reader",
+        "skill_name": "jina-reader"
+      },
+      "metadata_hash": "sha256:ede6c4750c19d09cb14a90e7a3eed42af3a94be433a34e57273d0f9ac60d43d5",
+      "source": {
+        "path": "skills-unified/02-content-extraction/jina-reader/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/news-aggregator-skill",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "news-aggregator-skill",
+        "skill_name": "news-aggregator-skill"
+      },
+      "metadata_hash": "sha256:62decab2ad9fbd5966958f01a0de25d2f25d8ccadc0bbf83762a28fc739bbe8d",
+      "source": {
+        "path": "skills-unified/02-content-extraction/news-aggregator-skill/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/wechat-article-search",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "wechat-article-search",
+        "skill_name": "wechat-article-search"
+      },
+      "metadata_hash": "sha256:08967183d1fafe51a6e144281ad28b9607a319d1961c8744938a71d91c83d8d3",
+      "source": {
+        "path": "skills-unified/02-content-extraction/wechat-article-search/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/weixin-article",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "weixin-article",
+        "skill_name": "weixin-article"
+      },
+      "metadata_hash": "sha256:e983f1ce2fa835ab53ee49e12d8ac7befd459d9fc80817e3452f385ba1e0acea",
+      "source": {
+        "path": "skills-unified/02-content-extraction/weixin-article/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/skill-harness",
+      "kind": "skill",
+      "load_policy": "core",
+      "core": true,
+      "active_core": true,
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "skill-harness",
+        "skill_name": "skill-harness"
+      },
+      "metadata_hash": "sha256:dd619d09553f06c185e43ec725775342c06b7b86b97190a1ce3195c9e8784f3b",
+      "source": {
+        "path": "skills-unified/03-agent-framework/skill-harness/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/browser-cookie-helper",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "06-utilities",
+        "display_name": "browser-cookie-helper",
+        "skill_name": "browser-cookie-helper"
+      },
+      "metadata_hash": "sha256:5f408b0e9710501a1cea36ac6800ebfe6465770bfe3bc5c4de4dcdfe8d68d6de",
+      "source": {
+        "path": "skills-unified/06-utilities/browser-cookie-helper/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/deep-reading",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "06-utilities",
+        "display_name": "deep-reading",
+        "skill_name": "deep-reading"
+      },
+      "metadata_hash": "sha256:90b9412f0feb7b2e125eae716f723646e128054a59e34c288e82a1771a69944d",
+      "source": {
+        "path": "skills-unified/06-utilities/deep-reading/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    }
+  ],
+  "schema_version": "1.0.0"
+}

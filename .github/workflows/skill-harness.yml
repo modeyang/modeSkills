@@ -1,0 +1,74 @@
+name: skill-harness
+
+on:
+  push:
+    paths:
+      - "deploy_skills.py"
+      - "scripts/skill_harness.py"
+      - "tools/skill_harness/**"
+      - "control-plane/**"
+      - "skills-unified/03-agent-framework/skill-harness/**"
+      - "tests/**"
+      - ".github/workflows/skill-harness.yml"
+  pull_request:
+    paths:
+      - "deploy_skills.py"
+      - "scripts/skill_harness.py"
+      - "tools/skill_harness/**"
+      - "control-plane/**"
+      - "skills-unified/03-agent-framework/skill-harness/**"
+      - "tests/**"
+      - ".github/workflows/skill-harness.yml"
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile compatibility wrapper
+        run: python -m py_compile deploy_skills.py
+
+      - name: Compile harness control-plane when present
+        run: |
+          if [ -f scripts/skill_harness.py ]; then
+            python -m py_compile scripts/skill_harness.py
+          else
+            echo "scripts/skill_harness.py is not present in this branch yet; skipping compile."
+          fi
+
+      - name: Run compatibility dry-run
+        run: |
+          if [ -f scripts/skill_harness.py ]; then
+            python deploy_skills.py
+          else
+            echo "scripts/skill_harness.py is not present in this branch yet; skipping dry-run."
+          fi
+
+      - name: Run stdlib harness tests
+        run: |
+          if [ -d tests ]; then
+            python -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
+          else
+            echo "No root tests/ directory present; skipping unittest discovery."
+          fi
+
+      - name: Validate registry
+        run: |
+          if [ -f scripts/skill_harness.py ]; then
+            python scripts/skill_harness.py registry validate
+          else
+            echo "scripts/skill_harness.py is not present in this branch yet; skipping registry validate."
+          fi
+
+      - name: Check lock state
+        run: |
+          if [ -f scripts/skill_harness.py ]; then
+            python scripts/skill_harness.py lock check
+          else
+            echo "scripts/skill_harness.py is not present in this branch yet; skipping lock check."
+          fi

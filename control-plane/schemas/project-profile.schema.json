@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/project-profile.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile_id",
+    "name",
+    "root",
+    "skills_root",
+    "policies",
+    "registry",
+    "lockfile"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^project/[a-z0-9-]+$"
+    },
+    "name": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
+    "skills_root": {
+      "type": "string"
+    },
+    "policies": {
+      "type": "string"
+    },
+    "registry": {
+      "type": "string"
+    },
+    "lockfile": {
+      "type": "string"
+    },
+    "include_profiles": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "include_skills": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "exclude_skills": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "max_skills": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_tokens": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

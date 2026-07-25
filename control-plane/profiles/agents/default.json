@@ -1,0 +1,17 @@
+{
+  "$schema": "../../schemas/agent-profile.schema.json",
+  "constraints": {
+    "enforce_lockfile": true,
+    "enforce_policies": true
+  },
+  "defaults": {
+    "lockfile": "control-plane/skills.lock.json",
+    "policies": "control-plane/policies.json",
+    "project_profile": "project/modeskills",
+    "registry": "control-plane/registry.json"
+  },
+  "extends": [
+    "agent/base"
+  ],
+  "profile_id": "agent/default"
+}

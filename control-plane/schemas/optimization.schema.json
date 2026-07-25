@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/optimization.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profiles"],
+  "properties": {
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {"type": "integer", "minimum": 1},
+          "max_batch_size": {"type": "integer", "minimum": 1, "maximum": 25},
+          "prune_zero_usage": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

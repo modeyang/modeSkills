@@ -1,0 +1,20 @@
+{
+  "$schema": "../../schemas/agent-profile.schema.json",
+  "constraints": {
+    "allow_external_cache": false,
+    "allow_registry_miss": false,
+    "allow_secrets": false
+  },
+  "include_skills": [
+    "mode/skill-harness"
+  ],
+  "max_skills": 80,
+  "max_tokens": 4000,
+  "defaults": {
+    "load_policy": "on_demand",
+    "trust_required": "first_party",
+    "workspace_write": true
+  },
+  "extends": [],
+  "profile_id": "agent/base"
+}

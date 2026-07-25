@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/agent-profile.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile_id",
+    "extends",
+    "defaults",
+    "constraints"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^(agent|project)/[a-z0-9-]+$"
+    },
+    "extends": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^agent/[a-z0-9-]+$"
+      }
+    },
+    "defaults": {
+      "type": "object"
+    },
+    "constraints": {
+      "type": "object"
+    },
+    "include_profiles": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "include_skills": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "exclude_skills": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "max_skills": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_tokens": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

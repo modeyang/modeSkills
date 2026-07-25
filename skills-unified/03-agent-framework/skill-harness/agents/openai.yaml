@@ -1,0 +1,7 @@
+interface:
+  display_name: "Skill Harness"
+  short_description: "Govern and validate local skill control-plane metadata"
+  default_prompt: "Use $skill-harness to inspect or update the local skill control plane."
+
+policy:
+  allow_implicit_invocation: false

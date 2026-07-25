@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/registry.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entries"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "defaults": {
+      "type": "object"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "name",
+          "description",
+          "category",
+          "tags",
+          "kind",
+          "source",
+          "version",
+          "trust",
+          "status",
+          "load_policy",
+          "metadata_hash",
+          "metadata"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^mode/[a-z0-9-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "const": "skill"
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "path",
+              "type"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["local", "git", "plugin", "system"]
+              }
+            }
+          },
+          "version": {
+            "type": "string"
+          },
+          "trust": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "load_policy": {
+            "type": "string"
+          },
+          "metadata_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "category",
+              "display_name",
+              "skill_name"
+            ],
+            "properties": {
+              "category": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "skill_name": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

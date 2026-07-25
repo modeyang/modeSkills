@@ -1,0 +1,41 @@
+{
+  "$schema": "schemas/deployments.schema.json",
+  "targets": {
+    "default": {
+      "adapter": "agents",
+      "path": "~/.agents/skills",
+      "profile": "agent/default",
+      "strategy": "symlink"
+    },
+    "codex-user": {
+      "adapter": "codex",
+      "path": "~/.codex/skills",
+      "profile": "agent/default",
+      "strategy": "symlink"
+    },
+    "codex-project": {
+      "adapter": "codex",
+      "path": ".codex/skills",
+      "profile": "project/modeskills",
+      "strategy": "symlink"
+    },
+    "claude-user": {
+      "adapter": "claude",
+      "path": "~/.claude/skills",
+      "profile": "agent/default",
+      "strategy": "symlink"
+    },
+    "claude-project": {
+      "adapter": "claude",
+      "path": ".claude/skills",
+      "profile": "project/modeskills",
+      "strategy": "symlink"
+    },
+    "openclaw-project": {
+      "adapter": "generic",
+      "path": ".openclaw/skills",
+      "profile": "project/modeskills",
+      "strategy": "symlink"
+    }
+  }
+}

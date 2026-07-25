@@ -1,0 +1,36 @@
+{
+  "$schema": "schemas/policies.schema.json",
+  "allowed_source_roots": [
+    "skills-unified"
+  ],
+  "allowed_source_types": [
+    "local"
+  ],
+  "allowed_statuses": [
+    "active",
+    "deprecated",
+    "disabled"
+  ],
+  "allowed_trust_levels": [
+    "first_party"
+  ],
+  "default_load_policy": "on_demand",
+  "default_status": "active",
+  "default_trust": "first_party",
+  "ingestion_rules": {
+    "allow_external_cache_copies": false,
+    "allow_secrets": false,
+    "require_local_sources": true
+  },
+  "profile_resolution": {
+    "agent_base": "control-plane/profiles/agents/base.json",
+    "agent_default": "control-plane/profiles/agents/default.json",
+    "project_default": "control-plane/profiles/projects/modeskills.json"
+  },
+  "registry_rules": {
+    "id_prefix": "mode/",
+    "metadata_hash": "sha256",
+    "require_relative_paths": true
+  },
+  "schema_version": "1.0.0"
+}

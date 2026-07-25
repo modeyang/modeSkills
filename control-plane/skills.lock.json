@@ -1,0 +1,108 @@
+{
+  "hash": "5545c69a5072d404627937ce557172a166c40197841646d8e13b286e28ee66a9",
+  "profiles": {
+    "agent/base": {
+      "hash": "320e1714a7c888e0ba9bdea137a7317bc523ea23454ad0881a6447a7279a61e2",
+      "selected_count": 1,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 38,
+          "tree_sha256": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c"
+        }
+      ],
+      "total_tokens": 38
+    },
+    "agent/default": {
+      "hash": "320e1714a7c888e0ba9bdea137a7317bc523ea23454ad0881a6447a7279a61e2",
+      "selected_count": 1,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 38,
+          "tree_sha256": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c"
+        }
+      ],
+      "total_tokens": 38
+    },
+    "project/modeskills": {
+      "hash": "8673e4325506de2d210cfe90a69f43d677fdee93adc706ec35aafa1443fe4bf1",
+      "selected_count": 6,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 38,
+          "tree_sha256": "d4205e831ca1ff6de7bc11f2d0588e4f061dac8f21d5db99ac2ea38b44d0709c"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "6edc6e02b2cf27f89d3e335859019a13d68456ff8771fd08c63a1a4cc86b8cbc",
+          "id": "mode/mx-findata",
+          "install_name": "MX_FinData",
+          "path": "skills-unified/01-investment/MX_FinData",
+          "token_estimate": 519,
+          "tree_sha256": "6edc6e02b2cf27f89d3e335859019a13d68456ff8771fd08c63a1a4cc86b8cbc"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "dc6022d2e018bfda8e6db4dd2b9025246798a18b14f19b3d86183c3f06fbe66e",
+          "id": "mode/mx-finsearch",
+          "install_name": "MX_FinSearch",
+          "path": "skills-unified/01-investment/MX_FinSearch",
+          "token_estimate": 573,
+          "tree_sha256": "dc6022d2e018bfda8e6db4dd2b9025246798a18b14f19b3d86183c3f06fbe66e"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "3b6946b7d63e6f962245601b8219c98c22db630131c672cbc4aa44d17b40dbc5",
+          "id": "mode/mx-macrodata",
+          "install_name": "MX_MacroData",
+          "path": "skills-unified/01-investment/MX_MacroData",
+          "token_estimate": 921,
+          "tree_sha256": "3b6946b7d63e6f962245601b8219c98c22db630131c672cbc4aa44d17b40dbc5"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "2457b290d660a0b54b41ca8cfb1c1d9ad0ee84c6cd870e9c595c755e9ae478f8",
+          "id": "mode/mx-stockpick",
+          "install_name": "MX_StockPick",
+          "path": "skills-unified/01-investment/MX_StockPick",
+          "token_estimate": 603,
+          "tree_sha256": "2457b290d660a0b54b41ca8cfb1c1d9ad0ee84c6cd870e9c595c755e9ae478f8"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "841c429062e926e3c0bd20d24277253f40bdcd0bfbee640961c761a7da1e8a39",
+          "id": "mode/a-share-stock-dossier",
+          "install_name": "a-share-stock-dossier",
+          "path": "skills-unified/01-investment/a-share-stock-dossier",
+          "token_estimate": 980,
+          "tree_sha256": "841c429062e926e3c0bd20d24277253f40bdcd0bfbee640961c761a7da1e8a39"
+        }
+      ],
+      "total_tokens": 3634
+    }
+  },
+  "registry_hash": "d65a5540f62d7223e1ec214b60d4ffca4a4129d656d1149acd9417af8df870aa",
+  "version": 1
+}

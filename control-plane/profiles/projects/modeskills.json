@@ -1,0 +1,21 @@
+{
+  "$schema": "../../schemas/project-profile.schema.json",
+  "lockfile": "control-plane/skills.lock.json",
+  "include_profiles": [
+    "agent/default"
+  ],
+  "include_skills": [
+    "mode/mx-findata",
+    "mode/mx-finsearch",
+    "mode/mx-macrodata",
+    "mode/mx-stockpick",
+    "mode/a-share-stock-dossier"
+  ],
+  "max_skills": 80,
+  "max_tokens": 4000,
+  "name": "modeSkills",
+  "policies": "control-plane/policies.json",
+  "profile_id": "project/modeskills",
+  "registry": "control-plane/registry.json",
+  "root": "."
+}

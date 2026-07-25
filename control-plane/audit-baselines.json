@@ -1,0 +1,6 @@
+{
+  "$schema": "schemas/audit-baselines.schema.json",
+  "baselines": [],
+  "notes": "Populate with approved governance exceptions only when an audit requires a durable baseline.",
+  "schema_version": "1.0.0"
+}

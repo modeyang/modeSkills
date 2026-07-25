@@ -1,4 +1,3 @@
-
 # Mode Skills
 
 欢迎使用 Mode Skills 仓库。这是一个集中的 Agent Skills 管理库，旨在为 OpenClaw 等智能体框架提供标准化、分类管理的能力扩展。
@@ -6,7 +5,7 @@
 ## 📂 项目结构
 
 ```text
-/root/modeSkills/
+modeSkills/
 ├── skills-unified/          # 统一管理的 Skills 源目录，按领域分类
 │   ├── 01-investment/       # 投资理财相关 Skills
 │   ├── 02-content-extraction/ # 内容提取相关 Skills
@@ -15,30 +14,40 @@
 │   ├── 05-mcp-tools/        # MCP 工具相关 Skills
 │   ├── 06-utilities/        # 通用工具相关 Skills
 │   └── 07-security/         # 安全相关 Skills
-├── deploy_skills.py         # 自动化部署脚本
+├── deploy_skills.py         # 兼容层：转发到 skill harness 控制平面
 └── README.md                # 本文件
 ```
 
 ## 🚀 快速开始
 
-### 1. 部署 Skills
+### 1. 控制平面部署
 
-本仓库包含一个自动化部署脚本 `deploy_skills.py`，它可以将 `skills-unified` 目录下的所有 Skills 自动软链接到全局 Skill 目录（默认为 `~/.agents/skills`），从而使这些 Skills 对所有智能体可见。
+`deploy_skills.py` 现在只保留为兼容入口，实际部署由 `scripts/skill_harness.py` 控制。
 
-**执行部署：**
+常用命令：
 
 ```bash
 python3 deploy_skills.py
+python3 deploy_skills.py --apply
+python3 scripts/skill_harness.py registry validate
+python3 scripts/skill_harness.py lock check
+python3 scripts/skill_harness.py deploy plan --target codex-project
 ```
 
-脚本会自动：
-1.  扫描 `skills-unified` 下的所有分类目录。
-2.  将每个 Skill 单独链接到 `~/.agents/skills/`。
-3.  跳过已存在的实体目录或同名文件，避免覆盖。
+说明：
+1. `python3 deploy_skills.py` 只执行 `deploy plan`，用于 dry-run 检查，不会落地变更。
+2. `python3 deploy_skills.py --apply` 才会执行 `deploy apply`，这是唯一允许实际写入的兼容入口。
+3. `registry validate` 和 `lock check` 用于控制平面自检，可直接接入 CI。
+4. 内置目标包含 Codex/Claude 的用户级与项目级目录、`~/.agents/skills`，以及 OpenClaw 通用目录。没有 Harness 标记的同名路径会被视为冲突，绝不覆盖。
 
 ### 2. 使用 Skills
 
 部署完成后，您的智能体（如 OpenClaw）即可直接在配置中引用这些 Skill 名称。例如，要使用 `adata` 技能，只需在配置中启用 `adata`。
+
+### 3. Dry-run 与回滚
+
+- Dry-run：先运行 `python3 deploy_skills.py`，确认计划输出与审计摘要，再决定是否执行 `--apply`。
+- 回滚：按 `deploy apply` 输出中的 rollback 指令执行；本地运行态会写入 `.skill-harness/`，这些缓存/状态文件默认不入库，便于按控制平面记录执行回退。
 
 ## 📚 Skills 列表
 
@@ -47,7 +56,7 @@ python3 deploy_skills.py
 ## 🛠️ 开发与贡献
 
 如果您想添加新的 Skill：
-1.  在 `skills-unified` 下选择合适的分类目录（或新建分类）。
-2.  创建一个新的 Skill 目录。
-3.  在该目录下添加 `SKILL.md` 描述文件和相关代码。
-4.  运行 `python3 deploy_skills.py` 进行部署。
+1. 在 `skills-unified` 下选择合适的分类目录（或新建分类）。
+2. 创建一个新的 Skill 目录。
+3. 在该目录下添加 `SKILL.md` 描述文件和相关代码。
+4. 先运行 `python3 deploy_skills.py` 检查计划，再按需执行 `python3 deploy_skills.py --apply`。
