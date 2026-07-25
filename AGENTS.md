@@ -2,6 +2,10 @@
 
 This repository contains specialized **Claude Code Skills** and MCP servers, primarily in Python. Each skill is an independent module.
 
+## Harness Handoff
+
+For the current unified Skill distribution, audit, and token-optimization work, start with [docs/skill-harness-handoff.md](docs/skill-harness-handoff.md). It records the verified baseline, safety findings, and next-phase constraints.
+
 ## Repository Structure
 
 **Monorepo of independent skills**:
