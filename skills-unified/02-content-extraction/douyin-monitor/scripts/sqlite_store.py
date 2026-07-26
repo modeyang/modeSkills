@@ -35,6 +35,7 @@ def _conn(db_path: Path) -> Iterator[sqlite3.Connection]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.Connection(db_path, isolation_level=None)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
         conn.commit()
@@ -242,6 +243,73 @@ class SQLiteStore:
         with _conn(self.db_path) as conn:
             conn.execute("DELETE FROM bloggers WHERE blogger_id = ?", (record.blogger_id,))
         return record
+
+    def blogger_update(
+        self,
+        blogger_id: str,
+        *,
+        alias: str | None = None,
+        tags: list[str] | None = None,
+        enabled: bool | None = None,
+    ) -> BloggerRecord:
+        """Partially update a blogger and return the persisted record."""
+        with _conn(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM bloggers WHERE blogger_id = ?", (blogger_id,)
+            ).fetchone()
+            if row is None:
+                raise MonitorError(
+                    "blogger_not_found", f"Blogger not found: {blogger_id}"
+                )
+
+            next_alias = row["alias"] if alias is None else alias
+            if next_alias != row["alias"]:
+                duplicate = conn.execute(
+                    "SELECT 1 FROM bloggers WHERE alias = ? AND blogger_id != ?",
+                    (next_alias, blogger_id),
+                ).fetchone()
+                if duplicate is not None:
+                    raise MonitorError(
+                        "duplicate_alias", f"Alias already exists: {next_alias}"
+                    )
+
+            if tags is None:
+                next_tags_json = row["tags"]
+            else:
+                if not isinstance(tags, list) or not all(
+                    isinstance(tag, str) for tag in tags
+                ):
+                    raise MonitorError(
+                        "invalid_tags", "Tags must be provided as an array of strings"
+                    )
+                next_tags_json = json.dumps(
+                    tags, ensure_ascii=False, separators=(",", ":")
+                )
+            next_enabled = row["enabled"] if enabled is None else int(enabled)
+            now = _now_iso()
+            try:
+                conn.execute(
+                    """
+                    UPDATE bloggers
+                    SET alias = ?, tags = ?, enabled = ?, updated_at = ?
+                    WHERE blogger_id = ?
+                    """,
+                    (
+                        next_alias,
+                        next_tags_json,
+                        next_enabled,
+                        now,
+                        blogger_id,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise MonitorError(
+                    "duplicate_alias", f"Alias already exists: {next_alias}"
+                ) from exc
+            updated = conn.execute(
+                "SELECT * FROM bloggers WHERE blogger_id = ?", (blogger_id,)
+            ).fetchone()
+            return self._row_to_blogger(updated)
 
     def blogger_set_enabled(self, key: str, enabled: bool) -> BloggerRecord:
         record = self.blogger_find(key)
