@@ -14,7 +14,8 @@ from typing import Annotated, Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from scripts.config import load_app_config
@@ -280,6 +281,15 @@ def create_app(
     def remove_blogger(blogger_id: str, request: Request) -> dict[str, object]:
         record = store_from(request).blogger_remove(blogger_id)
         return {"deleted": record.to_dict()}
+
+    static_root = Path(__file__).resolve().parent / "static"
+
+    @app.get("/", include_in_schema=False)
+    def dashboard_index() -> FileResponse:
+        return FileResponse(static_root / "index.html")
+
+    # Register static serving after every API route so it cannot shadow /api/*.
+    app.mount("/static", StaticFiles(directory=static_root), name="static")
 
     return app
 
