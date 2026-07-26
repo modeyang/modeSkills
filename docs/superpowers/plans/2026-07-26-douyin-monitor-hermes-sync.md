@@ -24,7 +24,6 @@
 - `scripts/douyin_client.py`: resolve `douyin-parser` through configurable and currently valid locations.
 - `scripts/dashboard_db.py`: dashboard-only SQLite connection, schema initialization, CST date conversion, and query helpers.
 - `scripts/scan_service.py`: thread-safe one-shot scans and per-blogger synchronization using the active Python interpreter.
-- `scripts/investrag_service.py`: optional, explicitly configured transcript output and processing status.
 - `scripts/video_proxy.py`: obtain and cache short-lived video playback URLs without logging cookies.
 - `web/server.py`: FastAPI app factory, typed routes, loopback startup, and static-file serving.
 - `web/static/index.html`, `web/static/css/styles.css`, `web/static/js/app.js`: management interface adapted from the Hermes frontend.
@@ -32,7 +31,6 @@
 - `scripts/start_dashboard.command`: local one-command launcher.
 - `tests/test_dashboard_api.py`: API contract and live-data isolation.
 - `tests/test_scan_service.py`: subprocess/thread behavior.
-- `tests/test_investrag_service.py`: disabled-by-default and configured output behavior.
 - `tests/test_video_proxy.py`: URL caching and failure behavior with mocked network calls.
 - `tests/test_sync_from_hermes.py`: merge planning, backup, conflict, and idempotence.
 - `tests/test_cli.py`: default-backend regression coverage.
@@ -101,7 +99,7 @@ git commit -m "fix: unify douyin monitor storage and parser discovery"
 
 - [ ] **Step 1: Write failing tests for schema and time boundaries**
 
-Use `tmp_path / "monitor.db"` and create the existing `SQLiteStore` schema. Assert that `DashboardDatabase.ensure_schema()` creates `video_processing`, enables foreign keys, and converts `2026-07-26` into Asia/Shanghai start/end timestamps.
+Use `tmp_path / "monitor.db"` and create the existing `SQLiteStore` schema. Assert that `DashboardDatabase.ensure_schema()` validates the existing core tables without adding processing-queue tables, enables foreign keys, and converts `2026-07-26` into Asia/Shanghai start/end timestamps.
 
 - [ ] **Step 2: Run the test and verify import failure**
 
@@ -121,7 +119,7 @@ class DashboardDatabase:
     def day_bounds(self, date_str: str) -> tuple[int, int]: ...
 ```
 
-Use `zoneinfo.ZoneInfo("Asia/Shanghai")`, parameterized SQL, `PRAGMA foreign_keys=ON`, and explicit connections. No import-time live database mutation.
+Use `zoneinfo.ZoneInfo("Asia/Shanghai")`, parameterized SQL, `PRAGMA foreign_keys=ON`, and explicit connections. No import-time live database mutation and no `video_processing` schema in this iteration.
 
 - [ ] **Step 4: Add read/query helper tests and implementation**
 
@@ -235,13 +233,11 @@ git add skills-unified/02-content-extraction/douyin-monitor/scripts/scan_service
 git commit -m "feat: add controlled douyin scan operations"
 ```
 
-### Task 5: Port video preview and opt-in INVESTRAG processing
+### Task 5: Port video preview
 
 **Files:**
 - Create: `skills-unified/02-content-extraction/douyin-monitor/scripts/video_proxy.py`
-- Create: `skills-unified/02-content-extraction/douyin-monitor/scripts/investrag_service.py`
 - Create: `skills-unified/02-content-extraction/douyin-monitor/tests/test_video_proxy.py`
-- Create: `skills-unified/02-content-extraction/douyin-monitor/tests/test_investrag_service.py`
 - Modify: `skills-unified/02-content-extraction/douyin-monitor/web/server.py`
 - Modify: `skills-unified/02-content-extraction/douyin-monitor/tests/test_dashboard_api.py`
 
@@ -253,34 +249,28 @@ Mock all Requests calls. Assert successful URL extraction, TTL cache reuse, unav
 
 Use a bounded in-memory cache, configurable timeout, and the existing cookie loader. Return typed result dictionaries and stream chunks with upstream connections closed in `finally`.
 
-- [ ] **Step 3: Write failing INVESTRAG configuration tests**
+- [ ] **Step 3: Add preview and stream HTTP tests**
 
-With no `DOUYIN_MONITOR_INVESTRAG_DIR`, processing must return `integration_disabled` and write nothing. With an injected temporary output directory and fake transcriber, queue one video, create one deterministic Markdown source, and mark it processed.
+Inject a fake `VideoProxy` into `create_app()`. Assert `GET /api/video_preview/{video_id}` returns typed preview metadata and controlled 404/502 errors, while `GET /api/video_stream/{video_id}` streams mocked chunks and closes the upstream connection.
 
-- [ ] **Step 4: Implement `InvestragService`**
+- [ ] **Step 4: Add preview and stream routes**
 
-Require an explicit output directory. Inject the transcriber command/runner, use `sys.executable` or an explicit parser executable, record queued/processing/completed/failed states in `video_processing`, and preserve errors without swallowing them.
+Add `GET /api/video_preview/{video_id}` and `GET /api/video_stream/{video_id}`. No `/api/process*` or processing-queue routes are created in this iteration.
 
-- [ ] **Step 5: Add HTTP routes with safe methods**
+- [ ] **Step 5: Run focused tests**
 
-Add `GET /api/video_preview/{video_id}`, `GET /api/video_stream/{video_id}`, `GET /api/process_status` with optional `video_id` query parameter, `GET /api/process_status/{video_id}`, and `POST /api/process/{video_id}`. Confirm `GET /api/process/{video_id}` returns 405.
-
-- [ ] **Step 6: Run focused tests**
-
-Run: `uv run pytest tests/test_video_proxy.py tests/test_investrag_service.py tests/test_dashboard_api.py -q`
+Run: `uv run pytest tests/test_video_proxy.py tests/test_dashboard_api.py -q`
 
 Expected: PASS with no network access.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add skills-unified/02-content-extraction/douyin-monitor/scripts/video_proxy.py \
-  skills-unified/02-content-extraction/douyin-monitor/scripts/investrag_service.py \
   skills-unified/02-content-extraction/douyin-monitor/web/server.py \
   skills-unified/02-content-extraction/douyin-monitor/tests/test_video_proxy.py \
-  skills-unified/02-content-extraction/douyin-monitor/tests/test_investrag_service.py \
   skills-unified/02-content-extraction/douyin-monitor/tests/test_dashboard_api.py
-git commit -m "feat: add douyin preview and optional investrag processing"
+git commit -m "feat: add douyin video preview"
 ```
 
 ### Task 6: Port and adapt the browser management interface
@@ -294,7 +284,7 @@ git commit -m "feat: add douyin preview and optional investrag processing"
 
 - [ ] **Step 1: Write failing static-surface tests**
 
-Assert `/` serves HTML and the HTML references local CSS/JS only. Assert the JavaScript uses `POST` for scan/process, renders blogger/video values via DOM text APIs rather than raw `innerHTML`, and contains no absolute `/Users/...` path.
+Assert `/` serves HTML and the HTML references local CSS/JS only. Assert the JavaScript uses `POST` for scan, renders blogger/video values via DOM text APIs rather than raw `innerHTML`, and contains no absolute `/Users/...` path.
 
 - [ ] **Step 2: Port the Hermes assets as a reviewed baseline**
 
@@ -306,7 +296,7 @@ Use `textContent`/element creation for API-sourced alias, title, tags, and error
 
 - [ ] **Step 4: Verify management workflows**
 
-Cover list/add/edit/enable/disable/delete blogger, date/tag filtering, page navigation, one/all sync, video preview, and optional process status. Destructive deletion must require an explicit browser confirmation.
+Cover list/add/edit/enable/disable/delete blogger, date/tag filtering, page navigation, one/all sync, and video preview. Destructive deletion must require an explicit browser confirmation.
 
 - [ ] **Step 5: Run tests**
 
@@ -415,7 +405,7 @@ Document:
 - SQLite as the default and `--backend json` as compatibility mode.
 - `uv run python web/server.py` and the launcher.
 - Loopback-only access and the mutation API semantics.
-- `DOUYIN_PARSER_DIR` and optional `DOUYIN_MONITOR_INVESTRAG_DIR`.
+- `DOUYIN_PARSER_DIR`; state explicitly that INVESTRAG processing is deferred.
 - Dry-run/apply data merge commands and backup behavior.
 - Explicit exclusions: cookies, runtime metadata, bulk Hermes references, notification and historical Signal workflows.
 
