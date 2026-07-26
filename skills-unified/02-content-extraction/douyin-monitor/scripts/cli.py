@@ -29,8 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend",
         choices=["json", "sqlite"],
-        default="json",
-        help="存储后端：json（默认）或 sqlite（支持历史查询）",
+        default="sqlite",
+        help="存储后端：sqlite（默认）或 json（兼容模式）",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

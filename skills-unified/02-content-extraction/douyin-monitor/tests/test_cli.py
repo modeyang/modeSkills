@@ -3,6 +3,13 @@ import json
 from scripts import cli
 
 
+def test_cli_default_backend_is_sqlite_with_json_compatibility():
+    parser = cli.build_parser()
+
+    assert parser.parse_args(["blogger", "list"]).backend == "sqlite"
+    assert parser.parse_args(["--backend", "json", "blogger", "list"]).backend == "json"
+
+
 def test_cli_blogger_add_and_list(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
     monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
@@ -33,7 +40,9 @@ def test_cli_monitor_latest_uses_service_output(monkeypatch, tmp_path, capsys):
         ],
     )
 
-    cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"])
+    cli.run_cli(
+        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"]
+    )
     capsys.readouterr()
 
     def fake_fetch(self, blogger_id, count):
@@ -48,7 +57,7 @@ def test_cli_monitor_latest_uses_service_output(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(cli.DouyinClient, "fetch_blogger_videos", fake_fetch)
 
-    exit_code = cli.run_cli(["monitor", "latest", "--all", "--dry-run"])
+    exit_code = cli.run_cli(["--backend", "json", "monitor", "latest", "--all", "--dry-run"])
     assert exit_code == 0
 
     output = json.loads(capsys.readouterr().out)
@@ -60,7 +69,9 @@ def test_cli_state_show_and_clear(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
     monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.test")
 
-    cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"])
+    cli.run_cli(
+        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"]
+    )
     capsys.readouterr()
 
     state_file = tmp_path / "user-data" / "state.json"
@@ -78,12 +89,12 @@ def test_cli_state_show_and_clear(monkeypatch, tmp_path, capsys):
         encoding="utf-8",
     )
 
-    exit_code = cli.run_cli(["state", "show", "--blogger", "techalpha"])
+    exit_code = cli.run_cli(["--backend", "json", "state", "show", "--blogger", "techalpha"])
     assert exit_code == 0
     output = json.loads(capsys.readouterr().out)
     assert "MS4w.test" in output["state"]
 
-    exit_code = cli.run_cli(["state", "clear", "--blogger", "techalpha"])
+    exit_code = cli.run_cli(["--backend", "json", "state", "clear", "--blogger", "techalpha"])
     assert exit_code == 0
     output = json.loads(capsys.readouterr().out)
     assert output["cleared"] == ["MS4w.test"]
@@ -136,14 +147,14 @@ def test_cli_blogger_import_and_export(monkeypatch, tmp_path, capsys):
         encoding="utf-8",
     )
 
-    exit_code = cli.run_cli(["blogger", "import", "--file", str(import_file)])
+    exit_code = cli.run_cli(["--backend", "json", "blogger", "import", "--file", str(import_file)])
     assert exit_code == 0
     output = json.loads(capsys.readouterr().out)
     assert output["imported"] == 2
     assert output["skipped"] == 1
 
     export_file = tmp_path / "export.json"
-    exit_code = cli.run_cli(["blogger", "export", "--file", str(export_file)])
+    exit_code = cli.run_cli(["--backend", "json", "blogger", "export", "--file", str(export_file)])
     assert exit_code == 0
     output = json.loads(capsys.readouterr().out)
     assert output["total_bloggers"] == 2

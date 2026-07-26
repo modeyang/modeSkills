@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -18,6 +19,31 @@ from scripts.models import VideoRecord
 
 
 DOUYIN_API_BASE = "https://www.douyin.com/aweme/v1/web"
+
+
+def _resolve_douyin_parser_dir() -> Path:
+    """Return the first available douyin-parser directory in discovery order."""
+    home = Path.home()
+    candidates: list[Path] = []
+    configured_dir = os.environ.get("DOUYIN_PARSER_DIR")
+    if configured_dir:
+        candidates.append(Path(configured_dir).expanduser())
+    candidates.extend(
+        [
+            home / ".hermes" / "skills" / "media" / "douyin-parser",
+            home / ".hermes" / "skills" / "openclaw-imports" / "douyin-parser",
+        ]
+    )
+
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+
+    checked_paths = ", ".join(str(candidate) for candidate in candidates)
+    raise MonitorError(
+        "configuration_error",
+        f"douyin-parser directory not found. Checked: {checked_paths}",
+    )
 
 
 class DouyinClient:
@@ -129,9 +155,7 @@ class DouyinClient:
 
         Raises MonitorError on failure.
         """
-        # douyin-parser skill 目录（绝对路径）
-        hermes_skills = Path.home() / ".hermes" / "skills" / "openclaw-imports"
-        parser_dir = hermes_skills / "douyin-parser"
+        parser_dir = _resolve_douyin_parser_dir()
         cmd = [
             "uv", "run", "video-parser", "parse", "--json", "douyin", video_link,
         ]
