@@ -16,7 +16,7 @@
 
 **Reference-only source:** `/Users/yanggenxing/.hermes/skills/media/douyin-monitor`
 
-**Worker rules:** Work only in the files assigned by each task. Other agents and the user may have changes elsewhere; do not revert or reformat unrelated files. Use `apply_patch` for edits. Stage and commit only the files listed in the task. Never copy `user-data/cookie.json`, logs, `.omc`, `.omx`, caches, or Hermes `references/` wholesale.
+**Worker rules:** Work only in the files assigned by each task. Other agents and the user may have changes elsewhere; do not revert or reformat unrelated files. Use `apply_patch` for edits. Stage and commit only the files listed in the task. Never copy `user-data/cookie.json`, logs, `.omc`, `.omx`, caches, or any file from Hermes `references/` in this iteration.
 
 ## File Map
 
@@ -332,15 +332,15 @@ git commit -m "feat: add douyin monitor management interface"
 
 - [ ] **Step 1: Write failing plan-mode tests**
 
-Create source/destination temporary databases with shared, source-only, destination-only, and conflicting rows. Assert the default command reports counts and changes neither file.
+Create source/destination temporary databases with shared, source-only, destination-only, unique-alias-owned, orphan-owned, and conflicting rows. Assert the default command reports counts and changes neither file.
 
 - [ ] **Step 2: Write failing apply and idempotence tests**
 
-Assert `--apply` creates a consistent `.backup-<timestamp>.db`, inserts source-only bloggers/videos/state, preserves destination conflicts, copies processed metadata for inserted videos, and a second run plans zero insertions.
+Assert `--apply` creates a consistent `.backup-<timestamp>.db`, inserts source-only bloggers/state and videos owned by an exact blogger ID or unique exact alias, preserves destination conflicts, reports empty/unknown/orphan/ambiguous owners without guessing, copies processed metadata for inserted videos, and a second run plans zero resolvable insertions.
 
 - [ ] **Step 3: Implement merge planning and application**
 
-Use SQLite transactions and the SQLite backup API. Validate both schemas before mutation. Use `INSERT ... ON CONFLICT DO NOTHING`; collect conflicts by comparing normalized row dictionaries. Never attach or read `cookie.json`.
+Use SQLite transactions and the SQLite backup API. Validate both schemas before mutation. Resolve video owners first by exact blogger ID and then by a unique exact alias; do not use fuzzy matching. Use `INSERT ... ON CONFLICT DO NOTHING`; collect conflicts by comparing normalized row dictionaries. Never attach or read `cookie.json`.
 
 - [ ] **Step 4: Ignore backup/runtime products**
 
@@ -362,13 +362,13 @@ Run:
   --destination user-data/monitor.db
 ```
 
-Expected before apply: three source-only bloggers and a non-negative source-only video count; zero destination writes.
+Expected before apply: three source-only bloggers, a non-negative resolvable source-only video count, explicit conflict counts for unresolved legacy ownership, and zero destination writes.
 
 - [ ] **Step 7: Apply once, then verify idempotence**
 
 Run the same command with `--apply`, then run it again without `--apply`.
 
-Expected: a backup path is reported; the second plan reports zero pending inserts. Verify destination blogger count is 21 and shared destination values were preserved.
+Expected: a backup path is reported; the second plan reports zero resolvable pending inserts. Verify destination blogger count is 21, shared destination values were preserved, and unresolved legacy videos remain explicitly reported rather than guessed.
 
 - [ ] **Step 8: Commit source and tests only**
 
@@ -421,7 +421,7 @@ Document:
 
 - [ ] **Step 5: Keep SKILL.md concise**
 
-Update the version and core workflow, but do not paste the 200 Hermes session notes. Retain only durable failure guidance: stdout must remain JSON, large results go to files, WAF failures are reported, and parser paths are discovered.
+Update the version and core workflow without copying any Hermes `references/` file. Restate only these reviewed durable rules in repository-owned documentation: stdout must remain JSON, large results go to files, WAF failures are reported, and parser paths are discovered.
 
 - [ ] **Step 6: Run docs and launcher tests**
 

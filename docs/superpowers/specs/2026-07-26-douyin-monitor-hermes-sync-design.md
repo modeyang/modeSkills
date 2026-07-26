@@ -18,7 +18,7 @@
 ## Non-goals
 
 - Do not copy `.omc/`, `.omx/`, `.pytest_cache/`, `.venv/`, `__pycache__/`, `user-data/cookie.json`, logs, WAL/SHM files, or Hermes runtime metadata.
-- Do not import the roughly 200 cron/session reference notes wholesale.
+- Do not copy any file from the Hermes `references/` directory in this iteration. Only restate a small number of implementation-critical, durable rules in repository-owned `SKILL.md` or operator documentation after review.
 - Do not copy or preserve secret-like values from Hermes reference material.
 - Do not publish the dashboard beyond `127.0.0.1` or add remote authentication in this iteration.
 - Do not scan historical INVESTRAG Signals or send notifications.
@@ -44,7 +44,8 @@ The CLI default changes from JSON to SQLite; JSON remains available by passing `
 - Destination defaults to the repository skill's `user-data/monitor.db` but is overrideable.
 - Default behavior is read-only planning.
 - `--apply` first creates a consistent SQLite backup next to the destination.
-- Insert missing bloggers, videos, and state rows; never overwrite destination rows automatically.
+- Insert missing bloggers, state rows, and videos whose blogger ownership resolves deterministically by ID or unique exact alias; never overwrite destination rows automatically.
+- Report unresolved or ambiguous legacy video ownership as explicit conflicts. Do not invent or guess blogger relationships merely to increase the imported count.
 - Copy `processed`/`processed_at` from source videos when inserting missing videos.
 - Report source-only, destination-only, shared, inserted, and conflicting counts.
 - A second dry run after apply must report zero insertions.
@@ -54,8 +55,7 @@ The CLI default changes from JSON to SQLite; JSON remains available by passing `
 - Existing tests continue to pass.
 - New API, scan, optional INVESTRAG, video-preview, and sync tests pass without network access or live-data writes.
 - CLI default `blogger list` reads SQLite and reports the repository database contents.
-- The merge imports the three source-only bloggers identified during audit (`updated_name`, `投知君君`, `芭菲圆`) and all source-only videos without overwriting shared rows.
+- The merge imports the three source-only bloggers identified during audit (`updated_name`, `投知君君`, `芭菲圆`) and all source-only videos with deterministic blogger ownership without overwriting shared rows. Legacy rows with empty, `unknown`, ambiguous, or orphaned ownership remain reported conflicts.
 - The dashboard starts locally, `/api/health` succeeds, and its browser page lists the merged bloggers.
 - Secret scanning of newly tracked douyin-monitor files finds no literal cookie, bearer token, or API key values.
 - Full test suite and Python compilation pass.
-
