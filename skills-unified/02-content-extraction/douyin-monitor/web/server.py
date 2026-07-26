@@ -21,6 +21,7 @@ from scripts.config import load_app_config
 from scripts.dashboard_db import DashboardDatabase
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
+from scripts.scan_service import ScanService
 from scripts.sqlite_store import SQLiteStore
 
 
@@ -76,11 +77,13 @@ def create_app(
     db_path: Path,
     project_root: Path,
     client_factory: ClientFactory | None = None,
+    scan_service: ScanService | None = None,
 ) -> FastAPI:
     """Create an app whose storage and network client are explicitly injected."""
     configured_db_path = Path(db_path)
     configured_project_root = Path(project_root)
     make_client = client_factory or _default_client_factory(configured_project_root)
+    configured_scan_service = scan_service or ScanService(configured_project_root)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -89,7 +92,11 @@ def create_app(
         database.ensure_schema()
         app.state.store = store
         app.state.database = database
-        yield
+        app.state.scan_service = configured_scan_service
+        try:
+            yield
+        finally:
+            configured_scan_service.shutdown(timeout=5)
 
     app = FastAPI(title="Douyin Monitor", lifespan=lifespan)
     app.state.configured_db_path = configured_db_path
@@ -110,6 +117,14 @@ def create_app(
 
     def store_from(request: Request) -> SQLiteStore:
         return request.app.state.store
+
+    def scan_response(result: dict[str, object]) -> JSONResponse:
+        response_status = (
+            status.HTTP_409_CONFLICT
+            if result.get("status") == "already_running"
+            else status.HTTP_200_OK
+        )
+        return JSONResponse(status_code=response_status, content=result)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -155,6 +170,35 @@ def create_app(
     @app.get("/api/stats")
     def get_stats(request: Request) -> dict[str, object]:
         return database_from(request).get_stats()
+
+    @app.post("/api/scan")
+    def start_scan(
+        request: Request,
+        days: Annotated[int, Query(ge=1, le=365)] = 3,
+    ) -> JSONResponse:
+        return scan_response(request.app.state.scan_service.start_all(days))
+
+    @app.get("/api/scan/status")
+    def scan_status(request: Request) -> dict[str, object]:
+        return request.app.state.scan_service.status()
+
+    @app.post("/api/blogger/{blogger_id}/sync")
+    def sync_blogger(
+        blogger_id: str,
+        request: Request,
+        days: Annotated[int, Query(ge=1, le=365)] = 7,
+    ) -> JSONResponse:
+        if database_from(request).get_blogger(blogger_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "blogger_not_found",
+                    "message": f"Blogger not found: {blogger_id}",
+                },
+            )
+        return scan_response(
+            request.app.state.scan_service.start_blogger(blogger_id, days)
+        )
 
     @app.post("/api/blogger", status_code=status.HTTP_201_CREATED)
     def add_blogger(payload: BloggerCreate, request: Request) -> dict[str, object]:

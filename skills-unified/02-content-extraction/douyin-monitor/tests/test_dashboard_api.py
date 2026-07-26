@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import threading
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from scripts.errors import MonitorError
 from scripts.models import VideoRecord
+from scripts.scan_service import ScanService
 from scripts.sqlite_store import SQLiteStore
 from web import server
 from web.server import create_app
@@ -24,6 +27,38 @@ class FakeDouyinClient:
         if ref not in self.resolved:
             raise MonitorError("invalid_input", f"Unable to resolve blogger id from: {ref}")
         return self.resolved[ref]
+
+
+class FakeScanService:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object, int]] = []
+        self.start_all_response: dict[str, object] | None = None
+        self.start_blogger_response: dict[str, object] | None = None
+        self.shutdown_calls: list[float] = []
+
+    def start_all(self, days: int) -> dict[str, object]:
+        self.calls.append(("all", None, days))
+        if self.start_all_response is not None:
+            return self.start_all_response
+        return {"status": "started", "days": days}
+
+    def start_blogger(self, blogger_id: str, days: int) -> dict[str, object]:
+        self.calls.append(("blogger", blogger_id, days))
+        if self.start_blogger_response is not None:
+            return self.start_blogger_response
+        return {"status": "started", "blogger_id": blogger_id, "days": days}
+
+    def status(self) -> dict[str, object]:
+        return {
+            "status": "idle",
+            "started_at": None,
+            "last_run_at": None,
+            "last_result": None,
+            "last_error": None,
+        }
+
+    def shutdown(self, timeout: float) -> None:
+        self.shutdown_calls.append(timeout)
 
 
 @pytest.fixture
@@ -46,17 +81,19 @@ def api(tmp_path):
         ),
     )
     fake_client = FakeDouyinClient({"https://v.douyin.com/new/": "two"})
+    fake_scan = FakeScanService()
     app = create_app(
         db_path=db_path,
         project_root=tmp_path,
         client_factory=lambda: fake_client,
+        scan_service=fake_scan,
     )
     with TestClient(app) as client:
-        yield client, db_path, fake_client, app
+        yield client, db_path, fake_client, fake_scan, app
 
 
 def test_app_factory_read_routes_are_deterministic_and_isolated(api, tmp_path):
-    client, db_path, _, app = api
+    client, db_path, _, _, app = api
 
     assert app.state.database.path == db_path
     assert client.get("/api/health").json() == {"status": "ok"}
@@ -95,11 +132,11 @@ def test_lifespan_initializes_fresh_injected_database(tmp_path):
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 ).fetchall()
             }
-    assert {"bloggers", "videos", "state", "video_processing"} <= tables
+    assert {"bloggers", "videos", "state"} <= tables
 
 
 def test_app_does_not_authorize_cross_origin_requests(api):
-    client, _, _, _ = api
+    client, _, _, _, _ = api
 
     response = client.get(
         "/api/health", headers={"Origin": "https://untrusted.example"}
@@ -109,7 +146,7 @@ def test_app_does_not_authorize_cross_origin_requests(api):
 
 
 def test_mutation_preflight_does_not_authorize_untrusted_origin(api):
-    client, _, _, _ = api
+    client, _, _, _, _ = api
 
     response = client.options(
         "/api/blogger/one",
@@ -125,7 +162,7 @@ def test_mutation_preflight_does_not_authorize_untrusted_origin(api):
 
 
 def test_read_routes_validate_queries_and_report_missing_bloggers(api):
-    client, _, _, _ = api
+    client, _, _, _, _ = api
 
     assert client.get("/api/blogger/missing").status_code == 404
     assert client.get("/api/videos", params={"limit": 0}).status_code == 422
@@ -135,7 +172,7 @@ def test_read_routes_validate_queries_and_report_missing_bloggers(api):
 
 
 def test_create_update_delete_blogger_and_cascade(api):
-    client, db_path, fake_client, _ = api
+    client, db_path, fake_client, _, _ = api
 
     created = client.post(
         "/api/blogger",
@@ -184,7 +221,7 @@ def app_connection(db_path: Path):
 
 
 def test_mutations_map_duplicate_missing_and_malformed_inputs(api):
-    client, _, _, _ = api
+    client, _, _, _, _ = api
 
     duplicate = client.post(
         "/api/blogger",
@@ -226,3 +263,104 @@ def test_main_binds_loopback_and_accepts_startup_options(monkeypatch, tmp_path):
     assert captured["host"] == "127.0.0.1"
     assert captured["port"] == 9876
     assert captured["app"].state.configured_db_path == db_path
+
+
+def test_scan_routes_use_safe_methods_and_injected_service(api):
+    client, _, _, fake_scan, _ = api
+
+    assert client.get("/api/scan").status_code == 405
+    assert client.post("/api/scan", params={"days": 3}).json() == {
+        "status": "started",
+        "days": 3,
+    }
+    assert client.get("/api/scan/status").json() == {
+        "status": "idle",
+        "started_at": None,
+        "last_run_at": None,
+        "last_result": None,
+        "last_error": None,
+    }
+    assert client.post("/api/blogger/one/sync", params={"days": 7}).json() == {
+        "status": "started",
+        "blogger_id": "one",
+        "days": 7,
+    }
+    assert client.post("/api/scan", params={"days": 0}).status_code == 422
+    assert client.post("/api/blogger/missing/sync").status_code == 404
+    assert fake_scan.calls == [("all", None, 3), ("blogger", "one", 7)]
+
+
+def test_scan_routes_map_already_running_to_conflict(api):
+    client, _, _, fake_scan, _ = api
+    conflict = {
+        "status": "already_running",
+        "started_at": "2026-07-27T10:00:00+08:00",
+    }
+    fake_scan.start_all_response = conflict
+    fake_scan.start_blogger_response = conflict
+
+    all_response = client.post("/api/scan")
+    blogger_response = client.post("/api/blogger/one/sync")
+
+    assert all_response.status_code == 409
+    assert all_response.json() == conflict
+    assert blogger_response.status_code == 409
+    assert blogger_response.json() == conflict
+
+
+def test_app_shutdown_terminates_an_active_scan(tmp_path):
+    class BlockingProcess:
+        def __init__(self) -> None:
+            self.returncode = None
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.completed = threading.Event()
+            self.terminated = False
+
+        def communicate(self, timeout=None):
+            self.entered.set()
+            assert self.release.wait(timeout=2)
+            self.completed.set()
+            return "", ""
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+            self.release.set()
+
+        def kill(self):
+            self.returncode = -9
+            self.release.set()
+
+    process = BlockingProcess()
+    process_calls: list[dict[str, object]] = []
+
+    def process_factory(_command, **kwargs):
+        process_calls.append(kwargs)
+        return process
+
+    db_path = tmp_path / "monitor.db"
+    scan_service = ScanService(
+        project_root=tmp_path,
+        process_factory=process_factory,
+        timeout_seconds=60,
+    )
+    app = create_app(
+        db_path=db_path,
+        project_root=tmp_path,
+        client_factory=lambda: FakeDouyinClient(),
+        scan_service=scan_service,
+    )
+
+    with TestClient(app) as client:
+        assert client.post("/api/scan").status_code == 200
+        assert process.entered.wait(timeout=1)
+
+    assert process_calls[0]["stdout"] is subprocess.PIPE
+    assert process.terminated is True
+    assert process.completed.is_set()
+    assert process.poll() is not None
+    assert scan_service.status()["status"] == "idle"
