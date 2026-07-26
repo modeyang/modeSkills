@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +17,44 @@ from scripts.scan_service import ScanService
 from scripts.sqlite_store import SQLiteStore
 from web import server
 from web.server import create_app
+
+
+def test_web_package_keeps_server_lazy_and_exports_create_app():
+    project_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import web; "
+                "assert 'web.server' not in sys.modules; "
+                "from web import create_app; "
+                "assert callable(create_app); print(create_app.__name__)"
+            ),
+        ],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "create_app"
+
+
+def test_web_server_module_launch_has_no_runpy_preimport_warning():
+    project_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "web.server", "--help"],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "RuntimeWarning" not in result.stderr
+    assert "found in sys.modules" not in result.stderr
 
 
 class FakeDouyinClient:
@@ -61,6 +101,33 @@ class FakeScanService:
         self.shutdown_calls.append(timeout)
 
 
+class FakeVideoProxy:
+    def __init__(self) -> None:
+        self.preview_results: dict[str, dict[str, object]] = {}
+        self.stream_results: dict[str, dict[str, object]] = {}
+        self.closed_streams: list[str] = []
+
+    def preview(self, video_id: str) -> dict[str, object]:
+        return self.preview_results.get(
+            video_id,
+            {
+                "status": "error",
+                "code": "video_not_found",
+                "message": "Video not found.",
+            },
+        )
+
+    def open_stream(self, video_id: str) -> dict[str, object]:
+        return self.stream_results.get(
+            video_id,
+            {
+                "status": "error",
+                "code": "video_not_found",
+                "message": "Video not found.",
+            },
+        )
+
+
 @pytest.fixture
 def api(tmp_path):
     db_path = tmp_path / "monitor.db"
@@ -82,11 +149,13 @@ def api(tmp_path):
     )
     fake_client = FakeDouyinClient({"https://v.douyin.com/new/": "two"})
     fake_scan = FakeScanService()
+    fake_video_proxy = FakeVideoProxy()
     app = create_app(
         db_path=db_path,
         project_root=tmp_path,
         client_factory=lambda: fake_client,
         scan_service=fake_scan,
+        video_proxy=fake_video_proxy,
     )
     with TestClient(app) as client:
         yield client, db_path, fake_client, fake_scan, app
@@ -265,6 +334,34 @@ def test_main_binds_loopback_and_accepts_startup_options(monkeypatch, tmp_path):
     assert captured["app"].state.configured_db_path == db_path
 
 
+def test_default_video_proxy_uses_single_loaded_config(monkeypatch, tmp_path):
+    config_calls: list[Path] = []
+    configured_timeout = 7
+    config = SimpleNamespace(
+        cookie="private-test-cookie",
+        user_agent="configured-test-agent",
+        request_timeout_seconds=configured_timeout,
+    )
+
+    def fake_load_config(project_root: Path):
+        config_calls.append(project_root)
+        return config
+
+    monkeypatch.setattr(server, "load_app_config", fake_load_config)
+    app = create_app(
+        db_path=tmp_path / "monitor.db",
+        project_root=tmp_path,
+        client_factory=lambda: FakeDouyinClient(),
+        scan_service=FakeScanService(),
+    )
+
+    with TestClient(app):
+        assert app.state.video_proxy.timeout == configured_timeout
+        assert app.state.video_proxy.user_agent == "configured-test-agent"
+
+    assert config_calls == [tmp_path]
+
+
 def test_scan_routes_use_safe_methods_and_injected_service(api):
     client, _, _, fake_scan, _ = api
 
@@ -306,6 +403,79 @@ def test_scan_routes_map_already_running_to_conflict(api):
     assert all_response.json() == conflict
     assert blogger_response.status_code == 409
     assert blogger_response.json() == conflict
+
+
+def test_video_preview_returns_metadata_and_controlled_errors(api):
+    client, _, _, _, app = api
+    video_proxy = app.state.video_proxy
+    video_proxy.preview_results = {
+        "video-one": {
+            "status": "success",
+            "video_id": "video-one",
+            "video_url": "https://v3.douyinvod.com/play?video_id=video-one",
+            "stream_url": "/api/video_stream/video-one",
+            "title": "First",
+            "cover": "cover-one",
+        },
+        "unavailable": {
+            "status": "error",
+            "code": "video_unavailable",
+            "message": "Video URL is unavailable.",
+        },
+        "timeout": {
+            "status": "error",
+            "code": "upstream_timeout",
+            "message": "Douyin video request timed out.",
+        },
+    }
+
+    success = client.get("/api/video_preview/video-one")
+    unavailable = client.get("/api/video_preview/unavailable")
+    timeout = client.get("/api/video_preview/timeout")
+
+    assert success.status_code == 200
+    assert success.json()["stream_url"] == "/api/video_stream/video-one"
+    assert unavailable.status_code == 404
+    assert unavailable.json()["detail"]["code"] == "video_unavailable"
+    assert timeout.status_code == 502
+    assert timeout.json()["detail"]["code"] == "upstream_timeout"
+
+
+def test_video_stream_forwards_chunks_and_closes_fake_upstream(api):
+    client, _, _, _, app = api
+    video_proxy = app.state.video_proxy
+
+    def chunks():
+        try:
+            yield b"abc"
+            yield b"def"
+        finally:
+            video_proxy.closed_streams.append("video-one")
+
+    video_proxy.stream_results["video-one"] = {
+        "status": "success",
+        "content_type": "video/mp4",
+        "content_length": "6",
+        "chunks": chunks(),
+    }
+    video_proxy.stream_results["upstream-error"] = {
+        "status": "error",
+        "code": "upstream_error",
+        "message": "Douyin video request failed.",
+    }
+
+    success = client.get("/api/video_stream/video-one")
+    failure = client.get("/api/video_stream/upstream-error")
+    missing = client.get("/api/video_stream/missing")
+
+    assert success.status_code == 200
+    assert success.content == b"abcdef"
+    assert success.headers["content-type"].startswith("video/mp4")
+    assert success.headers["content-length"] == "6"
+    assert video_proxy.closed_streams == ["video-one"]
+    assert failure.status_code == 502
+    assert failure.json()["detail"]["code"] == "upstream_error"
+    assert missing.status_code == 404
 
 
 def test_app_shutdown_terminates_an_active_scan(tmp_path):

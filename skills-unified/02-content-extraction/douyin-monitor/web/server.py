@@ -14,7 +14,7 @@ from typing import Annotated, Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from scripts.config import load_app_config
@@ -23,6 +23,7 @@ from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
 from scripts.scan_service import ScanService
 from scripts.sqlite_store import SQLiteStore
+from scripts.video_proxy import VideoProxy
 
 
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -78,12 +79,23 @@ def create_app(
     project_root: Path,
     client_factory: ClientFactory | None = None,
     scan_service: ScanService | None = None,
+    video_proxy: VideoProxy | None = None,
 ) -> FastAPI:
     """Create an app whose storage and network client are explicitly injected."""
     configured_db_path = Path(db_path)
     configured_project_root = Path(project_root)
     make_client = client_factory or _default_client_factory(configured_project_root)
     configured_scan_service = scan_service or ScanService(configured_project_root)
+    if video_proxy is None:
+        video_config = load_app_config(configured_project_root)
+        configured_video_proxy = VideoProxy(
+            db_path=configured_db_path,
+            cookie_loader=lambda: video_config.cookie,
+            timeout=video_config.request_timeout_seconds,
+            user_agent=video_config.user_agent,
+        )
+    else:
+        configured_video_proxy = video_proxy
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -93,6 +105,7 @@ def create_app(
         app.state.store = store
         app.state.database = database
         app.state.scan_service = configured_scan_service
+        app.state.video_proxy = configured_video_proxy
         try:
             yield
         finally:
@@ -125,6 +138,24 @@ def create_app(
             else status.HTTP_200_OK
         )
         return JSONResponse(status_code=response_status, content=result)
+
+    def video_error_response(result: dict[str, object]) -> JSONResponse:
+        response_status = (
+            status.HTTP_404_NOT_FOUND
+            if result.get("code") in {"video_not_found", "video_unavailable"}
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        return JSONResponse(
+            status_code=response_status,
+            content={
+                "detail": {
+                    "code": result.get("code", "upstream_error"),
+                    "message": result.get(
+                        "message", "Douyin video request failed."
+                    ),
+                }
+            },
+        )
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -170,6 +201,29 @@ def create_app(
     @app.get("/api/stats")
     def get_stats(request: Request) -> dict[str, object]:
         return database_from(request).get_stats()
+
+    @app.get("/api/video_preview/{video_id}")
+    def video_preview(video_id: str, request: Request):
+        result = request.app.state.video_proxy.preview(video_id)
+        if result.get("status") == "error":
+            return video_error_response(result)
+        return result
+
+    @app.get("/api/video_stream/{video_id}")
+    def video_stream(video_id: str, request: Request):
+        result = request.app.state.video_proxy.open_stream(video_id)
+        if result.get("status") == "error":
+            return video_error_response(result)
+
+        headers: dict[str, str] = {}
+        content_length = result.get("content_length")
+        if isinstance(content_length, str) and content_length.isdigit():
+            headers["Content-Length"] = content_length
+        return StreamingResponse(
+            result["chunks"],
+            media_type=str(result.get("content_type") or "video/mp4"),
+            headers=headers,
+        )
 
     @app.post("/api/scan")
     def start_scan(
