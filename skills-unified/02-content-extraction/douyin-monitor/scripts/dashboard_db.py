@@ -16,6 +16,46 @@ from scripts.errors import MonitorError
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+_REQUIRED_CORE_COLUMNS = {
+    "bloggers": frozenset(
+        {
+            "blogger_id",
+            "alias",
+            "source_ref",
+            "enabled",
+            "tags",
+            "added_at",
+            "updated_at",
+        }
+    ),
+    "videos": frozenset(
+        {
+            "video_id",
+            "blogger_id",
+            "title",
+            "create_time",
+            "share_url",
+            "cover",
+            "processed",
+            "processed_at",
+        }
+    ),
+    "state": frozenset(
+        {
+            "blogger_id",
+            "last_seen_video_id",
+            "last_seen_create_time",
+            "last_checked_at",
+            "last_success_at",
+        }
+    ),
+}
+_CORE_TABLES = frozenset(_REQUIRED_CORE_COLUMNS)
+_TABLE_INFO_QUERIES = {
+    "bloggers": "PRAGMA table_info(bloggers)",
+    "videos": "PRAGMA table_info(videos)",
+    "state": "PRAGMA table_info(state)",
+}
 
 
 def _decode_tags(value: object) -> list[str]:
@@ -77,20 +117,43 @@ class DashboardDatabase:
         return connection
 
     def ensure_schema(self) -> None:
-        """Create dashboard-owned tables without touching any default database."""
-        with closing(self.connect()) as connection, connection:
-            connection.execute(
+        """Validate that the injected database has the core store schema."""
+        with closing(self.connect()) as connection:
+            rows = connection.execute(
                 """
-                CREATE TABLE IF NOT EXISTS video_processing (
-                    video_id   TEXT PRIMARY KEY,
-                    status     TEXT NOT NULL DEFAULT 'queued',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    error_msg  TEXT,
-                    FOREIGN KEY (video_id) REFERENCES videos(video_id)
-                        ON DELETE CASCADE
-                )
-                """
+                SELECT name
+                FROM sqlite_master
+                WHERE type = ? AND name IN (?, ?, ?)
+                """,
+                ("table", *_CORE_TABLES),
+            ).fetchall()
+            present_tables = {row["name"] for row in rows}
+            missing_tables = sorted(_CORE_TABLES - present_tables)
+            incompatible_tables: list[str] = []
+            if not missing_tables:
+                for table_name in sorted(_REQUIRED_CORE_COLUMNS):
+                    column_rows = connection.execute(
+                        _TABLE_INFO_QUERIES[table_name]
+                    ).fetchall()
+                    present_columns = {row["name"] for row in column_rows}
+                    missing_columns = sorted(
+                        _REQUIRED_CORE_COLUMNS[table_name] - present_columns
+                    )
+                    if missing_columns:
+                        incompatible_tables.append(
+                            f"{table_name} missing columns: "
+                            f"{', '.join(missing_columns)}"
+                        )
+        if missing_tables:
+            raise MonitorError(
+                "invalid_schema",
+                f"Missing core database tables: {', '.join(missing_tables)}",
+            )
+        if incompatible_tables:
+            raise MonitorError(
+                "invalid_schema",
+                "Incompatible core database schema: "
+                + "; ".join(incompatible_tables),
             )
 
     def day_bounds(self, date_str: str) -> tuple[int, int]:

@@ -1,4 +1,3 @@
-import sqlite3
 from contextlib import closing
 
 import pytest
@@ -62,7 +61,7 @@ def _insert_video(
         )
 
 
-def test_ensure_schema_creates_processing_table_and_enables_foreign_keys(tmp_path):
+def test_ensure_schema_validates_core_tables_without_adding_processing_queue(tmp_path):
     db_path = tmp_path / "monitor.db"
     SQLiteStore(db_path)
 
@@ -71,18 +70,77 @@ def test_ensure_schema_creates_processing_table_and_enables_foreign_keys(tmp_pat
 
     with closing(database.connect()) as connection, connection:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        table = connection.execute(
-            "SELECT name FROM sqlite_master WHERE type = ? AND name = ?",
-            ("table", "video_processing"),
-        ).fetchone()
-        assert table["name"] == "video_processing"
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = ? ORDER BY name",
+            ("table",),
+        ).fetchall()
 
-        with pytest.raises(sqlite3.IntegrityError):
-            connection.execute(
-                "INSERT INTO video_processing "
-                "(video_id, status, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                ("missing-video", "queued", "now", "now"),
-            )
+    table_names = {row["name"] for row in rows}
+    assert {"bloggers", "videos", "state"} <= table_names
+    assert "video_processing" not in table_names
+
+
+def test_ensure_schema_reports_missing_core_tables(tmp_path):
+    database = DashboardDatabase(tmp_path / "monitor.db")
+
+    with pytest.raises(MonitorError) as error:
+        database.ensure_schema()
+
+    assert error.value.to_dict() == {
+        "code": "invalid_schema",
+        "message": "Missing core database tables: bloggers, state, videos",
+    }
+
+
+@pytest.mark.parametrize(
+    ("table_name", "identity_column", "missing_columns"),
+    [
+        (
+            "bloggers",
+            "blogger_id",
+            "added_at, alias, enabled, source_ref, tags, updated_at",
+        ),
+        (
+            "videos",
+            "video_id",
+            "blogger_id, cover, create_time, processed, processed_at, "
+            "share_url, title",
+        ),
+        (
+            "state",
+            "blogger_id",
+            "last_checked_at, last_seen_create_time, last_seen_video_id, "
+            "last_success_at",
+        ),
+    ],
+)
+def test_ensure_schema_reports_wrong_shaped_core_tables(
+    tmp_path,
+    table_name,
+    identity_column,
+    missing_columns,
+):
+    db_path = tmp_path / "monitor.db"
+    SQLiteStore(db_path)
+    database = DashboardDatabase(db_path)
+    with closing(database.connect()) as connection, connection:
+        connection.execute(
+            f"ALTER TABLE {table_name} RENAME TO {table_name}_original"
+        )
+        connection.execute(
+            f"CREATE TABLE {table_name} ({identity_column} TEXT PRIMARY KEY)"
+        )
+
+    with pytest.raises(MonitorError) as error:
+        database.ensure_schema()
+
+    assert error.value.to_dict() == {
+        "code": "invalid_schema",
+        "message": (
+            "Incompatible core database schema: "
+            f"{table_name} missing columns: {missing_columns}"
+        ),
+    }
 
 
 def test_day_bounds_use_asia_shanghai_and_an_exclusive_end(tmp_path):
