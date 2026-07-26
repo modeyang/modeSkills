@@ -384,11 +384,11 @@ Do not stage `user-data/monitor.db` or its backup.
 
 - [ ] **Step 1: Write a failing launcher test**
 
-Assert the launcher resolves its own directory, uses `uv run python web/server.py`, binds only through the server's fixed loopback configuration, and does not embed user-specific absolute paths.
+Assert the launcher resolves its own directory, uses `uv run python -m web.server`, binds only through the server's fixed loopback configuration, and does not embed user-specific absolute paths.
 
 - [ ] **Step 2: Add the launcher**
 
-The launcher must `cd` to the skill directory, verify `uv` is available, and `exec uv run python web/server.py "$@"`. Do not start it with `nohup` or hide logs.
+The launcher must `cd` to the skill directory, verify `uv` is available, and `exec uv run python -m web.server "$@"`. Do not start it with `nohup` or hide logs.
 
 - [ ] **Step 3: Mark the launcher executable**
 
@@ -403,7 +403,7 @@ Expected: exit code 0, and Git records mode `100755`.
 Document:
 
 - SQLite as the default and `--backend json` as compatibility mode.
-- `uv run python web/server.py` and the launcher.
+- `uv run python -m web.server` and the launcher.
 - Loopback-only access and the mutation API semantics.
 - `DOUYIN_PARSER_DIR`; state explicitly that INVESTRAG processing is deferred.
 - Dry-run/apply data merge commands and backup behavior.

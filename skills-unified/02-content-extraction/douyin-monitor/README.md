@@ -1,240 +1,113 @@
-# 抖音博主监控 - 批量监听 Skill
+# Douyin Monitor
 
-> 只负责监听列表管理、批量抓取和 JSON 输出，通知与后续处理交给外部工作流
+Repository-owned Douyin blogger monitoring and local management dashboard. SQLite is the canonical store; commands keep `stdout` machine-readable JSON so external workflows can consume results reliably.
 
-## 安装
+## Install
 
 ```bash
-# 1. 安装依赖
 uv sync
-
-# 2. （可选）手动配置 Cookie（推荐环境变量）
-export DOUYIN_COOKIE='sessionid=xxx;ttwid=xxx;...'
-
-# 或使用本地未跟踪文件
-cp user-data/cookie.json.example user-data/cookie.json
+uv run python scripts/main.py --help
 ```
 
-## 使用
+Cookie values are local runtime secrets. Prefer environment variables, never commit a populated `.env` or `user-data/cookie.json`, and keep all generated state under `user-data/` out of source control.
+
+## Command line
+
+The CLI uses `user-data/monitor.db` through SQLite by default:
 
 ```bash
-# 添加监听博主
-python scripts/main.py blogger add "https://v.douyin.com/xxx/" --alias techalpha
-
-# 列出监听博主
-python scripts/main.py blogger list
-
-# 批量导入 / 导出监听博主
-python scripts/main.py blogger import --file ./bloggers-import.json
-python scripts/main.py blogger export --file ./bloggers-export.json
-
-# 导入时将短链解析失败项写入待处理队列
-python scripts/main.py blogger import --file ./bloggers-import.json --pending-file ./user-data/import-pending.json
-
-# 查看和重试待处理队列
-python scripts/main.py blogger pending list
-python scripts/main.py blogger retry-pending
-
-# 禁用 / 启用监听
-python scripts/main.py blogger disable techalpha
-python scripts/main.py blogger enable techalpha
-
-# 查看或清理状态
-python scripts/main.py state show
-python scripts/main.py state clear --blogger techalpha
-python scripts/main.py state migrate --apply
-python scripts/main.py state normalize-keys --apply
-
-# 监控所有启用博主的最新作品
-python scripts/main.py monitor latest --all
-
-# 监控指定博主的指定日期作品
-python scripts/main.py monitor date --date 2026-03-28 --blogger techalpha
-
-# 监控指定日期范围
-python scripts/main.py monitor range --start 2026-03-20 --end 2026-03-28 --all
-
-# 不写入注册表，直接检查一个临时链接
-python scripts/main.py monitor latest --ref "https://v.douyin.com/xxx/" --dry-run
+uv run python scripts/main.py blogger add "https://v.douyin.com/example/" --alias example
+uv run python scripts/main.py blogger list
+uv run python scripts/main.py monitor latest --all
+uv run python scripts/main.py monitor date --date 2026-07-27 --blogger example
+uv run python scripts/main.py monitor range --start 2026-07-20 --end 2026-07-27 --all
+uv run python scripts/main.py state show
 ```
 
-## 自然语言调用
-
-```
-添加这个抖音博主到监听列表
-移除这个博主
-检查所有启用博主有没有新作品
-检查 2026-03-28 当天发布的视频
-批量检查 3 月 20 日到 3 月 28 日的视频
-```
-
-## 配置
-
-### Cookie 配置
-
-优先级如下：
-
-1. 环境变量 `DOUYIN_COOKIE`
-2. 自动 Cookie 获取（`browser-cookie-helper`，默认开启）
-3. 本地文件 `user-data/cookie.json`
-
-#### 自动 Cookie（默认开启）
-
-当未设置 `DOUYIN_COOKIE` 时，系统会自动尝试从浏览器读取 `douyin.com` Cookie：
-
-- 默认 helper 路径：`~/.agents/skills/browser-cookie-helper`
-- 默认浏览器：`chrome`
-- 要求：运行机器上的浏览器已登录抖音
-
-可用环境变量：
-
-- `DOUYIN_COOKIE_AUTO`：是否启用自动获取（默认 `1`）
-- `DOUYIN_COOKIE_HELPER_DIR`：helper 目录（默认 `~/.agents/skills/browser-cookie-helper`）
-- `DOUYIN_COOKIE_BROWSER`：浏览器（`chrome/firefox/safari/edge`）
-- `DOUYIN_COOKIE_FORCE_REFRESH`：是否强制刷新（默认 `0`）
-- `DOUYIN_COOKIE_DOMAIN`：目标域名（默认 `douyin.com`）
-- `DOUYIN_COOKIE_HELPER_CACHE_DIR`：helper 缓存目录（可选）
-
-自动化监控推荐配置示例：
+The file-backed JSON implementation remains available only as an explicit compatibility mode. Because `--backend` is a global option, place it before the command:
 
 ```bash
-export DOUYIN_COOKIE_AUTO=1
-export DOUYIN_COOKIE_HELPER_DIR="$HOME/.agents/skills/browser-cookie-helper"
-export DOUYIN_COOKIE_BROWSER=chrome
+uv run python scripts/main.py --backend json blogger list
 ```
 
-如果你希望完全手动管理 Cookie，可关闭自动获取：
+## Local dashboard
+
+Start the management dashboard with either entry point:
 
 ```bash
-export DOUYIN_COOKIE_AUTO=0
+uv run python -m web.server
+./scripts/start_dashboard.command
 ```
 
-可选本地文件：`user-data/cookie.json`
-
-```json
-{
-  "cookie": "sessionid=xxx;ttwid=xxx;..."
-}
-```
-
-### 基础配置
-
-编辑 `config.json`：
-
-```json
-{
-  "interval_minutes": 30,
-  "max_videos_per_blogger": 20,
-  "request_timeout_seconds": 15,
-  "schema_version": "1.0"
-}
-```
-
-### 运行时文件
-
-- `user-data/bloggers.json`：监听博主注册表
-- `user-data/import-pending.json`：导入失败待处理队列
-- `user-data/state.json`：监控状态
-- `user-data/monitor.log`：运行日志
-- `user-data/cookie.json`：本地 Cookie 文件（可选，且不应提交）
-
-## 输出
-
-```json
-{
-  "schema_version": "1.0",
-  "mode": "latest",
-  "requested_at": "2026-03-28T12:00:00+08:00",
-  "summary": {
-    "total_bloggers": 1,
-    "succeeded": 1,
-    "failed": 0,
-    "matched_videos": 1,
-    "new_videos": 1,
-    "state_updated": 0
-  },
-  "bloggers": [
-    {
-      "blogger_id": "MS4wLjABAAAAxxx",
-      "alias": "techalpha",
-      "status": "success",
-      "matched_videos": [],
-      "new_videos": [],
-      "error": null,
-      "state": {
-        "previous_last_seen_video_id": null,
-        "current_last_seen_video_id": "7613436533730708774",
-        "updated": false
-      }
-    }
-  ]
-}
-```
-
-## 验证
+Both accept `--port`, `--no-open`, and `--db`. For example:
 
 ```bash
-python3 scripts/main.py --help
+./scripts/start_dashboard.command --port 8765 --no-open
+```
+
+Open `http://127.0.0.1:8765/`. The server is fixed to `127.0.0.1`; it does not accept a public bind address and does not install wildcard CORS.
+
+API semantics are deliberate:
+
+- `GET` routes are read-only.
+- Blogger creation, full scans, and per-blogger sync use `POST`.
+- Blogger edits use `PUT`; removal uses `DELETE`.
+- A conflicting active scan returns HTTP `409`; invalid input and missing bloggers use controlled HTTP errors.
+
+Do not convert a mutation to `GET`, expose the service beyond loopback, or place it behind a public tunnel without a separately reviewed authentication design.
+
+## Parser discovery
+
+Video-link-to-blogger resolution runs the separate `douyin-parser` skill. Set an explicit local location when it is not installed in a supported discovery path:
+
+```bash
+export DOUYIN_PARSER_DIR="/path/to/douyin-parser"
+```
+
+The resolver checks `DOUYIN_PARSER_DIR` first, then the supported local Hermes layouts, and reports all checked paths when none exists. No machine-specific parser path is embedded in this repository.
+
+## Safe database synchronization
+
+The Hermes database merge tool is read-only by default. Always inspect its JSON plan before applying it:
+
+```bash
+uv run python scripts/sync_from_hermes.py \
+  --source /path/to/source-monitor.db \
+  --destination user-data/monitor.db
+```
+
+Apply the reviewed plan explicitly:
+
+```bash
+uv run python scripts/sync_from_hermes.py \
+  --source /path/to/source-monitor.db \
+  --destination user-data/monitor.db \
+  --apply
+```
+
+`--apply` creates and integrity-checks a timestamped SQLite backup next to the destination before inserting missing rows. The merge is insert-only: destination values are preserved, unresolved ownership remains a reported conflict, and a follow-up dry run should report zero resolvable pending inserts.
+
+Only database records are eligible for this synchronization. Cookies, logs, WAL/SHM files, local tool metadata, caches, and bulk Hermes reference notes are excluded.
+
+## Durable workflow rules
+
+- Keep command `stdout` as valid JSON; diagnostics belong on `stderr`.
+- Write large results to files and return their paths instead of flooding command output.
+- Report WAF or anti-bot failures explicitly; never present partial results as complete.
+- Discover parser locations through the configured resolver; never hard-code a user path.
+
+## Scope boundary
+
+INVESTRAG processing is out of scope for this release. Transcript production, historical Signal scans, and notification workflows are also deferred to a separate project. This skill only monitors Douyin, stores its own state, and serves its loopback management interface.
+
+## Verify
+
+Run these checks from the skill root:
+
+```bash
 uv run pytest tests -q
-python3 -m py_compile scripts/*.py tests/*.py douyin_monitor.py
+python3 -m py_compile scripts/*.py web/*.py tests/*.py douyin_monitor.py
+git -C ../../.. diff --check -- skills-unified/02-content-extraction/douyin-monitor
 ```
 
-## 变更记录
-
-- 分阶段变更记录见 `CHANGELOG.md`
-- 运维手册见 `docs/operator-runbook.md`
-- 发布说明见 `docs/release-notes-2026-03-28.md`
-
-## 过渡说明
-
-- `scripts/main.py` 是主接口，后续功能仅在该入口扩展。
-- 根目录的 `douyin_monitor.py` 为兼容入口，保留但已弃用；弃用提示仅输出到 `stderr`，不会污染 `stdout` JSON。
-
-### 弃用时间线（Phase 7）
-
-- `2026-03-28`：`douyin_monitor.py` 进入弃用期，运行时输出迁移提示。
-- `2026-06-30`：`--simple` / `--json` 兼容参数保留截止日期（之后计划移除）。
-- `2026-09-30`：`douyin_monitor.py` 兼容入口计划下线日期（之后不再保证可用）。
-
-### 迁移步骤
-
-1. 先确认新命令入口：`python scripts/main.py --help`
-2. 将旧入口调用逐步替换为 `scripts/main.py`
-3. 从调用脚本中移除 `--json`，并把 `--simple` 改为 `jq` 后处理
-
-### 命令迁移示例
-
-```bash
-# 旧：查看状态
-python douyin_monitor.py --status MS4w.test
-# 新：
-python scripts/main.py state show --blogger MS4w.test
-
-# 旧：清理状态
-python douyin_monitor.py --clear MS4w.test
-# 新：
-python scripts/main.py state clear --blogger MS4w.test
-
-# 旧：日期范围检查
-python douyin_monitor.py MS4w.test --start 2026-03-20 --end 2026-03-28
-# 新：
-python scripts/main.py monitor range --start 2026-03-20 --end 2026-03-28 --ref MS4w.test
-
-# 旧：简化输出（--simple）
-python douyin_monitor.py MS4w.test --simple
-# 新：用 jq 显式构造简化输出
-python scripts/main.py monitor latest --ref MS4w.test \
-  | jq '{has_new_video:(.summary.new_videos>0), blogger_id:(.bloggers[0].blogger_id), latest_video:(.bloggers[0].new_videos[0] // null)}'
-```
-
-## 文件结构
-
-```text
-douyin-monitor/
-├── SKILL.md
-├── README.md
-├── scripts/          # 新的模块化实现与 CLI
-├── tests/            # 自动化测试
-├── docs/             # 设计文档与实施计划
-└── user-data/        # 本地运行数据（不提交）
-```
+Operational recovery and security details are in `docs/operator-runbook.md`; changes are recorded in `CHANGELOG.md`.

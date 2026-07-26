@@ -2,6 +2,17 @@
 
 All notable changes to `douyin-monitor` are documented in this file.
 
+## 2026-07-26
+
+### canonical-sqlite-dashboard
+
+- Made SQLite the default CLI backend while preserving explicit `--backend json` compatibility.
+- Added a loopback-only FastAPI management service and local dashboard launcher.
+- Added configurable `douyin-parser` discovery through `DOUYIN_PARSER_DIR` and supported local layouts.
+- Added a dry-run-first, backup-first, insert-only database synchronization workflow.
+- Documented HTTP mutation semantics and the exclusion of cookies, runtime metadata, bulk Hermes references, notifications, historical Signal workflows, and INVESTRAG processing.
+- Consolidated the repository-owned durable workflow rules: JSON on `stdout`, large outputs written to files, explicit WAF failure reporting, and parser-path discovery.
+
 ## 2026-03-28
 
 ### phase-design (`de31a51`)
