@@ -13,6 +13,7 @@
     "default_status",
     "default_trust",
     "ingestion_rules",
+    "external_registry",
     "registry_rules",
     "profile_resolution"
   ],
@@ -72,6 +73,67 @@
           "type": "boolean"
         },
         "require_local_sources": {
+          "type": "boolean"
+        }
+      }
+    },
+    "external_registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "managed_registry_authoritative",
+        "allow_distribution_from_external",
+        "copy_mode",
+        "allowed_source_types",
+        "allowed_statuses",
+        "allowed_trust_levels",
+        "require_review_before_promotion",
+        "require_quarantine_for_unknown_license",
+        "require_quarantine_for_unknown_integrity"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "managed_registry_authoritative": {
+          "type": "boolean"
+        },
+        "allow_distribution_from_external": {
+          "type": "boolean"
+        },
+        "copy_mode": {
+          "type": "string",
+          "enum": ["reference_only"]
+        },
+        "allowed_source_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["plugin", "system", "third_party", "git", "local"]
+          }
+        },
+        "allowed_statuses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["discovered", "quarantined", "reviewed", "rejected"]
+          }
+        },
+        "allowed_trust_levels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["unreviewed", "publisher_attested", "verified", "blocked"]
+          }
+        },
+        "require_review_before_promotion": {
+          "type": "boolean"
+        },
+        "require_quarantine_for_unknown_license": {
+          "type": "boolean"
+        },
+        "require_quarantine_for_unknown_integrity": {
           "type": "boolean"
         }
       }

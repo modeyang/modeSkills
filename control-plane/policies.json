@@ -22,6 +22,34 @@
     "allow_secrets": false,
     "require_local_sources": true
   },
+  "external_registry": {
+    "path": "control-plane/external-registry.json",
+    "managed_registry_authoritative": true,
+    "allow_distribution_from_external": false,
+    "copy_mode": "reference_only",
+    "allowed_source_types": [
+      "plugin",
+      "system",
+      "third_party",
+      "git",
+      "local"
+    ],
+    "allowed_statuses": [
+      "discovered",
+      "quarantined",
+      "reviewed",
+      "rejected"
+    ],
+    "allowed_trust_levels": [
+      "unreviewed",
+      "publisher_attested",
+      "verified",
+      "blocked"
+    ],
+    "require_review_before_promotion": true,
+    "require_quarantine_for_unknown_license": true,
+    "require_quarantine_for_unknown_integrity": true
+  },
   "profile_resolution": {
     "agent_base": "control-plane/profiles/agents/base.json",
     "agent_default": "control-plane/profiles/agents/default.json",

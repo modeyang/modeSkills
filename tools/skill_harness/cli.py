@@ -12,6 +12,20 @@ from .core import (
     build_report,
     deploy_apply,
     deploy_rollback,
+    evaluate_skills,
+    external_scan,
+    governance_apply,
+    governance_plan,
+    approve_governance_change_plan,
+    create_governance_change_plan,
+    execute_governance_change_plan,
+    generate_test_plan,
+    import_assessment_result,
+    list_governance_change_plans,
+    list_skill_views,
+    list_test_plans,
+    record_skill_event,
+    skill_capability_profile,
     emit_json,
     ingest_observations,
     lock_check,
@@ -22,6 +36,7 @@ from .core import (
     scan_source_roots,
     validate_registry,
     optimize_apply,
+    read_json,
 )
 
 
@@ -76,6 +91,72 @@ def build_parser() -> argparse.ArgumentParser:
     observe_ingest = observe_sub.add_parser("ingest", help="Ingest Codex JSONL read events")
     observe_ingest.add_argument("sources", nargs="+", help="JSONL sources")
     observe_ingest.add_argument("--write", action="store_true", help="Persist observations to SQLite and JSONL")
+
+    external = command.add_parser("external", help="External skill discovery commands")
+    external_sub = external.add_subparsers(dest="external_command", required=True)
+    external_scan_parser = external_sub.add_parser("scan", help="Discover external skills by reference only")
+    external_scan_parser.add_argument("--source", action="append", dest="sources", required=True, help="External Skill root to scan; never copied or enabled")
+
+    evaluate = command.add_parser("evaluate", help="Compliance and runnability evaluation commands")
+    evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
+    evaluate_run = evaluate_sub.add_parser("run", help="Run static governance evaluation")
+    evaluate_run.add_argument("--profile", default=None, help="Optional profile to validate")
+
+    governance = command.add_parser("governance", help="Reviewable lifecycle governance plans")
+    governance_sub = governance.add_subparsers(dest="governance_command", required=True)
+    governance_plan_parser = governance_sub.add_parser("plan", help="Generate a hash-bound governance plan")
+    governance_plan_parser.add_argument("--action", required=True, choices=["status", "external-register", "deploy", "rollback"])
+    governance_plan_parser.add_argument("--skill", dest="skill_id", default=None, help="Managed skill id for status actions")
+    governance_plan_parser.add_argument("--status", default=None, choices=["active", "deprecated", "disabled"])
+    governance_plan_parser.add_argument("--candidate", default=None, help="Path to an external candidate JSON object from external scan")
+    governance_plan_parser.add_argument("--target", default=None, help="Deployment target for deploy/rollback previews")
+    governance_plan_parser.add_argument("--profile", default=None, help="Profile for deploy previews")
+    governance_plan_parser.add_argument("--output", default=None, help="Persist the generated plan JSON to this path")
+    governance_apply_parser = governance_sub.add_parser("apply", help="Apply a reviewed control-plane governance plan")
+    governance_apply_parser.add_argument("--plan", required=True, help="Generated governance.plan JSON artifact")
+    governance_apply_parser.add_argument("--execute", action="store_true", help="Persist a status or external-registry plan")
+    governance_create_parser = governance_sub.add_parser("create-plan", help="Create a persisted plan-first CRUD or distribution change")
+    governance_create_parser.add_argument("--action", required=True, choices=["create", "update", "soft-delete", "restore", "distribute", "rollback"])
+    governance_create_parser.add_argument("--payload", required=True, help="Path to the action JSON payload")
+    governance_approve_parser = governance_sub.add_parser("approve", help="Approve a persisted governance plan")
+    governance_approve_parser.add_argument("plan_id")
+    governance_execute_parser = governance_sub.add_parser("execute", help="Execute an approved governance plan")
+    governance_execute_parser.add_argument("plan_id")
+    governance_execute_parser.add_argument("--approval-token", required=True)
+    governance_sub.add_parser("list", help="List persisted governance plans")
+
+    assets = command.add_parser("asset", help="Governed skill asset commands")
+    assets_sub = assets.add_subparsers(dest="asset_command", required=True)
+    asset_list = assets_sub.add_parser("list", help="List managed and external skill views")
+    asset_list.add_argument("--status", default=None)
+    asset_list.add_argument("--source", default=None)
+    asset_list.add_argument("--category", default=None)
+    asset_list.add_argument("--query", default=None)
+    asset_list.add_argument("--include-deleted", action="store_true")
+    asset_profile = assets_sub.add_parser("capability", help="Show the six-dimension capability profile")
+    asset_profile.add_argument("skill_id")
+
+    telemetry = command.add_parser("telemetry", help="Explicit skill invocation telemetry")
+    telemetry_sub = telemetry.add_subparsers(dest="telemetry_command", required=True)
+    telemetry_record = telemetry_sub.add_parser("record", help="Record selected/started/succeeded/failed/inferred_read")
+    telemetry_record.add_argument("--event", required=True, help="Path to the telemetry event JSON object")
+
+    test_plan = command.add_parser("test-plan", help="Generate and inspect skill test specifications")
+    test_plan_sub = test_plan.add_subparsers(dest="test_plan_command", required=True)
+    test_plan_generate = test_plan_sub.add_parser("generate", help="Generate a three-layer test plan")
+    test_plan_generate.add_argument("skill_id")
+    test_plan_list = test_plan_sub.add_parser("list", help="List generated test plans")
+    test_plan_list.add_argument("--skill", default=None)
+    assessment = command.add_parser("assessment", help="Import externally executed test results")
+    assessment_sub = assessment.add_subparsers(dest="assessment_command", required=True)
+    assessment_import = assessment_sub.add_parser("import", help="Import an assessment result JSON object")
+    assessment_import.add_argument("--result", required=True)
+
+    workbench = command.add_parser("workbench", help="Local read-only Skill Governance Workbench")
+    workbench_sub = workbench.add_subparsers(dest="workbench_command", required=True)
+    workbench_serve = workbench_sub.add_parser("serve", help="Serve the local workbench on loopback")
+    workbench_serve.add_argument("--host", default="127.0.0.1", help="Loopback host only (default: 127.0.0.1)")
+    workbench_serve.add_argument("--port", type=int, default=8787, help="Local port (default: 8787)")
 
     audit = command.add_parser("audit", help="Run harness audit")
     audit.add_argument("--profile", default=None, help="Profile name")
@@ -141,6 +222,54 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return deploy_rollback(context, run_id=args.run_id, target_name=args.target, execute=args.execute)
     if args.command_group == "observe" and args.observe_command == "ingest":
         return ingest_observations(context, sources=[Path(item).expanduser().resolve() for item in args.sources], write=args.write)
+    if args.command_group == "external" and args.external_command == "scan":
+        return external_scan(context, args.sources)
+    if args.command_group == "evaluate" and args.evaluate_command == "run":
+        return evaluate_skills(context, profile_name=args.profile)
+    if args.command_group == "governance" and args.governance_command == "plan":
+        candidate = read_json(Path(args.candidate).expanduser().resolve()) if args.candidate else None
+        payload = governance_plan(
+            context,
+            action=args.action,
+            skill_id=args.skill_id,
+            status=args.status,
+            external_candidate=candidate,
+            target_name=args.target,
+            profile_name=args.profile,
+        )
+        if args.output:
+            from .core import write_json
+            write_json(Path(args.output).expanduser().resolve(), payload)
+            payload["output_path"] = str(Path(args.output).expanduser().resolve())
+        return payload
+    if args.command_group == "governance" and args.governance_command == "apply":
+        return governance_apply(context, plan_path=Path(args.plan).expanduser().resolve(), execute=args.execute)
+    if args.command_group == "governance" and args.governance_command == "create-plan":
+        return create_governance_change_plan(context, action=args.action, payload=read_json(Path(args.payload).expanduser().resolve()))
+    if args.command_group == "governance" and args.governance_command == "approve":
+        return approve_governance_change_plan(context, args.plan_id)
+    if args.command_group == "governance" and args.governance_command == "execute":
+        return execute_governance_change_plan(context, args.plan_id, approval_token=args.approval_token)
+    if args.command_group == "governance" and args.governance_command == "list":
+        return list_governance_change_plans(context)
+    if args.command_group == "asset" and args.asset_command == "list":
+        return list_skill_views(context, status=args.status, source=args.source, category=args.category, query=args.query, include_deleted=args.include_deleted)
+    if args.command_group == "asset" and args.asset_command == "capability":
+        return skill_capability_profile(context, args.skill_id)
+    if args.command_group == "telemetry" and args.telemetry_command == "record":
+        return record_skill_event(context, read_json(Path(args.event).expanduser().resolve()))
+    if args.command_group == "test-plan" and args.test_plan_command == "generate":
+        return generate_test_plan(context, skill_id=args.skill_id)
+    if args.command_group == "test-plan" and args.test_plan_command == "list":
+        return list_test_plans(context, skill_id=args.skill)
+    if args.command_group == "assessment" and args.assessment_command == "import":
+        return import_assessment_result(context, read_json(Path(args.result).expanduser().resolve()))
+    if args.command_group == "workbench" and args.workbench_command == "serve":
+        if args.host not in {"127.0.0.1", "::1", "localhost"}:
+            raise HarnessError("unsafe_workbench_host", "Workbench may only bind loopback hosts in Phase 1")
+        from .workbench import serve_workbench
+        serve_workbench(context, host=args.host, port=args.port)
+        return {"ok": True, "command": "workbench.serve", "host": args.host, "port": args.port}
     if args.command_group == "audit":
         return run_audit(context, profile_name=args.profile)
     if args.command_group == "optimize" and args.optimize_command == "plan":

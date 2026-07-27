@@ -1,0 +1,26 @@
+{
+  "$schema": "schemas/taxonomy.schema.json",
+  "schema_version": "1.0.0",
+  "groups": [
+    {
+      "id": "investment-data",
+      "display_name": "投资数据与分析",
+      "match": {
+        "categories": ["01-investment"],
+        "tags": []
+      },
+      "include": [],
+      "exclude": []
+    },
+    {
+      "id": "content-extraction",
+      "display_name": "内容提取与转写",
+      "match": {
+        "categories": ["02-content-extraction"],
+        "tags": []
+      },
+      "include": [],
+      "exclude": []
+    }
+  ]
+}

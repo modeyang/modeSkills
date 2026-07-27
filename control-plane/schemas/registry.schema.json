@@ -24,10 +24,6 @@
         "additionalProperties": true,
         "required": [
           "id",
-          "name",
-          "description",
-          "category",
-          "tags",
           "kind",
           "source",
           "version",
@@ -59,7 +55,7 @@
               },
               "type": {
                 "type": "string",
-                "enum": ["local", "git", "plugin", "system"]
+                "enum": ["local", "git"]
               }
             }
           },
@@ -70,7 +66,8 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "enum": ["active", "deprecated", "disabled"]
           },
           "load_policy": {
             "type": "string"
@@ -97,6 +94,34 @@
               "skill_name": {
                 "type": "string"
               }
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {"type": "string"}
+          },
+          "risk_level": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "critical"]
+          },
+          "capability_group": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "object"
+          },
+          "lifecycle": {
+            "type": "object",
+            "properties": {
+              "deleted_at": {"type": ["string", "null"]},
+              "deleted_reason": {"type": ["string", "null"]},
+              "deleted_by": {"type": ["string", "null"]}
             }
           }
         }

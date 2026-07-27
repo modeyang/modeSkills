@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "id": "mode/mx-findata",
+      "status": "active",
+      "source": {
+        "path": "skills-unified/01-investment/MX_FinData"
+      },
+      "metadata": {
+        "display_name": "MX_FinData",
+        "description": "Market and fundamentals data access skill.",
+        "owner": "finops",
+        "tags": ["finance", "data"],
+        "category": "investment"
+      }
+    },
+    {
+      "id": "mode/deep-reading",
+      "status": "deprecated",
+      "source": {
+        "path": "skills-unified/06-utilities/deep-reading"
+      },
+      "metadata": {
+        "display_name": "deep-reading",
+        "description": "Read and summarize long-form content.",
+        "owner": "platform",
+        "tags": ["utility"],
+        "category": "utilities"
+      }
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "external/demo-skill",
+      "description": "Externally discovered skill awaiting review.",
+      "category": "external",
+      "tags": ["external", "quarantined"],
+      "kind": "skill",
+      "version": "0.0.0+external",
+      "status": "quarantined",
+      "load_policy": "manual_review",
+      "source": {
+        "type": "external",
+        "locator": "/tmp/external/demo-skill",
+        "copy_mode": "reference_only",
+        "discovered_at": "2026-07-20T00:00:00Z",
+        "discovered_by": "skill-harness",
+        "source_hash": {
+          "algorithm": "sha256",
+          "value": "abc123"
+        }
+      },
+      "license": {
+        "status": "unknown",
+        "expression": "NOASSERTION"
+      },
+      "integrity": {
+        "status": "unknown",
+        "verified_at": null
+      },
+      "trust": {
+        "level": "unreviewed",
+        "reviewed": false
+      },
+      "isolation": {
+        "mode": "quarantined",
+        "copied": false,
+        "reason": "Awaiting manual review"
+      },
+      "metadata": {
+        "display_name": "demo-skill",
+        "skill_name": "demo-skill"
+      }
+    }
+  ]
+}

@@ -225,12 +225,17 @@ dist/
 out/
 build/
 
-# Ignore only mutable skill-harness runtime files so tracked audit baselines remain visible.
+# Runtime receipts, databases, logs and PID files are regenerated locally. Versioned
+# governance baselines remain under control-plane/, not this directory.
+.skill-harness/
 .skill-harness/cache/
 .skill-harness/backups/
 .skill-harness/overlays/
 .skill-harness/reports/
 .skill-harness/state/
+.skill-harness/governance-plans/
+.skill-harness/test-plans/
+.skill-harness/assessment-results/
 .skill-harness/*.jsonl
 .skill-harness/*.db
 .skill-harness/*.db-*

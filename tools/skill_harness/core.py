@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any, Iterable
 
 
@@ -22,6 +23,15 @@ DEFAULT_EVENT_DB = "state.sqlite3"
 DEFAULT_DEPLOYMENTS_JSONL = "deployments.jsonl"
 DEFAULT_AUDITS_JSONL = "audits.jsonl"
 DEFAULT_OPTIMIZATIONS_JSONL = "optimizations.jsonl"
+DEFAULT_EVALUATIONS_JSONL = "evaluations.jsonl"
+DEFAULT_GOVERNANCE_JSONL = "governance.jsonl"
+DEFAULT_EXTERNAL_DISCOVERIES_JSONL = "external-discoveries.jsonl"
+DEFAULT_TELEMETRY_JSONL = "telemetry-events.jsonl"
+DEFAULT_TEST_PLANS_JSONL = "test-plans.jsonl"
+DEFAULT_ASSESSMENTS_JSONL = "assessment-results.jsonl"
+DEFAULT_TAXONOMY_OVERRIDES = "taxonomy-overrides.json"
+TEST_PLAN_DIRNAME = "test-plans"
+EXTERNAL_REGISTRY_FILENAME = "external-registry.json"
 OVERLAYS_DIRNAME = "overlays"
 BACKUPS_DIRNAME = "backups"
 TARGET_MARKER = ".skill-harness-target.json"
@@ -48,6 +58,12 @@ IGNORED_DIR_NAMES = {
     "user-data",
 }
 SKILL_EVENT_PATH_RE = re.compile(r"(?P<path>[^\s\"']*SKILL\.md)")
+SKILL_ID_RE = re.compile(r"^(?:mode|external)/[a-z0-9][a-z0-9._-]*$")
+SKILL_EVENT_TYPES = {"selected", "started", "succeeded", "failed", "inferred_read"}
+SKILL_EVENT_TERMINAL_TYPES = {"succeeded", "failed"}
+MANAGED_GOVERNANCE_ACTIONS = {"create", "update", "soft-delete", "restore", "status"}
+PEER_GROUP_PREFIX = "peer/"
+SKILL_HARNESS_API_VERSION = "2.0.0"
 
 
 class HarnessError(Exception):
@@ -183,6 +199,85 @@ def _ensure_database(context: HarnessContext) -> Path:
                 dry_run INTEGER NOT NULL,
                 payload_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS evaluations (
+                evaluation_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS governance_runs (
+                run_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                action TEXT NOT NULL,
+                dry_run INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS external_discoveries (
+                discovery_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS skill_events (
+                event_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                skill_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                event_time TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                source TEXT NOT NULL,
+                session_id TEXT,
+                correlation_id TEXT,
+                capture_method TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                duration_ms INTEGER,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cost REAL,
+                error_class TEXT,
+                target_name TEXT,
+                profile_name TEXT,
+                status TEXT NOT NULL,
+                anomaly_code TEXT,
+                raw_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_skill_events_skill_time
+                ON skill_events(skill_id, event_time);
+            CREATE INDEX IF NOT EXISTS idx_skill_events_session
+                ON skill_events(session_id, correlation_id);
+            CREATE TABLE IF NOT EXISTS test_plans (
+                plan_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                skill_id TEXT NOT NULL,
+                peer_group_id TEXT,
+                baseline_hash TEXT NOT NULL,
+                plan_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_test_plans_skill
+                ON test_plans(skill_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS assessment_results (
+                result_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                skill_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                case_id TEXT NOT NULL,
+                baseline_hash TEXT NOT NULL,
+                stale INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_assessment_results_skill
+                ON assessment_results(skill_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS v2_governance_plans (
+                plan_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                baseline_hash TEXT NOT NULL,
+                approval_token TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_v2_governance_plans_status
+                ON v2_governance_plans(status, created_at DESC);
             """
         )
         conn.commit()
@@ -201,6 +296,21 @@ def append_jsonl(path: Path, payload: dict[str, Any]) -> None:
 def write_json(path: Path, payload: Any) -> None:
     ensure_directory(path.parent)
     path.write_text(json.dumps(json_ready(payload), ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    """Write a JSON control-plane document without leaving a partial file behind."""
+    ensure_directory(path.parent)
+    temporary = path.parent / f".{path.name}.tmp-{uuid.uuid4().hex}"
+    try:
+        temporary.write_text(
+            json.dumps(json_ready(payload), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def read_json(path: Path, *, required: bool = True) -> Any:
@@ -309,8 +419,6 @@ def _load_registry_document(context: HarnessContext, *, required: bool = True) -
             f"Registry document must be an object or list: {path}",
             details={"path": str(path), "type": type(raw).__name__},
         )
-    if "entries" in raw and "skills" not in raw:
-        return {"skills": raw["entries"], **raw}, path
     return raw, path
 
 
@@ -391,7 +499,10 @@ def _load_optimize_document(context: HarnessContext) -> tuple[dict[str, Any], Pa
 
 
 def _normalize_skill_records(raw: dict[str, Any], repo_root: Path) -> dict[str, dict[str, Any]]:
-    skills_raw = raw.get("skills", raw.get("registry", raw))
+    # `entries` is the canonical registry field.  Do not synthesize a second
+    # `skills` field while loading: callers may atomically write the document
+    # back after a lifecycle change, and two copies would inevitably drift.
+    skills_raw = raw.get("skills", raw.get("entries", raw.get("registry", raw)))
     defaults = raw.get("defaults", {}) if isinstance(raw.get("defaults"), dict) else {}
     if isinstance(skills_raw, dict):
         iterable = []
@@ -567,6 +678,195 @@ def _estimate_tokens_for_text(payload: str) -> int:
     return max(1, len(payload) // 4)
 
 
+def _to_float(value: Any, *, default: float = 0.0) -> float:
+    if value in (None, ""):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().casefold() in {"1", "true", "yes", "y", "on"}
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return False
+
+
+def _parse_scalar(value: str) -> Any:
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    if stripped.isdigit():
+        return int(stripped)
+    if stripped.lower() in {"true", "false"}:
+        return stripped.lower() == "true"
+    return stripped
+
+
+def _parse_skill_frontmatter(skill_md_path: Path) -> dict[str, Any]:
+    text = skill_md_path.read_text(encoding="utf-8", errors="ignore")
+    if not text.startswith("---\n"):
+        return {}
+    parts = text.split("\n---\n", 1)
+    if len(parts) != 2:
+        return {}
+    block = parts[0].splitlines()[1:]
+    data: dict[str, Any] = {}
+    current_key: str | None = None
+    for raw_line in block:
+        line = raw_line.rstrip()
+        if not line:
+            continue
+        if line.startswith("  - ") and current_key:
+            data.setdefault(current_key, []).append(_parse_scalar(line[4:]))
+            continue
+        if ":" not in line:
+            current_key = None
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if value:
+            data[key] = _parse_scalar(value)
+            current_key = None
+        else:
+            data[key] = []
+            current_key = key
+    return data
+
+
+def _skill_body_summary(skill_md_path: Path) -> str:
+    text = skill_md_path.read_text(encoding="utf-8", errors="ignore")
+    if text.startswith("---\n") and "\n---\n" in text:
+        text = text.split("\n---\n", 1)[1]
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    return lines[0] if lines else ""
+
+
+def _resolve_skill_dir(path_value: Any, repo_root: Path) -> Path | None:
+    if not path_value:
+        return None
+    path = Path(str(path_value))
+    resolved = (repo_root / path).resolve() if not path.is_absolute() else path.resolve()
+    if resolved.name == "SKILL.md":
+        return resolved.parent
+    return resolved
+
+
+def _relative_to_repo(path: Path | None, repo_root: Path) -> str | None:
+    if path is None:
+        return None
+    try:
+        return str(path.relative_to(repo_root))
+    except ValueError:
+        return str(path)
+
+
+def _slugify(value: str) -> str:
+    lowered = re.sub(r"[^a-z0-9._-]+", "-", value.casefold()).strip("-")
+    return lowered or "skill"
+
+
+def _canonical_skill_id(namespace: str, value: str) -> str:
+    candidate = f"{namespace}/{_slugify(value)}"
+    if not SKILL_ID_RE.match(candidate):
+        raise HarnessError("invalid_skill_id", "Skill id must normalize to a canonical namespace/id form", details={"skill_id": candidate})
+    return candidate
+
+
+def _normalize_skill_status(value: Any, *, external: bool = False) -> str:
+    fallback = "quarantined" if external else "active"
+    status = str(value or fallback).strip().casefold()
+    allowed = {"discovered", "quarantined", "reviewed", "rejected"} if external else {"active", "deprecated", "disabled"}
+    if status not in allowed:
+        raise HarnessError("invalid_status", "Unsupported skill status", details={"status": value, "allowed": sorted(allowed)})
+    return status
+
+
+def _derive_skill_metadata(skill_dir: Path, repo_root: Path) -> dict[str, Any]:
+    skill_md_path = skill_dir / "SKILL.md"
+    manifest_path = skill_dir / "skill.json"
+    frontmatter = _parse_skill_frontmatter(skill_md_path) if skill_md_path.exists() else {}
+    manifest = read_json(manifest_path, required=False) if manifest_path.exists() else None
+    if manifest is not None and not isinstance(manifest, dict):
+        manifest = {}
+    manifest = manifest or {}
+    declared_name = str(frontmatter.get("name") or manifest.get("name") or skill_dir.name)
+    description = str(
+        frontmatter.get("description")
+        or manifest.get("description")
+        or _skill_body_summary(skill_md_path)
+        or ""
+    ).strip()
+    owner = str(frontmatter.get("owner") or manifest.get("owner") or "")
+    tags = _coerce_string_list(frontmatter.get("tags") or manifest.get("tags"))
+    category = str(frontmatter.get("category") or manifest.get("category") or skill_dir.parent.name)
+    dependencies = _coerce_string_list(
+        frontmatter.get("skill_dependencies")
+        or manifest.get("skill_dependencies")
+        or manifest.get("dependencies")
+    )
+    risk_markers = sorted(
+        {
+            marker
+            for marker in tags
+            if marker.casefold() in {"network", "credentials", "paid", "write", "filesystem", "security", "recovery"}
+        }
+    )
+    metadata_hash = f"sha256:{hash_skill_tree(skill_dir)}" if skill_dir.exists() else None
+    return {
+        "display_name": declared_name,
+        "skill_name": declared_name,
+        "description": description,
+        "owner": owner,
+        "tags": tags,
+        "category": category,
+        "dependencies": dependencies,
+        "risk_markers": risk_markers,
+        "skill_dir": skill_dir,
+        "skill_md_path": skill_md_path if skill_md_path.exists() else None,
+        "manifest_path": manifest_path if manifest_path.exists() else None,
+        "metadata_hash": metadata_hash,
+        "path": _relative_to_repo(skill_dir, repo_root),
+    }
+
+
+def _entry_source_path(entry: dict[str, Any]) -> Any:
+    source = entry.get("source")
+    if isinstance(source, dict):
+        return source.get("path") or source.get("locator")
+    return entry.get("path")
+
+
+def _trust_level(record: dict[str, Any]) -> str:
+    trust = record.get("trust")
+    if isinstance(trust, dict):
+        return str(trust.get("level") or "")
+    return str(trust or "")
+
+
+def _license_status(record: dict[str, Any]) -> str:
+    license_value = record.get("license")
+    if isinstance(license_value, dict):
+        return str(license_value.get("status") or "")
+    if license_value:
+        return "declared"
+    return "unknown"
+
+
+def _integrity_status(record: dict[str, Any]) -> str:
+    integrity = record.get("integrity")
+    if isinstance(integrity, dict):
+        return str(integrity.get("status") or "")
+    metadata_hash = str(record.get("metadata_hash") or "")
+    return "verified" if metadata_hash.startswith("sha256:") else "unknown"
+
+
 def _iter_source_files(skill_dir: Path) -> list[Path]:
     files: list[Path] = []
     for root, dirnames, filenames in os.walk(skill_dir):
@@ -717,6 +1017,335 @@ def _inventory_index(inventory_payload: dict[str, Any], repo_root: Path) -> dict
         if skill_md_path is not None:
             by_path[str(skill_md_path)] = item
     return {"by_id": by_id, "by_name": by_name, "by_path": by_path}
+
+
+def _taxonomy_overrides_path(context: HarnessContext) -> Path:
+    return context.state_dir / DEFAULT_TAXONOMY_OVERRIDES
+
+
+def _load_taxonomy_overrides(context: HarnessContext) -> dict[str, Any]:
+    raw = read_json(_taxonomy_overrides_path(context), required=False)
+    if raw is None:
+        return {"version": 1, "groups": {}}
+    if not isinstance(raw, dict):
+        raise HarnessError("invalid_taxonomy_overrides", "Taxonomy overrides must be an object")
+    groups = raw.get("groups")
+    if not isinstance(groups, dict):
+        raw["groups"] = {}
+    raw.setdefault("version", 1)
+    return raw
+
+
+def _base_peer_group(view: dict[str, Any]) -> str:
+    category = _slugify(str(view.get("category") or "uncategorized"))
+    tags = sorted({_slugify(item) for item in _coerce_string_list(view.get("tags")) if item})
+    tag_suffix = "-".join(tags[:3]) if tags else "generic"
+    return f"{PEER_GROUP_PREFIX}{category}/{tag_suffix}"
+
+
+def _apply_taxonomy_overrides(view: dict[str, Any], overrides: dict[str, Any]) -> str:
+    skill_id = str(view["skill_id"])
+    base_group = _base_peer_group(view)
+    groups = overrides.get("groups", {}) if isinstance(overrides.get("groups"), dict) else {}
+    assigned_group = base_group
+    for group_id, rule in groups.items():
+        if not isinstance(rule, dict):
+            continue
+        include = set(_coerce_string_list(rule.get("include")))
+        exclude = set(_coerce_string_list(rule.get("exclude")))
+        if skill_id in exclude:
+            continue
+        if skill_id in include:
+            assigned_group = group_id
+            break
+    return assigned_group
+
+
+def _recent_discovery_candidates(context: HarnessContext, *, limit: int = 200) -> list[dict[str, Any]]:
+    db_path = context.state_dir / DEFAULT_EVENT_DB
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    candidates: dict[str, dict[str, Any]] = {}
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM external_discoveries ORDER BY created_at DESC LIMIT ?",
+            (max(1, limit),),
+        ).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        for candidate in payload.get("candidates", []):
+            if candidate.get("id") not in candidates:
+                candidates[str(candidate["id"])] = dict(candidate)
+    return list(candidates.values())
+
+
+def _build_registry_record_by_path(registry: dict[str, dict[str, Any]]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for skill_id, record in registry.items():
+        path = record.get("path")
+        if isinstance(path, Path):
+            mapping[str(path)] = skill_id
+        source_path = _entry_source_path(record)
+        if source_path:
+            mapping[str(source_path)] = skill_id
+    return mapping
+
+
+def _build_skill_view(
+    *,
+    repo_root: Path,
+    skill_id: str,
+    source_kind: str,
+    status: str,
+    record: dict[str, Any] | None,
+    inventory_item: dict[str, Any] | None,
+    discovery_candidate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    source_path = _resolve_skill_dir(
+        _entry_source_path(record or discovery_candidate or {}) or (inventory_item or {}).get("skill_md_path") or (inventory_item or {}).get("path"),
+        repo_root,
+    )
+    derived = _derive_skill_metadata(source_path, repo_root) if source_path and source_path.exists() else {}
+    metadata = record.get("metadata") if isinstance((record or {}).get("metadata"), dict) else {}
+    display_name = str(
+        metadata.get("display_name")
+        or metadata.get("skill_name")
+        or (record or {}).get("name")
+        or (discovery_candidate or {}).get("name")
+        or derived.get("display_name")
+        or (inventory_item or {}).get("id")
+        or skill_id
+    )
+    tags = sorted(
+        {
+            *(_coerce_string_list((record or {}).get("tags"))),
+            *(_coerce_string_list(metadata.get("tags"))),
+            *(_coerce_string_list((discovery_candidate or {}).get("tags"))),
+            *(_coerce_string_list(derived.get("tags"))),
+        }
+    )
+    dependencies = sorted(
+        {
+            *(_coerce_string_list((record or {}).get("skill_dependencies"))),
+            *(_coerce_string_list((record or {}).get("dependencies"))),
+            *(_coerce_string_list(derived.get("dependencies"))),
+        }
+    )
+    view = {
+        "skill_id": skill_id,
+        "display_name": display_name,
+        "canonical_id": skill_id,
+        "source_kind": source_kind,
+        "status": status,
+        "category": str(
+            (record or {}).get("category")
+            or metadata.get("category")
+            or (discovery_candidate or {}).get("category")
+            or derived.get("category")
+            or "uncategorized"
+        ),
+        "description": str(
+            (record or {}).get("description")
+            or metadata.get("description")
+            or (discovery_candidate or {}).get("description")
+            or derived.get("description")
+            or ""
+        ).strip(),
+        "description_source": "registry"
+        if str((record or {}).get("description") or metadata.get("description") or "").strip()
+        else ("derived" if derived.get("description") else "missing"),
+        "owner": str((record or {}).get("owner") or derived.get("owner") or ""),
+        "tags": tags,
+        "dependencies": dependencies,
+        "risk_markers": sorted(
+            {
+                *(_coerce_string_list((record or {}).get("risk_markers"))),
+                *(_coerce_string_list(derived.get("risk_markers"))),
+            }
+        ),
+        "path": _relative_to_repo(source_path, repo_root),
+        "skill_md_path": _relative_to_repo(derived.get("skill_md_path"), repo_root),
+        "manifest_path": _relative_to_repo(derived.get("manifest_path"), repo_root),
+        "inventory_id": (inventory_item or {}).get("id"),
+        "inventory_hash": (inventory_item or {}).get("hash"),
+        "token_estimate": _to_int((record or {}).get("token_estimate") or (inventory_item or {}).get("token_estimate") or 0) or 0,
+        "metadata_hash": (record or {}).get("metadata_hash") or derived.get("metadata_hash"),
+        "trust_level": _trust_level(record or {}),
+        "license_status": _license_status(record or {}),
+        "integrity_status": _integrity_status(record or {}),
+        "distribution": dict((record or {}).get("distribution") or {}),
+        "governance": {
+            "deleted": _normalize_bool(((record or {}).get("tombstone") or {}).get("deleted")),
+            "tombstone": dict((record or {}).get("tombstone") or {}),
+            "quarantined": _normalize_bool((record or {}).get("quarantined") or (discovery_candidate or {}).get("status") == "quarantined"),
+            "disabled": _normalize_bool((record or {}).get("disabled") or status == "disabled"),
+        },
+        "raw_record": _serialize_skill_record(record or {}),
+        "discovery_candidate": json_ready(discovery_candidate) if discovery_candidate else None,
+    }
+    return view
+
+
+def skill_catalog(
+    context: HarnessContext,
+    *,
+    source: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    peer_group: str | None = None,
+    distribution_status: str | None = None,
+    query: str | None = None,
+    page: int = 1,
+    page_size: int = 100,
+) -> dict[str, Any]:
+    ensure_state(context)
+    inventory = scan_inventory(context)
+    registry_raw, _ = _load_registry_document(context, required=False)
+    registry = _normalize_skill_records(registry_raw or {"skills": []}, context.repo_root)
+    registry_by_path = _build_registry_record_by_path(registry)
+    external_raw = read_json(_external_registry_path(context), required=False) or {"entries": []}
+    external_entries = external_raw.get("entries", []) if isinstance(external_raw, dict) else []
+    inventory_index = _inventory_index(inventory, context.repo_root)
+    discovery_candidates = _recent_discovery_candidates(context)
+    views: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for skill_id, record in registry.items():
+        inventory_item = None
+        path = record.get("path")
+        if isinstance(path, Path):
+            inventory_item = inventory_index["by_path"].get(str(path)) or inventory_index["by_path"].get(str(path / "SKILL.md"))
+        views.append(
+            _build_skill_view(
+                repo_root=context.repo_root,
+                skill_id=skill_id,
+                source_kind="managed",
+                status=_normalize_skill_status(record.get("status")),
+                record=record,
+                inventory_item=inventory_item,
+            )
+        )
+        seen_ids.add(skill_id)
+    for entry in external_entries:
+        if not isinstance(entry, dict):
+            continue
+        skill_id = str(entry.get("id") or "").strip()
+        if not skill_id:
+            continue
+        views.append(
+            _build_skill_view(
+                repo_root=context.repo_root,
+                skill_id=skill_id,
+                source_kind="external-registry",
+                status=_normalize_skill_status(entry.get("status"), external=True),
+                record=entry,
+                inventory_item=None,
+            )
+        )
+        seen_ids.add(skill_id)
+    for item in inventory.get("skills", []):
+        inventory_path = str((context.repo_root / item["path"]).resolve())
+        if inventory_path in registry_by_path:
+            continue
+        skill_id = _canonical_skill_id("mode", str(item["id"]))
+        if skill_id in seen_ids:
+            continue
+        views.append(
+            _build_skill_view(
+                repo_root=context.repo_root,
+                skill_id=skill_id,
+                source_kind="recent-discovery",
+                status="discovered",
+                record=None,
+                inventory_item=item,
+            )
+        )
+        seen_ids.add(skill_id)
+    for candidate in discovery_candidates:
+        skill_id = str(candidate.get("id") or "")
+        if not skill_id or skill_id in seen_ids:
+            continue
+        views.append(
+            _build_skill_view(
+                repo_root=context.repo_root,
+                skill_id=skill_id,
+                source_kind="recent-discovery",
+                status=_normalize_skill_status(candidate.get("status"), external=True),
+                record=None,
+                inventory_item=None,
+                discovery_candidate=candidate,
+            )
+        )
+        seen_ids.add(skill_id)
+    overrides = _load_taxonomy_overrides(context)
+    for view in views:
+        view["peer_group"] = _apply_taxonomy_overrides(view, overrides)
+    filtered = []
+    query_tokens = [token for token in re.split(r"\s+", (query or "").strip().casefold()) if token]
+    for view in views:
+        if source and view["source_kind"] != source:
+            continue
+        if status and view["status"] != status:
+            continue
+        if category and view["category"] != category:
+            continue
+        if peer_group and view["peer_group"] != peer_group:
+            continue
+        if distribution_status and str(view.get("distribution", {}).get("status") or "") != distribution_status:
+            continue
+        haystack = " ".join(
+            [
+                str(view.get("skill_id") or ""),
+                str(view.get("display_name") or ""),
+                str(view.get("description") or ""),
+                str(view.get("category") or ""),
+                " ".join(view.get("tags") or []),
+            ]
+        ).casefold()
+        if query_tokens and not all(token in haystack for token in query_tokens):
+            continue
+        filtered.append(view)
+    filtered.sort(key=lambda item: (item["source_kind"], item["category"], item["display_name"].casefold(), item["skill_id"]))
+    page = max(1, page)
+    page_size = max(1, min(page_size, 500))
+    start = (page - 1) * page_size
+    items = filtered[start : start + page_size]
+    return {
+        "ok": True,
+        "command": "skills.list",
+        "generated_at": utc_now(),
+        "version": SKILL_HARNESS_API_VERSION,
+        "count": len(items),
+        "total": len(filtered),
+        "page": page,
+        "page_size": page_size,
+        "control_plane_hash": _control_plane_hash(context),
+        "items": items,
+    }
+
+
+def skill_detail(context: HarnessContext, skill_id: str) -> dict[str, Any]:
+    catalog = skill_catalog(context, page_size=1000)
+    for view in catalog["items"]:
+        if view["skill_id"] == skill_id:
+            usage = skill_usage_snapshot(context, skill_ids=[skill_id]).get("items", [])
+            test_plans = list_test_plans(context, skill_id=skill_id).get("items", [])
+            assessments = list_assessment_results(context, skill_id=skill_id).get("items", [])
+            scorecard = skill_governance_scorecard(context, skill_id=skill_id)
+            return {
+                "ok": True,
+                "command": "skills.get",
+                "generated_at": utc_now(),
+                "skill": view,
+                "usage": usage[0] if usage else None,
+                "test_plans": test_plans,
+                "assessment_results": assessments,
+                "scorecard": scorecard,
+            }
+    raise HarnessError("unknown_skill", "Unknown skill id", details={"skill_id": skill_id})
 
 
 def _policy_violations(
@@ -2132,6 +2761,8 @@ def build_report(context: HarnessContext, *, profile_name: str | None = None) ->
             "deployments_jsonl": str(context.state_dir / DEFAULT_DEPLOYMENTS_JSONL),
             "audits_jsonl": str(context.state_dir / DEFAULT_AUDITS_JSONL),
             "optimizations_jsonl": str(context.state_dir / DEFAULT_OPTIMIZATIONS_JSONL),
+            "evaluations_jsonl": str(context.state_dir / DEFAULT_EVALUATIONS_JSONL),
+            "governance_jsonl": str(context.state_dir / DEFAULT_GOVERNANCE_JSONL),
         },
         "observations": {
             "top": _fetch_observation_stats(context, days=30)[:10],
@@ -2146,6 +2777,9 @@ def build_report(context: HarnessContext, *, profile_name: str | None = None) ->
             "deployments": conn.execute("SELECT COUNT(*) AS value FROM deployment_runs").fetchone()["value"],
             "audits": conn.execute("SELECT COUNT(*) AS value FROM audits").fetchone()["value"],
             "optimizations": conn.execute("SELECT COUNT(*) AS value FROM optimizations").fetchone()["value"],
+            "evaluations": conn.execute("SELECT COUNT(*) AS value FROM evaluations").fetchone()["value"],
+            "governance_runs": conn.execute("SELECT COUNT(*) AS value FROM governance_runs").fetchone()["value"],
+            "external_discoveries": conn.execute("SELECT COUNT(*) AS value FROM external_discoveries").fetchone()["value"],
         }
         last_deployment_row = conn.execute(
             "SELECT payload_json FROM deployment_runs ORDER BY created_at DESC LIMIT 1"
@@ -2165,6 +2799,869 @@ def build_report(context: HarnessContext, *, profile_name: str | None = None) ->
         report["profile"] = resolve_profile(context, profile_name)
         report["audit"] = run_audit(context, profile_name=profile_name)
     return report
+
+
+def _control_plane_hash(context: HarnessContext) -> str:
+    """Hash every versioned control-plane JSON document in a deterministic order."""
+    digest = hashlib.sha256()
+    for path in _list_control_plane_files(context.control_plane_dir):
+        digest.update(str(path.relative_to(context.control_plane_dir)).encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(path.read_bytes())
+        digest.update(b"\x00")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _external_registry_path(context: HarnessContext) -> Path:
+    policies, _ = _load_policies_document(context)
+    external_rules = policies.get("external_registry", {}) if isinstance(policies.get("external_registry"), dict) else {}
+    configured = str(external_rules.get("path") or (DEFAULT_CONTROL_PLANE_DIR / EXTERNAL_REGISTRY_FILENAME))
+    path = (context.repo_root / configured).resolve()
+    if context.control_plane_dir not in path.parents:
+        raise HarnessError("unsafe_external_registry_path", "External registry must be inside the control plane", details={"path": str(path)})
+    return path
+
+
+def _load_external_registry(context: HarnessContext) -> tuple[dict[str, Any], Path]:
+    path = _external_registry_path(context)
+    raw = read_json(path)
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
+        raise HarnessError("invalid_external_registry", "External registry must contain an entries array", details={"path": str(path)})
+    return raw, path
+
+
+def _redact_secret_evidence(line: str) -> str:
+    if "=" not in line:
+        return "Potential secret-like value detected"
+    key, _, _ = line.partition("=")
+    return f"{key.strip()} = [REDACTED]"
+
+
+def _looks_like_secret_placeholder(line: str) -> bool:
+    normalized = line.casefold()
+    return any(marker in normalized for marker in ("your-", "your_", "<api", "<token", "placeholder", "replace-me", "example-key"))
+
+
+def external_scan(context: HarnessContext, source_roots: list[Path | str]) -> dict[str, Any]:
+    """Discover external Skills by reference; discovery never copies or enables sources."""
+    ensure_state(context)
+    discovery = scan_source_roots(context, source_roots)
+    candidates: list[dict[str, Any]] = []
+    for item in discovery["skills"]:
+        source_type = str(item["source_type"])
+        candidate_id = f"external/{stable_hash_object([source_type, item['path']])[:20]}"
+        candidates.append(
+            {
+                "id": candidate_id,
+                "name": item["id"],
+                "path": item["path"],
+                "source_type": source_type if source_type in {"plugin", "system", "local", "git"} else "third_party",
+                "source_hash": f"sha256:{item['hash']}",
+                "discovered_at": discovery["generated_at"],
+                "status": "quarantined",
+                "reason": "External skills remain quarantined until a reviewed governance plan is applied.",
+                "copy_mode": "reference_only",
+            }
+        )
+    payload = {
+        "ok": discovery["ok"],
+        "command": "external.scan",
+        "generated_at": discovery["generated_at"],
+        "count": len(candidates),
+        "missing_roots": discovery["missing_roots"],
+        "candidates": candidates,
+        "hash": stable_hash_object(candidates),
+        "copy_mode": "reference_only",
+    }
+    discovery_id = uuid.uuid4().hex
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute(
+            "INSERT INTO external_discoveries (discovery_id, created_at, payload_json) VALUES (?, ?, ?)",
+            (discovery_id, payload["generated_at"], canonical_json(payload)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / "external-discoveries.jsonl", payload)
+    return payload
+
+
+def evaluate_skills(context: HarnessContext, *, profile_name: str | None = None) -> dict[str, Any]:
+    """Run deterministic compliance and runnability checks without executing Skills."""
+    ensure_state(context)
+    issues: list[dict[str, Any]] = []
+    registry = validate_registry(context)
+    for issue in registry["errors"]:
+        issues.append({"rule_id": "registry.valid", "severity": "error", "evidence": issue, "remediation": "Correct the managed registry entry."})
+    for issue in registry["warnings"]:
+        issues.append({"rule_id": "registry.coverage", "severity": "warning", "evidence": issue, "remediation": "Review the discovered skill and register it if it is managed."})
+    lock_path = context.repo_root / DEFAULT_LOCK_PATH
+    if lock_path.exists():
+        lock = lock_check(context, lock_path=lock_path)
+        for diff in lock["diffs"]:
+            issues.append({"rule_id": "lock.drift", "severity": "warning", "evidence": diff, "remediation": "Review then regenerate the lockfile."})
+    inventory = scan_inventory(context)
+    secret_pattern = re.compile(
+        r"(?:api[_-]?key|secret|token|password)\s*=\s*['\"][A-Za-z0-9_./+=-]{16,}['\"]"
+        r"|(?:os\.environ\.get|os\.getenv)\(\s*['\"](?:api[_-]?key|secret|token|password)['\"]\s*,\s*['\"][A-Za-z0-9_./+=-]{16,}['\"]",
+        re.IGNORECASE,
+    )
+    for skill in inventory["skills"]:
+        skill_dir = context.repo_root / skill["path"]
+        for file_path in _iter_source_files(skill_dir):
+            if file_path.suffix.lower() not in {".md", ".py", ".json", ".yaml", ".yml", ".toml", ".txt"}:
+                continue
+            for line_number, line in enumerate(file_path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                if secret_pattern.search(line) and not _looks_like_secret_placeholder(line):
+                    issues.append(
+                        {
+                            "rule_id": "security.secret_literal",
+                            "severity": "error",
+                            "skill_id": skill["id"],
+                            "evidence": {"path": str(file_path.relative_to(context.repo_root)), "line": line_number, "text": _redact_secret_evidence(line)},
+                            "remediation": "Move the value to an environment variable or secret store.",
+                        }
+                    )
+    target_raw, _ = _load_targets_document(context, required=False)
+    for target_name, target in _normalize_targets(target_raw).items() if target_raw else []:
+        try:
+            resolve_profile(context, str(target["profile"]))
+        except HarnessError as exc:
+            issues.append({"rule_id": "deploy.profile_compatibility", "severity": "error", "target": target_name, "evidence": exc.to_payload()["error"], "remediation": "Fix the target profile before planning deployment."})
+    if profile_name:
+        try:
+            resolve_profile(context, profile_name)
+        except HarnessError as exc:
+            issues.append({"rule_id": "profile.resolution", "severity": "error", "profile": profile_name, "evidence": exc.to_payload()["error"], "remediation": "Fix profile inheritance or budget constraints."})
+    payload = {
+        "ok": not any(item["severity"] == "error" for item in issues),
+        "command": "evaluate.run",
+        "generated_at": utc_now(),
+        "profile": profile_name,
+        "baseline_hash": _control_plane_hash(context),
+        "issue_count": len(issues),
+        "issues": issues,
+    }
+    evaluation_id = uuid.uuid4().hex
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute("INSERT INTO evaluations (evaluation_id, created_at, payload_json) VALUES (?, ?, ?)", (evaluation_id, payload["generated_at"], canonical_json(payload)))
+        conn.commit()
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / DEFAULT_EVALUATIONS_JSONL, payload)
+    return payload
+
+
+def governance_plan(
+    context: HarnessContext,
+    *,
+    action: str,
+    skill_id: str | None = None,
+    status: str | None = None,
+    external_candidate: dict[str, Any] | None = None,
+    target_name: str | None = None,
+    profile_name: str | None = None,
+) -> dict[str, Any]:
+    """Create a reviewable, hash-bound governance plan; it does not mutate anything."""
+    baseline_hash = _control_plane_hash(context)
+    actions: list[dict[str, Any]] = []
+    risks: list[str] = []
+    if action == "status":
+        if status not in {"active", "deprecated", "disabled"} or not skill_id:
+            raise HarnessError("invalid_status_change", "Status changes require a managed skill id and allowed status")
+        registry, _ = _load_registry_document(context)
+        if not any(entry.get("id") == skill_id for entry in registry.get("entries", [])):
+            raise HarnessError("unknown_managed_skill", "Status changes only apply to managed registry entries", details={"skill_id": skill_id})
+        actions.append({"action": "set_managed_status", "skill_id": skill_id, "status": status})
+    elif action == "external-register":
+        candidate = dict(external_candidate or {})
+        if not candidate.get("id") or not candidate.get("name") or not candidate.get("source_hash"):
+            raise HarnessError("invalid_external_candidate", "External registration requires a scanned candidate id, name, and source hash")
+        actions.append({"action": "append_external_candidate", "candidate": candidate})
+        risks.append("External records remain quarantined and cannot be distributed from this plan.")
+    elif action in {"deploy", "rollback"}:
+        deployment = build_deploy_plan(context, profile_name=profile_name, target_name=target_name) if action == "deploy" else deploy_rollback(context, target_name=target_name, execute=False)
+        actions.append({"action": f"{action}_preview", "plan": deployment})
+        risks.append("This portal plan is informational; environment changes require the dedicated deploy CLI with --execute.")
+    else:
+        raise HarnessError("unknown_governance_action", "Unsupported governance action", details={"action": action})
+    payload = {
+        "ok": True,
+        "command": "governance.plan",
+        "version": "1.0.0",
+        "generated_at": utc_now(),
+        "expires_on_control_plane_change": True,
+        "baseline_hash": baseline_hash,
+        "action": action,
+        "actions": actions,
+        "risks": risks,
+    }
+    payload["plan_hash"] = stable_hash_object({key: value for key, value in payload.items() if key != "generated_at"})
+    return payload
+
+
+def _record_governance(context: HarnessContext, payload: dict[str, Any], *, status: str, dry_run: bool) -> None:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute(
+            "INSERT INTO governance_runs (run_id, created_at, action, dry_run, status, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+            (payload["run_id"], payload["generated_at"], payload["action"], 1 if dry_run else 0, status, canonical_json(payload)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / DEFAULT_GOVERNANCE_JSONL, payload)
+
+
+def governance_apply(context: HarnessContext, *, plan_path: Path, execute: bool = False) -> dict[str, Any]:
+    plan = read_json(plan_path)
+    if not isinstance(plan, dict) or plan.get("command") != "governance.plan":
+        raise HarnessError("invalid_governance_plan", "Governance apply requires a generated governance.plan JSON artifact")
+    expected_hash = stable_hash_object({key: value for key, value in plan.items() if key not in {"generated_at", "plan_hash"}})
+    if plan.get("plan_hash") != expected_hash:
+        raise HarnessError("governance_plan_tampered", "Governance plan hash is invalid")
+    current_hash = _control_plane_hash(context)
+    if plan.get("baseline_hash") != current_hash:
+        raise HarnessError("governance_state_changed", "Control-plane changed after plan generation", details={"planned": plan.get("baseline_hash"), "current": current_hash})
+    if plan.get("action") in {"deploy", "rollback"}:
+        raise HarnessError("environment_execution_forbidden", "Governance apply cannot execute environment deployment; use deploy apply/rollback --execute")
+    payload = {**plan, "command": "governance.apply", "run_id": uuid.uuid4().hex, "dry_run": not execute, "applied_at": utc_now()}
+    if execute:
+        for planned_action in plan["actions"]:
+            if planned_action["action"] == "set_managed_status":
+                registry, registry_path = _load_registry_document(context)
+                for entry in registry["entries"]:
+                    if entry.get("id") == planned_action["skill_id"]:
+                        entry["status"] = planned_action["status"]
+                        break
+                write_json_atomic(registry_path, registry)
+            elif planned_action["action"] == "append_external_candidate":
+                external, external_path = _load_external_registry(context)
+                candidate = dict(planned_action["candidate"])
+                candidate.update(
+                    {
+                        "description": candidate.get("description") or "External skill discovered by Skill Harness.",
+                        "category": candidate.get("category") or "external",
+                        "tags": candidate.get("tags") or ["external", "quarantined"],
+                        "kind": "skill",
+                        "source": {
+                            "type": candidate.get("source_type", "third_party"),
+                            "locator": candidate.get("path", ""),
+                            "copy_mode": "reference_only",
+                            "discovered_at": candidate.get("discovered_at", utc_now()),
+                            "discovered_by": "skill-harness",
+                            "source_hash": {"algorithm": "sha256", "value": str(candidate["source_hash"]).removeprefix("sha256:")},
+                        },
+                        "version": candidate.get("version", "0.0.0+external"),
+                        "status": "quarantined",
+                        "load_policy": "manual_review",
+                        "license": {"status": "unknown", "expression": "NOASSERTION"},
+                        "integrity": {"status": "unknown", "verified_at": None},
+                        "trust": {"level": "unreviewed", "reviewed": False},
+                        "isolation": {"mode": "quarantined", "copied": False, "reason": "Awaiting manual review"},
+                        "metadata_hash": candidate["source_hash"],
+                        "metadata": {"display_name": candidate["name"], "skill_name": candidate["name"]},
+                    }
+                )
+                if any(item.get("id") == candidate["id"] for item in external["entries"]):
+                    raise HarnessError("external_candidate_exists", "External candidate already exists", details={"id": candidate["id"]})
+                external["entries"].append(candidate)
+                write_json_atomic(external_path, external)
+    payload["generated_at"] = payload.pop("applied_at")
+    _record_governance(context, payload, status="applied" if execute else "planned", dry_run=not execute)
+    return payload
+
+
+def event_history(
+    context: HarnessContext,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    skill_id: str | None = None,
+    event_type: str | None = None,
+    profile_name: str | None = None,
+    target_name: str | None = None,
+    source: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict[str, Any]:
+    ensure_state(context)
+    tables = ("audits", "evaluations", "governance_runs", "deployment_runs", "external_discoveries", "optimizations")
+    events: list[dict[str, Any]] = []
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        for table in tables:
+            rows = conn.execute(f"SELECT created_at, payload_json FROM {table} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            for row in rows:
+                payload = json.loads(row["payload_json"])
+                events.append({"created_at": row["created_at"], "kind": table, "payload": payload})
+        for row in conn.execute("SELECT created_at, raw_json FROM skill_events ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall():
+            events.append({"created_at": row["created_at"], "kind": "skill_events", "payload": json.loads(row["raw_json"])})
+        for row in conn.execute("SELECT created_at, payload_json FROM v2_governance_plans ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall():
+            events.append({"created_at": row["created_at"], "kind": "governance_plans", "payload": json.loads(row["payload_json"])})
+    finally:
+        conn.close()
+    def matches(event: dict[str, Any]) -> bool:
+        payload = event["payload"] if isinstance(event.get("payload"), dict) else {}
+        if skill_id and payload.get("skill_id") != skill_id:
+            return False
+        if event_type and payload.get("event_type") != event_type:
+            return False
+        if profile_name and payload.get("profile_name") != profile_name:
+            return False
+        if target_name and payload.get("target_name") != target_name:
+            return False
+        if source and payload.get("source") != source:
+            return False
+        if since and str(event["created_at"]) < since:
+            return False
+        return not (until and str(event["created_at"]) > until)
+
+    events = [event for event in events if matches(event)]
+    events.sort(key=lambda event: event["created_at"], reverse=True)
+    total = len(events)
+    safe_offset = max(0, offset)
+    safe_limit = min(max(1, limit), 500)
+    return {
+        "ok": True,
+        "command": "events.list",
+        "total": total,
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "events": events[safe_offset:safe_offset + safe_limit],
+    }
+
+
+def _registry_entry_for_id(context: HarnessContext, skill_id: str) -> tuple[dict[str, Any], dict[str, Any], Path]:
+    registry, path = _load_registry_document(context)
+    if path is None:
+        raise HarnessError("missing_registry", "Managed registry is required")
+    for entry in registry.get("entries", []):
+        if entry.get("id") == skill_id:
+            return entry, registry, path
+    raise HarnessError("unknown_managed_skill", "Unknown managed skill", details={"skill_id": skill_id})
+
+
+def _safe_skill_slug(value: str) -> str:
+    slug = value.strip().lower().replace("_", "-")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+        raise HarnessError("invalid_skill_slug", "Skill slug must contain lowercase letters, digits, and hyphens")
+    return slug
+
+
+def _skill_description(skill_dir: Path | None) -> tuple[str, str]:
+    if skill_dir is None:
+        return "", "missing"
+    skill_md = skill_dir if skill_dir.name == "SKILL.md" else skill_dir / "SKILL.md"
+    if not skill_md.exists():
+        return "", "missing"
+    lines = skill_md.read_text(encoding="utf-8", errors="ignore").splitlines()
+    for index, line in enumerate(lines):
+        if line.strip().startswith("description:"):
+            return line.split(":", 1)[1].strip().strip('"\''), "derived"
+        if line.strip() == "---" and index > 0:
+            break
+    for line in lines:
+        if line.strip() and not line.startswith("#") and line.strip() != "---":
+            return line.strip()[:240], "derived"
+    return "", "missing"
+
+
+def _load_taxonomy(context: HarnessContext) -> dict[str, Any]:
+    raw = read_json(context.control_plane_dir / "taxonomy.json", required=False)
+    return raw if isinstance(raw, dict) else {"groups": []}
+
+
+def _peer_group_for(record: dict[str, Any], taxonomy: dict[str, Any]) -> str | None:
+    skill_id = str(record.get("id", ""))
+    category = str(record.get("category") or record.get("metadata", {}).get("category") or "")
+    tags = set(_coerce_string_list(record.get("tags")))
+    explicit = str(record.get("capability_group") or "").strip()
+    if explicit:
+        return explicit
+    for group in taxonomy.get("groups", []):
+        if not isinstance(group, dict):
+            continue
+        if skill_id in _coerce_string_list(group.get("exclude")):
+            continue
+        if skill_id in _coerce_string_list(group.get("include")):
+            return str(group.get("id"))
+        match = group.get("match", {}) if isinstance(group.get("match"), dict) else {}
+        categories = set(_coerce_string_list(match.get("categories")))
+        required_tags = set(_coerce_string_list(match.get("tags")))
+        if (not categories or category in categories) and required_tags.issubset(tags):
+            return str(group.get("id"))
+    return None
+
+
+def _usage_rows(context: HarnessContext, skill_id: str | None = None, *, days: int = 30) -> list[dict[str, Any]]:
+    ensure_state(context)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    query = "SELECT * FROM skill_events WHERE event_time >= ?"
+    params: list[Any] = [cutoff]
+    if skill_id:
+        query += " AND skill_id = ?"
+        params.append(skill_id)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in conn.execute(query, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def usage_summary(context: HarnessContext, skill_id: str, *, days: int = 30) -> dict[str, Any]:
+    rows = _usage_rows(context, skill_id, days=days)
+    explicit = [row for row in rows if row["capture_method"] == "explicit"]
+    inferred = [row for row in rows if row["event_type"] == "inferred_read"]
+    started = sum(row["event_type"] == "started" for row in explicit)
+    succeeded = sum(row["event_type"] == "succeeded" for row in explicit)
+    failed = sum(row["event_type"] == "failed" for row in explicit)
+    timestamps = [row["event_time"] for row in rows]
+    return {
+        "window_days": days,
+        "selected": sum(row["event_type"] == "selected" for row in explicit),
+        "started": started,
+        "succeeded": succeeded,
+        "failed": failed,
+        "inferred_reads": len(inferred),
+        "weighted_references": round(sum(float(row["confidence"]) * 0.25 for row in inferred), 4),
+        "success_rate": round(succeeded / started, 4) if started else None,
+        "unique_sessions": len({row["session_id"] for row in explicit if row.get("session_id")}),
+        "last_called_at": max(timestamps) if timestamps else None,
+        "data_quality": "measured" if explicit else ("inferred" if inferred else "insufficient_data"),
+    }
+
+
+def list_skill_views(
+    context: HarnessContext,
+    *,
+    status: str | None = None,
+    source: str | None = None,
+    category: str | None = None,
+    query: str | None = None,
+    include_deleted: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict[str, Any]:
+    inventory = scan_inventory(context)
+    inventory_by_path = {item["path"]: item for item in inventory["skills"]}
+    registry_raw, _ = _load_registry_document(context)
+    records = _normalize_skill_records(registry_raw, context.repo_root)
+    taxonomy = _load_taxonomy(context)
+    views: list[dict[str, Any]] = []
+    for skill_id, record in records.items():
+        source_path = record.get("path")
+        relative = str(source_path.relative_to(context.repo_root)) if isinstance(source_path, Path) and source_path.is_relative_to(context.repo_root) else ""
+        inventory_key = relative[:-9] if relative.endswith("/SKILL.md") else relative
+        inventory_item = inventory_by_path.get(inventory_key, {})
+        lifecycle = record.get("lifecycle", {}) if isinstance(record.get("lifecycle"), dict) else {}
+        if lifecycle.get("deleted_at") and not include_deleted:
+            continue
+        derived_description, description_source = _skill_description(source_path if isinstance(source_path, Path) else None)
+        configured_description = str(record.get("description") or "")
+        description = derived_description if configured_description == "ModeSkills-managed skill." else (configured_description or derived_description)
+        configured_category = str(record.get("category") or "")
+        resolved_category = record.get("metadata", {}).get("category") if configured_category in {"", "uncategorized"} else configured_category
+        record_for_group = {**record, "category": resolved_category}
+        view = {
+            "skill_id": skill_id,
+            "display_name": record.get("name") or skill_id,
+            "description": description,
+            "description_source": "managed" if description == configured_description and configured_description else description_source,
+            "category": resolved_category,
+            "tags": _coerce_string_list(record.get("tags")),
+            "owner": record.get("owner"),
+            "risk_level": record.get("risk_level", "medium"),
+            "status": record.get("status"),
+            "source": {"type": record.get("source", {}).get("type"), "path": relative},
+            "version": record.get("version"),
+            "metadata_hash": record.get("metadata_hash"),
+            "lifecycle": lifecycle,
+            "peer_group": _peer_group_for(record_for_group, taxonomy),
+            "inventory": inventory_item,
+            "usage": usage_summary(context, skill_id),
+        }
+        if status and view["status"] != status:
+            continue
+        if source and view["source"]["type"] != source:
+            continue
+        if category and view["category"] != category:
+            continue
+        haystack = " ".join([str(view["display_name"]), str(view["description"]), str(view["category"]), " ".join(view["tags"])]).casefold()
+        if query and query.casefold() not in haystack:
+            continue
+        views.append(view)
+    external, _ = _load_external_registry(context)
+    for record in external.get("entries", []):
+        if not isinstance(record, dict):
+            continue
+        if source and source != "external":
+            continue
+        if status and record.get("status") != status:
+            continue
+        views.append({
+            "skill_id": record.get("id"), "display_name": record.get("name"),
+            "description": record.get("description", ""), "description_source": "managed",
+            "category": record.get("category"), "tags": _coerce_string_list(record.get("tags")),
+            "owner": record.get("owner"), "risk_level": record.get("risk_level", "high"),
+            "status": record.get("status"), "source": record.get("source", {}),
+            "version": record.get("version"), "metadata_hash": record.get("metadata_hash"),
+            "lifecycle": {}, "peer_group": _peer_group_for(record, taxonomy),
+            "inventory": {}, "usage": usage_summary(context, str(record.get("id"))),
+        })
+    views.sort(key=lambda item: (str(item.get("category") or ""), str(item.get("display_name") or "").casefold()))
+    total = len(views)
+    safe_offset = max(0, offset)
+    safe_limit = min(max(1, limit), 500) if limit is not None else total
+    return {
+        "ok": True,
+        "command": "skills.list",
+        "baseline_hash": _control_plane_hash(context),
+        "count": len(views[safe_offset:safe_offset + safe_limit]),
+        "total": total,
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "skills": views[safe_offset:safe_offset + safe_limit],
+    }
+
+
+def record_skill_event(context: HarnessContext, event: dict[str, Any]) -> dict[str, Any]:
+    ensure_state(context)
+    event_id = str(event.get("event_id") or uuid.uuid4().hex)
+    skill_id = str(event.get("skill_id") or "")
+    event_type = str(event.get("event_type") or "")
+    if not SKILL_ID_RE.fullmatch(skill_id) or event_type not in SKILL_EVENT_TYPES:
+        raise HarnessError("invalid_skill_event", "Skill events require a canonical skill id and supported event type")
+    capture_method = str(event.get("capture_method") or ("inferred" if event_type == "inferred_read" else "explicit"))
+    if capture_method not in {"explicit", "inferred", "manual"}:
+        raise HarnessError("invalid_capture_method", "Unsupported capture method")
+    if event_type in {"succeeded", "failed"} and capture_method == "explicit":
+        correlation_id = event.get("correlation_id") or event.get("session_id")
+        if correlation_id:
+            prior = _usage_rows(context, skill_id, days=3650)
+            if not any(row.get("correlation_id") == correlation_id and row["event_type"] == "started" for row in prior):
+                raise HarnessError("terminal_event_without_start", "Explicit succeeded/failed event requires a matching started event")
+    payload = {
+        "event_id": event_id, "created_at": utc_now(), "skill_id": skill_id, "event_type": event_type,
+        "event_time": str(event.get("event_time") or utc_now()), "platform": str(event.get("platform") or "unknown"),
+        "source": str(event.get("source") or "unknown"), "session_id": event.get("session_id"),
+        "correlation_id": event.get("correlation_id"), "capture_method": capture_method,
+        "confidence": float(event.get("confidence", 1.0 if capture_method == "explicit" else 0.5)),
+        "duration_ms": event.get("duration_ms"), "input_tokens": event.get("input_tokens"),
+        "output_tokens": event.get("output_tokens"), "cost": event.get("cost"),
+        "error_class": event.get("error_class"), "target_name": event.get("target_name"),
+        "profile_name": event.get("profile_name"), "status": "accepted", "anomaly_code": None,
+    }
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        try:
+            conn.execute("""INSERT INTO skill_events (event_id, created_at, skill_id, event_type, event_time, platform, source, session_id, correlation_id, capture_method, confidence, duration_ms, input_tokens, output_tokens, cost, error_class, target_name, profile_name, status, anomaly_code, raw_json) VALUES (:event_id,:created_at,:skill_id,:event_type,:event_time,:platform,:source,:session_id,:correlation_id,:capture_method,:confidence,:duration_ms,:input_tokens,:output_tokens,:cost,:error_class,:target_name,:profile_name,:status,:anomaly_code,:raw_json)""", {**payload, "raw_json": canonical_json(event)})
+            conn.commit()
+        except sqlite3.IntegrityError:
+            payload["status"] = "duplicate"
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / DEFAULT_TELEMETRY_JSONL, payload)
+    return {"ok": True, "command": "telemetry.record", "event": payload}
+
+
+def _persist_v2_plan(context: HarnessContext, plan: dict[str, Any], *, status: str = "draft", approval_token: str | None = None) -> None:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO v2_governance_plans (plan_id, created_at, action, status, baseline_hash, approval_token, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (plan["plan_id"], plan["created_at"], plan["action"], status, plan["baseline_hash"], approval_token, canonical_json(plan)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def create_governance_change_plan(context: HarnessContext, *, action: str, payload: dict[str, Any], actor: str = "local-user") -> dict[str, Any]:
+    """Create a persisted, reviewable CRUD or distribution plan without changing source state."""
+    if action not in {"create", "update", "soft-delete", "restore", "distribute", "rollback"}:
+        raise HarnessError("unsupported_governance_action", "Unsupported governance action", details={"action": action})
+    baseline_hash = _control_plane_hash(context)
+    actions: list[dict[str, Any]] = []
+    risks: list[str] = []
+    if action == "create":
+        slug = _safe_skill_slug(str(payload.get("slug") or ""))
+        category = str(payload.get("category") or "uncategorized")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", category):
+            raise HarnessError("invalid_category", "Category contains unsupported path characters")
+        skill_id = f"mode/{slug}"
+        registry, _ = _load_registry_document(context)
+        if any(item.get("id") == skill_id for item in registry.get("entries", [])):
+            raise HarnessError("duplicate_skill_id", "Managed skill already exists", details={"skill_id": skill_id})
+        actions.append({"type": "create_managed_skill", "skill_id": skill_id, "slug": slug, "category": category, "metadata": dict(payload)})
+    elif action in {"update", "soft-delete", "restore"}:
+        skill_id = str(payload.get("skill_id") or "")
+        entry, _, _ = _registry_entry_for_id(context, skill_id)
+        if action == "update":
+            allowed = {"description", "owner", "tags", "risk_level", "capability_group", "status"}
+            patch = {key: value for key, value in payload.get("patch", {}).items() if key in allowed}
+            if not patch:
+                raise HarnessError("empty_update", "No supported metadata fields were supplied")
+            actions.append({"type": "update_managed_skill", "skill_id": skill_id, "before": {key: entry.get(key) for key in patch}, "patch": patch})
+        elif action == "soft-delete":
+            actions.append({"type": "soft_delete_managed_skill", "skill_id": skill_id, "reason": str(payload.get("reason") or "No reason supplied")})
+            risks.append("Soft deletion disables distribution but retains source files for recovery.")
+        else:
+            actions.append({"type": "restore_managed_skill", "skill_id": skill_id})
+    elif action == "distribute":
+        target_name = str(payload.get("target_name") or "") or None
+        profile_name = str(payload.get("profile_name") or "") or None
+        preview = build_deploy_plan(context, target_name=target_name, profile_name=profile_name)
+        actions.append({"type": "deploy", "preview": preview, "target_name": target_name, "profile_name": profile_name})
+        risks.append("Distribution can change the selected local target only after approval and a second conflict check.")
+    else:
+        target_name = str(payload.get("target_name") or "") or None
+        preview = deploy_rollback(context, target_name=target_name, execute=False)
+        actions.append({"type": "rollback", "preview": preview, "target_name": target_name})
+    plan = {
+        "ok": True, "command": "governance.v2.plan", "version": "2.0.0", "plan_id": uuid.uuid4().hex,
+        "created_at": utc_now(), "actor": actor, "action": action, "baseline_hash": baseline_hash,
+        "actions": actions, "risks": risks, "status": "draft",
+    }
+    plan["plan_hash"] = stable_hash_object({key: value for key, value in plan.items() if key not in {"created_at", "plan_hash", "status"}})
+    _persist_v2_plan(context, plan)
+    append_jsonl(context.state_dir / DEFAULT_GOVERNANCE_JSONL, plan)
+    return plan
+
+
+def list_governance_change_plans(context: HarnessContext, *, limit: int = 100) -> dict[str, Any]:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute("SELECT status, payload_json FROM v2_governance_plans ORDER BY created_at DESC LIMIT ?", (min(limit, 500),)).fetchall()
+    finally:
+        conn.close()
+    plans = []
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        payload["status"] = row["status"]
+        plans.append(payload)
+    return {"ok": True, "command": "governance.v2.list", "plans": plans}
+
+
+def approve_governance_change_plan(context: HarnessContext, plan_id: str, *, actor: str = "local-user") -> dict[str, Any]:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT payload_json, status FROM v2_governance_plans WHERE plan_id = ?", (plan_id,)).fetchone()
+        if row is None:
+            raise HarnessError("unknown_governance_plan", "Governance plan does not exist", details={"plan_id": plan_id})
+        if row["status"] != "draft":
+            raise HarnessError("invalid_governance_plan_state", "Only draft plans may be approved", details={"status": row["status"]})
+        token = uuid.uuid4().hex
+        conn.execute("UPDATE v2_governance_plans SET status = ?, approval_token = ? WHERE plan_id = ?", ("approved", token, plan_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "command": "governance.v2.approve", "plan_id": plan_id, "approved_by": actor, "approval_token": token}
+
+
+def execute_governance_change_plan(context: HarnessContext, plan_id: str, *, approval_token: str, actor: str = "local-user") -> dict[str, Any]:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT payload_json, status, approval_token FROM v2_governance_plans WHERE plan_id = ?", (plan_id,)).fetchone()
+        if row is None or row["status"] != "approved" or row["approval_token"] != approval_token:
+            raise HarnessError("invalid_plan_approval", "A matching one-time approval is required")
+        plan = json.loads(row["payload_json"])
+        if plan.get("baseline_hash") != _control_plane_hash(context):
+            raise HarnessError("governance_state_changed", "Control-plane changed after plan creation")
+        result: dict[str, Any] = {"plan_id": plan_id, "action": plan["action"], "actor": actor, "executed_at": utc_now()}
+        for item in plan["actions"]:
+            action_type = item["type"]
+            if action_type == "create_managed_skill":
+                metadata = item["metadata"]
+                skill_dir = context.repo_root / "skills-unified" / item["category"] / item["slug"]
+                if skill_dir.exists():
+                    raise HarnessError("skill_path_exists", "Skill directory already exists", details={"path": str(skill_dir)})
+                registry, registry_path = _load_registry_document(context)
+                if registry_path is None:
+                    raise HarnessError("missing_registry", "Registry is missing")
+                content = f"---\nname: {metadata.get('display_name') or item['slug']}\ndescription: {metadata.get('description') or 'Managed skill.'}\n---\n"
+                ensure_directory(skill_dir)
+                try:
+                    (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+                    source_path = str(skill_dir.relative_to(context.repo_root) / "SKILL.md")
+                    entry = {
+                        "id": item["skill_id"], "kind": "skill", "source": {"type": "local", "path": source_path},
+                        "version": "0.0.0+local", "trust": "first_party", "status": "active", "load_policy": "on_demand",
+                        "metadata_hash": f"sha256:{hashlib.sha256(content.encode('utf-8')).hexdigest()}",
+                        "metadata": {"category": item["category"], "display_name": metadata.get("display_name") or item["slug"], "skill_name": item["slug"]},
+                        "description": metadata.get("description") or "Managed skill.", "owner": metadata.get("owner") or "modeSkills",
+                        "tags": _coerce_string_list(metadata.get("tags")), "risk_level": metadata.get("risk_level") or "medium",
+                        "capability_group": metadata.get("capability_group") or None,
+                    }
+                    registry["entries"].append(entry)
+                    write_json_atomic(registry_path, registry)
+                except Exception:
+                    if skill_dir.exists():
+                        for candidate in skill_dir.iterdir():
+                            candidate.unlink()
+                        skill_dir.rmdir()
+                    raise
+            elif action_type in {"update_managed_skill", "soft_delete_managed_skill", "restore_managed_skill"}:
+                entry, registry, registry_path = _registry_entry_for_id(context, item["skill_id"])
+                if action_type == "update_managed_skill":
+                    entry.update(item["patch"])
+                elif action_type == "soft_delete_managed_skill":
+                    entry["status"] = "disabled"
+                    entry["lifecycle"] = {"deleted_at": utc_now(), "deleted_reason": item["reason"], "deleted_by": actor}
+                else:
+                    entry["status"] = "active"
+                    entry.pop("lifecycle", None)
+                write_json_atomic(registry_path, registry)
+            elif action_type == "deploy":
+                result["deployment"] = deploy_apply(context, target_name=item.get("target_name"), profile_name=item.get("profile_name"), execute=True)
+            elif action_type == "rollback":
+                result["rollback"] = deploy_rollback(context, target_name=item.get("target_name"), execute=True)
+        conn.execute("UPDATE v2_governance_plans SET status = ?, approval_token = NULL WHERE plan_id = ?", ("executed", plan_id))
+        conn.commit()
+    finally:
+        conn.close()
+    receipt = {"ok": True, "command": "governance.v2.execute", **result, "plan_hash": plan["plan_hash"]}
+    _record_governance(context, {"run_id": uuid.uuid4().hex, "generated_at": utc_now(), "action": plan["action"], "plan": plan, "receipt": receipt}, status="applied", dry_run=False)
+    return receipt
+
+
+def generate_test_plan(context: HarnessContext, *, skill_id: str, actor: str = "local-user") -> dict[str, Any]:
+    views = list_skill_views(context, include_deleted=True)["skills"]
+    skill = next((item for item in views if item["skill_id"] == skill_id), None)
+    if skill is None:
+        raise HarnessError("unknown_skill", "Cannot generate a test plan for an unknown skill", details={"skill_id": skill_id})
+    group = skill.get("peer_group")
+    peer_count = sum(item.get("peer_group") == group for item in views) if group else 1
+    cases = [
+        {
+            "id": "governance.metadata", "layer": "governance",
+            "objective": "Validate metadata, source path, lifecycle and secret-safety.",
+            "preconditions": ["Control-plane snapshot is available"],
+            "input": "Managed registry entry and skill source tree",
+            "expected_result": "Schema-valid, in-bound source, declared lifecycle and no unredacted secret evidence.",
+            "assertion": "All mandatory governance rules pass; evidence contains locations only.",
+            "failure_modes": ["schema_error", "path_escape", "secret_evidence"],
+            "requires_network": False, "requires_credentials": False, "requires_paid_service": False,
+            "side_effect": "none", "risk": "low", "evidence_source": ["registry", "SKILL.md", "audit"],
+        },
+        {
+            "id": "group.capability", "layer": "peer_group",
+            "objective": f"Compare declared behavior with the {group or 'ungrouped'} peer template.",
+            "preconditions": ["Peer-group taxonomy has been reviewed"],
+            "input": "Representative family inputs and declared capability boundary",
+            "expected_result": "Output meets the family contract without crossing documented boundaries.",
+            "assertion": "Evaluator records pass/fail against the shared output and boundary criteria.",
+            "failure_modes": ["unsupported_input", "contract_mismatch", "boundary_escape"],
+            "requires_network": False, "requires_credentials": False, "requires_paid_service": False,
+            "side_effect": "none", "risk": "medium", "evidence_source": ["taxonomy", "skill_description"],
+        },
+        {
+            "id": "skill.contract", "layer": "skill",
+            "objective": "Exercise declared inputs, expected output shape and documented failure handling.",
+            "preconditions": ["Use isolated test data", "Review credentials and external side effects before running"],
+            "input": "Skill-specific representative request derived from documentation",
+            "expected_result": "Declared output shape or a documented, redacted failure response.",
+            "assertion": "External evaluator compares observed output with the documented contract.",
+            "failure_modes": ["dependency_missing", "credential_required", "external_service_error"],
+            "requires_network": True, "requires_credentials": bool(skill.get("inventory", {}).get("file_count", 0)), "requires_paid_service": False,
+            "side_effect": "review_before_run", "risk": skill.get("risk_level", "medium"), "evidence_source": ["SKILL.md", "dependency_declarations"],
+        },
+    ]
+    plan = {"ok": True, "command": "test-plan.generate", "plan_id": uuid.uuid4().hex, "created_at": utc_now(), "actor": actor, "skill_id": skill_id, "peer_group": group, "peer_count": peer_count, "baseline_hash": _control_plane_hash(context), "status": "draft", "cases": cases}
+    plan["plan_hash"] = stable_hash_object({key: value for key, value in plan.items() if key not in {"created_at", "plan_hash"}})
+    ensure_state(context)
+    write_json_atomic(context.state_dir / TEST_PLAN_DIRNAME / f"{plan['plan_id']}.json", plan)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute("INSERT INTO test_plans (plan_id, created_at, skill_id, peer_group_id, baseline_hash, plan_hash, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)", (plan["plan_id"], plan["created_at"], skill_id, group, plan["baseline_hash"], plan["plan_hash"], canonical_json(plan)))
+        conn.commit()
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / DEFAULT_TEST_PLANS_JSONL, plan)
+    return plan
+
+
+def list_test_plans(context: HarnessContext, *, skill_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    ensure_state(context)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        if skill_id:
+            rows = conn.execute("SELECT payload_json FROM test_plans WHERE skill_id = ? ORDER BY created_at DESC LIMIT ?", (skill_id, min(limit, 500))).fetchall()
+        else:
+            rows = conn.execute("SELECT payload_json FROM test_plans ORDER BY created_at DESC LIMIT ?", (min(limit, 500),)).fetchall()
+    finally:
+        conn.close()
+    return {"ok": True, "command": "test-plan.list", "plans": [json.loads(row["payload_json"]) for row in rows]}
+
+
+def import_assessment_result(context: HarnessContext, result: dict[str, Any]) -> dict[str, Any]:
+    ensure_state(context)
+    required = {"skill_id", "plan_id", "case_id", "outcome"}
+    if not required.issubset(result) or result["outcome"] not in {"passed", "failed", "skipped"}:
+        raise HarnessError("invalid_assessment_result", "Assessment result requires skill_id, plan_id, case_id, and passed/failed/skipped outcome")
+    plan_path = context.state_dir / TEST_PLAN_DIRNAME / f"{result['plan_id']}.json"
+    plan = read_json(plan_path)
+    if plan.get("skill_id") != result["skill_id"] or not any(case["id"] == result["case_id"] for case in plan.get("cases", [])):
+        raise HarnessError("assessment_plan_mismatch", "Assessment result does not match the generated plan")
+    payload = {"result_id": str(result.get("result_id") or uuid.uuid4().hex), "created_at": utc_now(), **result, "baseline_hash": plan["baseline_hash"], "stale": plan["baseline_hash"] != _control_plane_hash(context)}
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    try:
+        conn.execute("INSERT OR IGNORE INTO assessment_results (result_id, created_at, skill_id, plan_id, case_id, baseline_hash, stale, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (payload["result_id"], payload["created_at"], payload["skill_id"], payload["plan_id"], payload["case_id"], payload["baseline_hash"], 1 if payload["stale"] else 0, canonical_json(payload)))
+        conn.commit()
+    finally:
+        conn.close()
+    append_jsonl(context.state_dir / DEFAULT_ASSESSMENTS_JSONL, payload)
+    return {"ok": True, "command": "assessment.import", "result": payload}
+
+
+def skill_capability_profile(context: HarnessContext, skill_id: str) -> dict[str, Any]:
+    view = next((item for item in list_skill_views(context, include_deleted=True)["skills"] if item["skill_id"] == skill_id), None)
+    if view is None:
+        raise HarnessError("unknown_skill", "Unknown skill", details={"skill_id": skill_id})
+    usage = usage_summary(context, skill_id, days=30)
+    conn = sqlite3.connect(context.state_dir / DEFAULT_EVENT_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        results = [json.loads(row["payload_json"]) for row in conn.execute("SELECT payload_json FROM assessment_results WHERE skill_id = ? AND stale = 0", (skill_id,)).fetchall()]
+    finally:
+        conn.close()
+    audit = evaluate_skills(context)
+    errors = sum(item["severity"] == "error" and item.get("skill_id") in {None, skill_id, skill_id.rsplit("/", 1)[-1]} for item in audit["issues"])
+    warnings = sum(item["severity"] == "warning" and item.get("skill_id") in {None, skill_id, skill_id.rsplit("/", 1)[-1]} for item in audit["issues"])
+    plan_count = len(list_test_plans(context, skill_id=skill_id)["plans"])
+    outcome_rows = [item for item in results if item["outcome"] in {"passed", "failed"}]
+    external_unreviewed = view.get("source", {}).get("type") not in {"local", None} and view.get("status") in {"discovered", "quarantined", "rejected"}
+    security_score = 0 if external_unreviewed else max(0, 100 - errors * 25 - warnings * 5)
+    dimensions: dict[str, dict[str, Any]] = {
+        "task_effectiveness": {"score": round(100 * sum(item["outcome"] == "passed" for item in outcome_rows) / len(outcome_rows), 2) if outcome_rows else None, "source": "measured", "sample_size": len(outcome_rows)},
+        "stability": {"score": round(100 * usage["succeeded"] / usage["started"], 2) if usage["started"] >= 10 else None, "source": "measured", "sample_size": usage["started"]},
+        "efficiency_cost": {"score": None, "source": "insufficient_data", "sample_size": 0},
+        "security_compliance": {"score": security_score, "source": "inferred" if external_unreviewed else "measured", "sample_size": errors + warnings, "confidence": "low" if external_unreviewed else "high"},
+        "usage_value": {"score": min(100, round(usage["started"] * 5 + usage["unique_sessions"] * 10 + (20 if usage["last_called_at"] else 0), 2)) if usage["data_quality"] != "insufficient_data" else None, "source": usage["data_quality"], "sample_size": usage["started"] + usage["inferred_reads"]},
+        "maintainability": {"score": min(100, 40 + (20 if view["description"] else 0) + (20 if view["tags"] else 0) + (20 if plan_count else 0)), "source": "measured", "sample_size": plan_count},
+    }
+    recommendations: list[dict[str, Any]] = []
+    if external_unreviewed or dimensions["security_compliance"]["score"] < 60:
+        recommendations.append({"type": "block_distribution", "reason": "External integrity/license is not reviewed" if external_unreviewed else "Security/compliance score is below 60", "requires_review": True})
+    for key, value in dimensions.items():
+        if value["score"] is not None and value["score"] < 60 and key != "security_compliance":
+            recommendations.append({"type": "review_optimize", "dimension": key, "reason": f"{key} score is below 60", "requires_review": True})
+    if dimensions["stability"]["score"] is not None and dimensions["stability"]["score"] < 50:
+        recommendations.append({"type": "review_disable", "reason": "Stability is below 50 with sufficient samples", "requires_review": True})
+    return {"ok": True, "command": "capability.profile", "skill_id": skill_id, "dimensions": dimensions, "recommendations": recommendations, "usage": usage, "baseline_hash": _control_plane_hash(context)}
 
 
 def emit_json(payload: dict[str, Any], *, stream: Any = None) -> None:

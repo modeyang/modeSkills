@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "control-plane/schemas/external-registry.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "defaults",
+    "entries"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "load_policy",
+        "license",
+        "integrity",
+        "trust",
+        "isolation"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["discovered", "quarantined", "reviewed", "rejected"]
+        },
+        "load_policy": {
+          "type": "string",
+          "enum": ["manual_review"]
+        },
+        "license": {
+          "$ref": "#/$defs/license"
+        },
+        "integrity": {
+          "$ref": "#/$defs/integrity"
+        },
+        "trust": {
+          "$ref": "#/$defs/trust"
+        },
+        "isolation": {
+          "$ref": "#/$defs/isolation"
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "description",
+          "category",
+          "tags",
+          "kind",
+          "source",
+          "version",
+          "status",
+          "load_policy",
+          "license",
+          "integrity",
+          "trust",
+          "isolation",
+          "metadata_hash",
+          "metadata"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^external/[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "const": "skill"
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "locator",
+              "copy_mode",
+              "discovered_at",
+              "discovered_by",
+              "source_hash"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["plugin", "system", "third_party", "git", "local"]
+              },
+              "locator": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "copy_mode": {
+                "type": "string",
+                "enum": ["reference_only"]
+              },
+              "discovered_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "discovered_by": {
+                "type": "string"
+              },
+              "source_hash": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          },
+          "version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["discovered", "quarantined", "reviewed", "rejected"]
+          },
+          "load_policy": {
+            "type": "string",
+            "enum": ["manual_review"]
+          },
+          "license": {
+            "$ref": "#/$defs/license"
+          },
+          "integrity": {
+            "$ref": "#/$defs/integrity"
+          },
+          "trust": {
+            "$ref": "#/$defs/trust"
+          },
+          "isolation": {
+            "$ref": "#/$defs/isolation"
+          },
+          "metadata_hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "display_name",
+              "skill_name"
+            ],
+            "properties": {
+              "display_name": {
+                "type": "string"
+              },
+              "skill_name": {
+                "type": "string"
+              },
+              "category": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "value"
+      ],
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "const": "sha256"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "expression"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["approved", "restricted", "prohibited", "unknown"]
+        },
+        "expression": {
+          "type": "string"
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "verified_at"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["verified", "unverifiable", "unknown", "tampered"]
+        },
+        "verified_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "reviewed"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": ["unreviewed", "publisher_attested", "verified", "blocked"]
+        },
+        "reviewed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "copied"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["reference_only", "quarantined"]
+        },
+        "copied": {
+          "type": "boolean",
+          "const": false
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

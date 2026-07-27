@@ -1,0 +1,26 @@
+{
+  "$schema": "schemas/external-registry.schema.json",
+  "defaults": {
+    "status": "discovered",
+    "load_policy": "manual_review",
+    "license": {
+      "status": "unknown",
+      "expression": "NOASSERTION"
+    },
+    "integrity": {
+      "status": "unknown",
+      "verified_at": null
+    },
+    "trust": {
+      "level": "unreviewed",
+      "reviewed": false
+    },
+    "isolation": {
+      "mode": "reference_only",
+      "copied": false,
+      "reason": "external candidate metadata is recorded by reference only"
+    }
+  },
+  "entries": [],
+  "schema_version": "1.0.0"
+}
