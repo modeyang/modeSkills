@@ -111,6 +111,12 @@ def build_parser() -> argparse.ArgumentParser:
     range_parser.add_argument("--start", required=True, help="开始日期，格式 YYYY-MM-DD")
     range_parser.add_argument("--end", required=True, help="结束日期，格式 YYYY-MM-DD")
 
+    extract_parser = monitor_subparsers.add_parser("extract", help="提取视频内容（解析+转写）保存到本地")
+    extract_parser.add_argument("--video", action="append", default=[], help="指定 video_id 提取")
+    extract_parser.add_argument("--blogger", action="append", default=[], help="提取指定博主的未处理视频")
+    extract_parser.add_argument("--all", action="store_true", help="提取所有未处理视频")
+    extract_parser.add_argument("--limit", type=int, default=10, help="最多提取数量（默认 10）")
+
     return parser
 
 
@@ -135,6 +141,7 @@ def _build_runtime(backend: str = "json"):
         registry_store=registry_store,
         state_store=state_store,
         douyin_client=client,
+        sqlite_store=sqlite_store,
     )
     return config, registry_store, state_store, sqlite_store, client, service
 
@@ -429,6 +436,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 print(to_json(_run_result_to_dict(result)))
                 return 0
 
+            if args.monitor_command == "extract":
+                return _handle_extract(args, config, sqlite_store, registry_store)
+
         raise MonitorError("invalid_input", "Unsupported command combination.")
     except MonitorError as exc:
         print(to_json({"status": "error", "error": exc.to_dict()}))
@@ -437,6 +447,55 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
 def _run_result_to_dict(run_result: RunResult) -> dict:
     return run_result.to_dict()
+
+
+def _handle_extract(args, config, sqlite_store, registry_store) -> int:
+    """Handle the monitor extract subcommand."""
+    from scripts.content_extractor import ContentExtractor
+
+    extractor = ContentExtractor(
+        output_dir=config.runtime_dir / "extracted",
+        log_file=config.log_file,
+    )
+
+    videos_to_extract: list[dict[str, str]] = []
+
+    if args.video:
+        # Extract specific video IDs
+        if sqlite_store is None:
+            raise MonitorError("invalid_input", "extract --video requires sqlite backend.")
+        for vid in args.video:
+            row = sqlite_store.video_get(vid)
+            if row is None:
+                raise MonitorError("video_not_found", f"Video not found: {vid}")
+            videos_to_extract.append({"video_id": vid, "share_url": row["share_url"]})
+    elif args.blogger or args.all:
+        # Extract unprocessed videos for bloggers
+        if sqlite_store is None:
+            raise MonitorError("invalid_input", "extract --blogger/--all requires sqlite backend.")
+        blogger_ids = None if args.all else args.blogger
+        unprocessed = sqlite_store.unprocessed_videos(blogger_ids=blogger_ids, limit=args.limit)
+        videos_to_extract = [
+            {"video_id": v["video_id"], "share_url": v["share_url"]}
+            for v in unprocessed
+        ]
+    else:
+        raise MonitorError("invalid_input", "Use --video, --blogger, or --all to select videos.")
+
+    if not videos_to_extract:
+        print(to_json({"status": "success", "message": "No videos to extract.", "total": 0, "succeeded": 0, "failed": 0, "results": []}))
+        return 0
+
+    batch_result = extractor.extract_batch(videos_to_extract)
+
+    # Mark successfully extracted videos as processed
+    if sqlite_store:
+        for item in batch_result["results"]:
+            if item.get("status") in ("success", "partial_success", "skipped"):
+                sqlite_store.video_mark_processed(item["video_id"])
+
+    print(to_json({"status": "success", **batch_result}))
+    return 0
 
 
 def _resolve_state_key(key: str, registry_store: RegistryStore) -> str:

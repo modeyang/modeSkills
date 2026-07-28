@@ -235,6 +235,26 @@ class SQLiteStore:
             ).fetchone()
             return self._row_to_blogger(row) if row else None
 
+    def resolve_many(
+        self, keys: list[str] | None = None, *, enabled_only: bool = False
+    ) -> tuple[list[BloggerRecord], list[str]]:
+        """Resolve multiple blogger keys; return (matched, missing)."""
+        records = self.blogger_list(enabled_only=enabled_only)
+        if not keys:
+            return records, []
+        selected: list[BloggerRecord] = []
+        missing: list[str] = []
+        for key in keys:
+            record = next(
+                (r for r in records if key in {r.alias, r.blogger_id, r.source_ref}),
+                None,
+            )
+            if record is None:
+                missing.append(key)
+            else:
+                selected.append(record)
+        return selected, missing
+
     def blogger_remove(self, key: str) -> BloggerRecord:
         """Remove a blogger and all their videos (CASCADE)."""
         record = self.blogger_find(key)
@@ -382,13 +402,17 @@ class SQLiteStore:
         count = 0
         with _conn(self.db_path) as conn:
             for video in videos:
+                # Validate create_time is a non-negative integer
+                create_time = video.create_time
+                if not isinstance(create_time, int) or isinstance(create_time, bool) or create_time < 0:
+                    create_time = 0
                 conn.execute(
                     UPSERT_VIDEO,
                     (
                         video.video_id,
                         blogger_id,
                         video.title,
-                        video.create_time,
+                        create_time,
                         video.share_url,
                         video.cover,
                         0,
@@ -406,6 +430,16 @@ class SQLiteStore:
                 "UPDATE videos SET processed = 1, processed_at = ? WHERE video_id = ?",
                 (now, video_id),
             )
+
+    def video_get(self, video_id: str) -> dict[str, Any] | None:
+        """Return a single video record as dict, or None."""
+        with _conn(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM videos WHERE video_id = ?", (video_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return self._row_to_video(row).to_dict()
 
     def videos_by_blogger(
         self,
@@ -451,8 +485,9 @@ class SQLiteStore:
         *,
         blogger_ids: list[str] | None = None,
         since_timestamp: int | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Return unprocessed videos with blogger alias, for INVESTRAG ingestion."""
+        """Return unprocessed videos with blogger alias, for content extraction."""
         sql = """
             SELECT v.*, b.alias, b.tags
             FROM videos v
@@ -468,6 +503,9 @@ class SQLiteStore:
             sql += f" AND v.blogger_id IN ({placeholders})"
             params.extend(blogger_ids)
         sql += " ORDER BY v.create_time DESC"
+        if limit is not None and limit > 0:
+            sql += " LIMIT ?"
+            params.append(limit)
         with _conn(self.db_path) as conn:
             rows = conn.execute(sql, params).fetchall()
             return [

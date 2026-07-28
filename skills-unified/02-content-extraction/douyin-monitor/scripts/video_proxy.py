@@ -33,6 +33,7 @@ _ALLOWED_VIDEO_HOST_SUFFIXES = (
     ".ixigua.com",
     ".bytecdn.cn",
     ".byteimg.com",
+    ".snssdk.com",
 )
 
 
@@ -105,8 +106,11 @@ def _is_allowed_video_url(raw_url: str) -> bool:
 def _is_douyin_resolution_url(raw_url: str) -> bool:
     parsed = urlparse(raw_url)
     hostname = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and (
-        hostname == "douyin.com" or hostname.endswith(".douyin.com")
+    if parsed.scheme != "https" or not hostname:
+        return False
+    return any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in ("douyin.com", "iesdouyin.com")
     )
 
 
@@ -194,6 +198,7 @@ class VideoProxy:
         clock: Callable[[], float] = time.monotonic,
         user_agent: str = DEFAULT_USER_AGENT,
         chunk_size: int = 64 * 1024,
+        fallback_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -213,6 +218,7 @@ class VideoProxy:
         self._clock = clock
         self.user_agent = user_agent
         self.chunk_size = chunk_size
+        self._fallback_resolver = fallback_resolver
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._cache_lock = threading.Lock()
 
@@ -327,6 +333,15 @@ class VideoProxy:
                     "Douyin video request failed.",
                 )
             play_url = extract_play_url(response.text)
+            if not play_url and self._fallback_resolver is not None:
+                LOGGER.info("HTML extraction failed, trying fallback resolver")
+                try:
+                    resolved_by_fallback = self._fallback_resolver(metadata["share_url"])
+                except Exception:
+                    LOGGER.warning("Fallback resolver raised an exception")
+                    resolved_by_fallback = None
+                if resolved_by_fallback and _is_allowed_video_url(resolved_by_fallback):
+                    play_url = resolved_by_fallback
             if not play_url:
                 return _error(
                     "video_unavailable",
@@ -389,11 +404,29 @@ class VideoProxy:
                 stream=True,
             )
             if 300 <= response.status_code < 400:
-                LOGGER.warning("Douyin video stream redirect was rejected")
-                return _error(
-                    "video_unavailable",
-                    "Video URL is unavailable.",
-                )
+                location = response.headers.get("Location") or response.headers.get("location") or ""
+                response.close()
+                if location and _is_allowed_video_url(location):
+                    LOGGER.info("Following validated stream redirect")
+                    response = session.get(
+                        location,
+                        headers=self._stream_headers(),
+                        timeout=self.timeout,
+                        allow_redirects=False,
+                        stream=True,
+                    )
+                    if 300 <= response.status_code < 400:
+                        LOGGER.warning("Douyin video stream chained redirect was rejected")
+                        return _error(
+                            "video_unavailable",
+                            "Video URL is unavailable.",
+                        )
+                else:
+                    LOGGER.warning("Douyin video stream redirect was rejected")
+                    return _error(
+                        "video_unavailable",
+                        "Video URL is unavailable.",
+                    )
             if response.status_code != 200:
                 LOGGER.warning("Douyin video stream returned a non-success status")
                 return _error(

@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import threading
 import webbrowser
 from collections.abc import Callable, Sequence
@@ -19,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from scripts.config import load_app_config
+from scripts.content_extractor import ContentExtractor
 from scripts.dashboard_db import DashboardDatabase
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
@@ -75,6 +78,28 @@ def _http_status_for_monitor_error(error: MonitorError) -> int:
     return status.HTTP_502_BAD_GATEWAY
 
 
+def _build_url_resolver(extractor: ContentExtractor) -> Callable[[str], str | None]:
+    """Fallback video URL resolver: local extracted metadata first, then parser."""
+
+    def resolve(share_url: str) -> str | None:
+        # 1. Check locally extracted metadata (cached play URL)
+        match = re.search(r"/video/(\d+)", share_url)
+        if match:
+            metadata_path = extractor.output_dir / match.group(1) / "metadata.json"
+            if metadata_path.exists():
+                try:
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    url = metadata.get("parse", {}).get("url", "")
+                    if isinstance(url, str) and url.startswith("https://"):
+                        return url
+                except (json.JSONDecodeError, OSError):
+                    pass
+        # 2. Invoke douyin-parser to resolve a fresh play URL
+        return extractor.resolve_play_url(share_url)
+
+    return resolve
+
+
 def create_app(
     db_path: Path,
     project_root: Path,
@@ -87,6 +112,11 @@ def create_app(
     configured_project_root = Path(project_root)
     make_client = client_factory or _default_client_factory(configured_project_root)
     configured_scan_service = scan_service or ScanService(configured_project_root)
+    runtime_dir = configured_project_root / "user-data"
+    extractor = ContentExtractor(
+        output_dir=runtime_dir / "extracted",
+        log_file=runtime_dir / "monitor.log",
+    )
     if video_proxy is None:
         video_config = load_app_config(configured_project_root)
         configured_video_proxy = VideoProxy(
@@ -94,6 +124,7 @@ def create_app(
             cookie_loader=lambda: video_config.cookie,
             timeout=video_config.request_timeout_seconds,
             user_agent=video_config.user_agent,
+            fallback_resolver=_build_url_resolver(extractor),
         )
     else:
         configured_video_proxy = video_proxy
@@ -103,10 +134,12 @@ def create_app(
         store = SQLiteStore(configured_db_path)
         database = DashboardDatabase(configured_db_path)
         database.ensure_schema()
+        runtime_dir.mkdir(parents=True, exist_ok=True)
         app.state.store = store
         app.state.database = database
         app.state.scan_service = configured_scan_service
         app.state.video_proxy = configured_video_proxy
+        app.state.extractor = extractor
         try:
             yield
         finally:
@@ -254,6 +287,60 @@ def create_app(
         return scan_response(
             request.app.state.scan_service.start_blogger(blogger_id, days)
         )
+
+    @app.get("/api/video/{video_id}/transcript")
+    def video_transcript(video_id: str, request: Request) -> dict[str, object]:
+        """Return the locally stored transcript for a video."""
+        extractor_instance: ContentExtractor = request.app.state.extractor
+        transcript = extractor_instance.get_transcript(video_id)
+        if transcript is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "transcript_not_found",
+                    "message": "暂无口播文本，请先提取视频内容。",
+                },
+            )
+        return {"video_id": video_id, "transcript": transcript}
+
+    @app.post("/api/video/{video_id}/extract")
+    def extract_video(video_id: str, request: Request) -> JSONResponse:
+        """Extract content (parse + transcribe) for a single video."""
+        store = store_from(request)
+        video = store.video_get(video_id)
+        if video is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "video_not_found", "message": f"Video not found: {video_id}"},
+            )
+        extractor: ContentExtractor = request.app.state.extractor
+        result = extractor.extract_video(video["share_url"], video_id)
+        if result["status"] in ("success", "partial_success"):
+            store.video_mark_processed(video_id)
+        return JSONResponse(status_code=status.HTTP_200_OK, content=result)
+
+    @app.post("/api/extract")
+    def extract_batch(
+        request: Request,
+        blogger_id: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    ) -> JSONResponse:
+        """Batch extract unprocessed videos."""
+        store = store_from(request)
+        blogger_ids = [blogger_id] if blogger_id else None
+        unprocessed = store.unprocessed_videos(blogger_ids=blogger_ids, limit=limit)
+        if not unprocessed:
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={"status": "success", "total": 0, "succeeded": 0, "failed": 0, "results": []},
+            )
+        extractor: ContentExtractor = request.app.state.extractor
+        videos = [{"video_id": v["video_id"], "share_url": v["share_url"]} for v in unprocessed]
+        batch_result = extractor.extract_batch(videos)
+        for item in batch_result["results"]:
+            if item.get("status") in ("success", "partial_success", "skipped"):
+                store.video_mark_processed(item["video_id"])
+        return JSONResponse(status_code=status.HTTP_200_OK, content=batch_result)
 
     @app.post("/api/blogger", status_code=status.HTTP_201_CREATED)
     def add_blogger(payload: BloggerCreate, request: Request) -> dict[str, object]:

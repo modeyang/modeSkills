@@ -249,7 +249,7 @@ def test_untrusted_stored_url_is_rejected_without_network_access(
         assert session.calls == []
 
 
-def test_stream_rejects_redirect_without_following_or_yielding_bytes(
+def test_stream_follows_allowlisted_redirect(
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "monitor.db"
@@ -259,6 +259,40 @@ def test_stream_rejects_redirect_without_following_or_yielding_bytes(
         status_code=302,
         chunks=(b"must-not-stream",),
         headers={"location": PLAY_URLS["one"], "content-type": "video/mp4"},
+    )
+    final_response = FakeResponse(
+        chunks=(b"video-bytes",),
+        headers={"content-type": "video/mp4"},
+    )
+    stream_session = FakeSession([redirect_response, final_response])
+    sessions = iter((page_session, stream_session))
+    proxy = VideoProxy(
+        db_path=db_path,
+        cookie_loader=lambda: "",
+        session_factory=lambda: next(sessions),
+    )
+
+    result = proxy.open_stream("one")
+
+    assert result["status"] == "success"
+    assert result["content_type"] == "video/mp4"
+    assert list(result["chunks"]) == [b"video-bytes"]
+    assert stream_session.calls[0][1]["allow_redirects"] is False
+    assert redirect_response.iter_content_calls == 0
+    assert redirect_response.closed is True
+    # Second call follows the validated redirect
+    assert stream_session.calls[1][0] == PLAY_URLS["one"]
+    assert stream_session.calls[1][1]["allow_redirects"] is False
+
+
+def test_stream_rejects_non_allowlisted_redirect(tmp_path: Path) -> None:
+    db_path = tmp_path / "monitor.db"
+    create_video_database(db_path)
+    page_session = FakeSession([FakeResponse(text=router_html("one"))])
+    redirect_response = FakeResponse(
+        status_code=302,
+        chunks=(b"must-not-stream",),
+        headers={"location": "https://evil.example.com/steal", "content-type": "video/mp4"},
     )
     stream_session = FakeSession([redirect_response])
     sessions = iter((page_session, stream_session))
@@ -279,6 +313,7 @@ def test_stream_rejects_redirect_without_following_or_yielding_bytes(
     assert redirect_response.iter_content_calls == 0
     assert redirect_response.closed is True
     assert stream_session.closed is True
+    assert len(stream_session.calls) == 1
 
 
 def test_stream_rejects_non_video_content_and_closes_upstream(tmp_path: Path) -> None:

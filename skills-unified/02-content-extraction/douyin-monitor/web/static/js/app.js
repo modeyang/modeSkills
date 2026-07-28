@@ -65,10 +65,27 @@ function showNotice(target, kind, message) {
 let toastTimer = null;
 function showToast(message, isError = false) {
   const toast = byId("toast");
-  toast.className = isError ? "toast error" : "toast";
+  toast.className = isError ? "toast error show" : "toast show";
   toast.textContent = message;
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 3500);
+  toastTimer = window.setTimeout(() => toast.classList.remove("show"), 3500);
+}
+
+function initTheme() {
+  const root = document.documentElement;
+  const saved = localStorage.getItem("douyin-monitor-theme");
+  if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+  const toggle = byId("theme-toggle");
+  const updateLabel = () => {
+    toggle.setAttribute("aria-label", root.dataset.theme === "dark" ? "切换到浅色主题" : "切换到深色主题");
+  };
+  updateLabel();
+  toggle.addEventListener("click", () => {
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    localStorage.setItem("douyin-monitor-theme", next);
+    updateLabel();
+  });
 }
 
 async function loadBloggers() {
@@ -179,7 +196,18 @@ function renderVideos(videos) {
 
 function videoCard(video) {
   const card = element("article", "video-card");
-  const cover = element("div", "video-cover", "▶");
+  const cover = element("div", "video-cover");
+  if (video.cover && /^https?:\/\//.test(video.cover)) {
+    cover.style.backgroundImage = `url(${video.cover})`;
+    cover.style.backgroundSize = "cover";
+    cover.style.backgroundPosition = "center";
+  } else {
+    cover.textContent = "▶";
+  }
+  if (video.processed) {
+    const badge = element("span", "processed-badge", "已提取");
+    cover.append(badge);
+  }
   const body = element("div", "video-body");
   const title = element("h3", "video-title", video.title || "无标题");
   const meta = element("div", "video-meta");
@@ -190,7 +218,11 @@ function videoCard(video) {
   const preview = element("button", "button", "预览");
   preview.type = "button";
   preview.addEventListener("click", () => openPreview(video));
-  actions.append(preview);
+  const extract = element("button", "button", video.processed ? "已提取" : "提取");
+  extract.type = "button";
+  if (video.processed) extract.disabled = true;
+  extract.addEventListener("click", () => extractVideo(video, extract));
+  actions.append(preview, extract);
   body.append(title, meta, tags, actions);
   card.append(cover, body);
   return card;
@@ -320,9 +352,12 @@ async function openPreview(video) {
   byId("preview-title").textContent = video.title || "无标题";
   byId("preview-blogger").textContent = video.blogger_alias || "未知博主";
   clear(byId("preview-player"));
+  clear(byId("preview-transcript"));
+  byId("transcript-status").textContent = "";
   byId("preview-share-link").classList.add("hidden");
   showNotice(byId("preview-state"), "loading", "正在获取视频…");
   dialog.showModal();
+  loadTranscript(video);
   try {
     await request(`/api/video_preview/${encodeURIComponent(video.video_id)}`);
     const player = element("video");
@@ -343,6 +378,25 @@ async function openPreview(video) {
   }
 }
 
+async function loadTranscript(video) {
+  const container = byId("preview-transcript");
+  const statusLabel = byId("transcript-status");
+  try {
+    const data = await request(`/api/video/${encodeURIComponent(video.video_id)}/transcript`);
+    if (byId("video-dialog").open && data.transcript) {
+      clear(container);
+      container.append(element("p", "transcript-text", data.transcript));
+      statusLabel.textContent = "已提取";
+    }
+  } catch (_error) {
+    if (byId("video-dialog").open) {
+      clear(container);
+      container.append(element("p", "muted", "暂无口播文本。可点击视频卡片上的「提取」按钮获取。"));
+      statusLabel.textContent = "未提取";
+    }
+  }
+}
+
 function closeDialog(dialog) {
   if (dialog.id === "video-dialog") {
     const video = dialog.querySelector("video");
@@ -352,8 +406,42 @@ function closeDialog(dialog) {
       video.load();
     }
     clear(byId("preview-player"));
+    clear(byId("preview-transcript"));
+    byId("transcript-status").textContent = "";
   }
   dialog.close();
+}
+
+async function extractVideo(video, button) {
+  button.disabled = true;
+  button.textContent = "提取中…";
+  try {
+    const result = await request(`/api/video/${encodeURIComponent(video.video_id)}/extract`, { method: "POST" });
+    if (result.status === "success" || result.status === "partial_success") {
+      button.textContent = "已提取";
+      showToast(`视频内容已提取：${result.title || video.video_id}`);
+    } else {
+      button.textContent = "提取失败";
+      button.disabled = false;
+      showToast(result.error || "提取失败。", true);
+    }
+  } catch (error) {
+    button.textContent = "提取";
+    button.disabled = false;
+    showToast(error.message || "提取失败。", true);
+  }
+}
+
+async function extractBatch() {
+  const limit = 5;
+  try {
+    showToast("批量提取已启动…");
+    const result = await request(`/api/extract?limit=${limit}`, { method: "POST" });
+    showToast(`提取完成：成功 ${result.succeeded}，失败 ${result.failed}。`);
+    await Promise.all([loadStats(), loadVideos()]);
+  } catch (error) {
+    showToast(error.message || "批量提取失败。", true);
+  }
 }
 
 function bindEvents() {
@@ -383,6 +471,7 @@ function bindEvents() {
   byId("previous-page").addEventListener("click", () => { state.offset = Math.max(0, state.offset - PAGE_SIZE); loadVideos(); });
   byId("next-page").addEventListener("click", () => { state.offset += PAGE_SIZE; loadVideos(); });
   byId("sync-all").addEventListener("click", syncAll);
+  byId("extract-batch").addEventListener("click", extractBatch);
   byId("add-blogger-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const payload = {
@@ -396,6 +485,7 @@ function bindEvents() {
 }
 
 async function init() {
+  initTheme();
   bindEvents();
   await Promise.all([refreshDashboard(), loadScanStatus()]);
 }

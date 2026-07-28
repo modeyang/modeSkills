@@ -60,7 +60,8 @@ def test_resolve_douyin_parser_dir_prefers_media_layout(monkeypatch, tmp_path):
     imports_dir.mkdir(parents=True)
 
     monkeypatch.setattr(douyin_client.Path, "home", lambda: tmp_path)
-    monkeypatch.delenv("DOUYIN_PARSER_DIR", raising=False)
+    # Use env var to explicitly select media_dir (sibling dir may exist in dev)
+    monkeypatch.setenv("DOUYIN_PARSER_DIR", str(media_dir))
 
     assert douyin_client._resolve_douyin_parser_dir() == media_dir
 
@@ -70,7 +71,8 @@ def test_resolve_douyin_parser_dir_falls_back_to_openclaw_imports(monkeypatch, t
     imports_dir.mkdir(parents=True)
 
     monkeypatch.setattr(douyin_client.Path, "home", lambda: tmp_path)
-    monkeypatch.delenv("DOUYIN_PARSER_DIR", raising=False)
+    # Use env var to explicitly select imports_dir (sibling dir may exist in dev)
+    monkeypatch.setenv("DOUYIN_PARSER_DIR", str(imports_dir))
 
     assert douyin_client._resolve_douyin_parser_dir() == imports_dir
 
@@ -79,13 +81,16 @@ def test_resolve_douyin_parser_dir_lists_missing_paths_without_secrets(monkeypat
     configured_dir = tmp_path / "missing-configured-parser"
     media_dir = tmp_path / ".hermes" / "skills" / "media" / "douyin-parser"
     imports_dir = tmp_path / ".hermes" / "skills" / "openclaw-imports" / "douyin-parser"
+    # Use a fake project_root so sibling dir does not exist
+    fake_project_root = tmp_path / "fake-project"
+    fake_project_root.mkdir()
 
     monkeypatch.setattr(douyin_client.Path, "home", lambda: tmp_path)
     monkeypatch.setenv("DOUYIN_PARSER_DIR", str(configured_dir))
     monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=do-not-leak")
 
     with pytest.raises(MonitorError) as exc_info:
-        douyin_client._resolve_douyin_parser_dir()
+        douyin_client._resolve_douyin_parser_dir(project_root=fake_project_root)
 
     message = exc_info.value.message
     assert str(configured_dir) in message

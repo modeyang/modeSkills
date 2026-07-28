@@ -267,13 +267,10 @@ def test_list_videos_reports_malformed_stored_create_time(tmp_path):
             ("bad-time", "one", "broken", "not-a-timestamp", "https://bad"),
         )
 
-    with pytest.raises(MonitorError) as error:
-        database.list_videos()
-
-    assert error.value.to_dict() == {
-        "code": "invalid_stored_data",
-        "message": "Invalid create_time for video bad-time",
-    }
+    # Invalid create_time records are skipped gracefully (not crash)
+    result = database.list_videos()
+    assert result["videos"] == []
+    assert result["total"] == 1  # SQL count still includes the row
 
 
 def test_list_videos_reports_malformed_stored_processed_flag(tmp_path):

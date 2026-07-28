@@ -21,15 +21,18 @@ from scripts.models import VideoRecord
 DOUYIN_API_BASE = "https://www.douyin.com/aweme/v1/web"
 
 
-def _resolve_douyin_parser_dir() -> Path:
+def _resolve_douyin_parser_dir(project_root: Path | None = None) -> Path:
     """Return the first available douyin-parser directory in discovery order."""
     home = Path.home()
+    resolved_project_root = project_root or Path(__file__).resolve().parents[1]
     candidates: list[Path] = []
     configured_dir = os.environ.get("DOUYIN_PARSER_DIR")
     if configured_dir:
         candidates.append(Path(configured_dir).expanduser())
     candidates.extend(
         [
+            # Sibling directory in the same workspace (development layout)
+            resolved_project_root.parent / "douyin-parser",
             home / ".hermes" / "skills" / "media" / "douyin-parser",
             home / ".hermes" / "skills" / "openclaw-imports" / "douyin-parser",
         ]

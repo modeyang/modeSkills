@@ -70,17 +70,22 @@ def _decode_tags(value: object) -> list[str]:
     return decoded
 
 
-def _decode_create_time(value: object, video_id: str) -> tuple[int, datetime]:
+def _decode_create_time(value: object, video_id: str) -> tuple[int, datetime] | None:
+    """Decode create_time; return None for invalid values instead of crashing."""
     if not isinstance(value, int) or isinstance(value, bool):
-        raise MonitorError(
-            "invalid_stored_data", f"Invalid create_time for video {video_id}"
+        import logging
+        logging.getLogger(__name__).warning(
+            "Skipping invalid create_time for video %s: %r", video_id, value
         )
+        return None
     try:
         created_at = datetime.fromtimestamp(value, tz=_SHANGHAI)
     except (OSError, OverflowError, ValueError):
-        raise MonitorError(
-            "invalid_stored_data", f"Invalid create_time for video {video_id}"
-        ) from None
+        import logging
+        logging.getLogger(__name__).warning(
+            "Skipping unparseable create_time for video %s: %r", video_id, value
+        )
+        return None
     return value, created_at
 
 
@@ -309,9 +314,10 @@ class DashboardDatabase:
 
         videos: list[dict[str, object]] = []
         for row in rows:
-            create_time, created_at = _decode_create_time(
-                row["create_time"], row["video_id"]
-            )
+            decoded = _decode_create_time(row["create_time"], row["video_id"])
+            if decoded is None:
+                continue
+            create_time, created_at = decoded
             videos.append(
                 {
                     "video_id": row["video_id"],

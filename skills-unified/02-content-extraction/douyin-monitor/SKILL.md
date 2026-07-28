@@ -27,6 +27,11 @@ uv run python scripts/main.py monitor latest --all
 uv run python scripts/main.py monitor date --date YYYY-MM-DD --blogger <别名或ID>
 uv run python scripts/main.py monitor range --start YYYY-MM-DD --end YYYY-MM-DD --all
 
+# 内容提取（解析+转写，保存到 user-data/extracted/）
+uv run python scripts/main.py monitor extract --all --limit 10
+uv run python scripts/main.py monitor extract --blogger <别名或ID>
+uv run python scripts/main.py monitor extract --video <video_id>
+
 # 显式 JSON 兼容模式
 uv run python scripts/main.py --backend json blogger list
 

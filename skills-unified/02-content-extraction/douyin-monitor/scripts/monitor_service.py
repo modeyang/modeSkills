@@ -32,11 +32,13 @@ class MonitorService:
         registry_store: RegistryStore,
         state_store: StateStore,
         douyin_client,
+        sqlite_store=None,
     ) -> None:
         self.config = config
         self.registry_store = registry_store
         self.state_store = state_store
         self.douyin_client = douyin_client
+        self.sqlite_store = sqlite_store
 
     def _requested_at(self) -> str:
         return datetime.now().astimezone().isoformat()
@@ -59,12 +61,14 @@ class MonitorService:
         direct_refs: list[str] | None,
         all_selected: bool,
     ) -> tuple[list[BloggerRecord], list[BloggerResult]]:
+        # Prefer SQLite store when available (dashboard / --backend sqlite)
+        store = self.sqlite_store if self.sqlite_store else self.registry_store
         base_records: list[BloggerRecord]
         errors: list[BloggerResult] = []
         if all_selected or (not blogger_keys and not direct_refs):
-            base_records = self.registry_store.list(enabled_only=True)
+            base_records = store.blogger_list(enabled_only=True) if self.sqlite_store else store.list(enabled_only=True)
         else:
-            base_records, missing = self.registry_store.resolve_many(blogger_keys, enabled_only=False)
+            base_records, missing = store.resolve_many(blogger_keys, enabled_only=False)
             errors.extend(
                 BloggerResult(
                     blogger_id=key,
