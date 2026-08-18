@@ -9,12 +9,13 @@ from .generic_extractor import extract_generic_media
 from .xiaohongshu_processor import XiaohongshuProcessor
 
 
-DEFAULT_MODEL = "paraformer-v1"
+DEFAULT_MODEL = "fun-asr"
 MODEL_FALLBACK_LIST = [
-    "sensevoice-v1",      # 16kHz, 质量好, 有免费额度
-    "paraformer-8k-v2",   # 8kHz, 备用
-    "paraformer-8k-v1",   # 8kHz, 最后备用
-    "paraformer-v2",      # 16kHz, 速度最快, 质量最好
+    "fun-asr",                       # 多语种, 任意采样率, 实测可用
+    "fun-asr-mtl",                   # 多语种, 说话人分离
+    "qwen3-asr-flash-filetrans",     # 多语种, 情感识别
+    "paraformer-8k-v2",              # 8kHz 电话场景, 中文
+    "paraformer-8k-v1",              # 8kHz 电话场景, 中文
 ]
 
 DOUYIN_METADATA_FIELDS = (

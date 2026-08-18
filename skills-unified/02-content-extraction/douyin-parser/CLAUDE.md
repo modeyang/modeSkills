@@ -50,10 +50,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **文本提取:**
 - 使用 dashscope.audio.asr.Transcription 异步 API
 - 直接传入视频 URL,无需本地下载
-- **默认模型**: `paraformer-v2` (16kHz, 速度最快, 质量最好)
-- **备用模型链**: `paraformer-v2` → `sensevoice-v1` → `paraformer-8k-v2` → `paraformer-8k-v1`
+- **默认模型**: `fun-asr` (多语种, 任意采样率, 实测可用)
+- **备用模型链**: `fun-asr` → `fun-asr-mtl` → `qwen3-asr-flash-filetrans` → `paraformer-8k-v2` → `paraformer-8k-v1`
 - **自动降级**: 不指定 `--model` 时,如果首选模型配额不足或不可用,自动尝试下一个备用模型
-- **特殊标签清理**: 自动去除 sensevoice-v1 输出的 `<|Speech|>` 标签
+- **特殊标签清理**: 自动去除 ASR 输出的 `<|Speech|>` 特殊标签
 - **重试机制**: 网络错误自动重试 3 次(配额/模型错误除外,立即降级)
 
 **直播转写:**
@@ -78,7 +78,7 @@ python -m video_parser.douyin_processor "<抖音分享链接>"
 python -m video_parser transcribe douyin "<抖音链接>"
 
 # 指定模型转写
-python -m video_parser transcribe douyin "<抖音链接>" --model sensevoice-v1
+python -m video_parser transcribe douyin "<抖音链接>" --model fun-asr
 
 # 测试小红书链接解析(无需 API 密钥)
 python -m video_parser.xiaohongshu_processor "<小红书分享链接>"

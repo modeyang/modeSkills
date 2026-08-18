@@ -18,7 +18,7 @@ HEADERS = {
 }
 
 # 默认 API 配置
-DEFAULT_MODEL = "paraformer-v1"
+DEFAULT_MODEL = "fun-asr"
 
 logger = logging.getLogger(__name__)
 
@@ -310,7 +310,7 @@ class DouyinProcessor:
                         # 提取文本内容
                         if 'transcripts' in result and len(result['transcripts']) > 0:
                             text = result['transcripts'][0]['text']
-                            # 清理 sensevoice-v1 的特殊标签
+                            # 清理 ASR 输出的特殊标签
                             text = re.sub(r'<\|/?Speech\|>', '', text)
                             return text.strip()
                         else:
