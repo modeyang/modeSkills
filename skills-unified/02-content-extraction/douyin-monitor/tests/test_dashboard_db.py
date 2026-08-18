@@ -212,6 +212,10 @@ def test_get_blogger_returns_detail_or_none(tmp_path):
         "added_at": "2026-07-01T00:00:00+00:00",
         "updated_at": "2026-07-02T00:00:00+00:00",
         "video_count": 0,
+        "processed_count": 0,
+        "unprocessed_count": 0,
+        "description": "",
+        "home_url": "https://www.douyin.com/user/one",
     }
     assert database.get_blogger("missing") is None
 

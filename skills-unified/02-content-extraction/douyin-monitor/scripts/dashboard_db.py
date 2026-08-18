@@ -214,7 +214,8 @@ class DashboardDatabase:
             row = connection.execute(
                 """
                 SELECT b.blogger_id, b.alias, b.source_ref, b.enabled, b.tags,
-                       b.added_at, b.updated_at, COUNT(v.video_id) AS video_count
+                       b.description, b.added_at, b.updated_at, COUNT(v.video_id) AS video_count,
+                       SUM(CASE WHEN v.processed = 1 THEN 1 ELSE 0 END) AS processed_count
                 FROM bloggers AS b
                 LEFT JOIN videos AS v ON v.blogger_id = b.blogger_id
                 WHERE b.blogger_id = ?
@@ -224,6 +225,8 @@ class DashboardDatabase:
             ).fetchone()
         if row is None:
             return None
+        video_count = row["video_count"] or 0
+        processed_count = row["processed_count"] or 0
         return {
             "blogger_id": row["blogger_id"],
             "alias": row["alias"],
@@ -235,9 +238,13 @@ class DashboardDatabase:
                 entity_id=row["blogger_id"],
             ),
             "tags": _decode_tags(row["tags"]),
+            "description": row["description"] or "",
             "added_at": row["added_at"],
             "updated_at": row["updated_at"],
-            "video_count": row["video_count"],
+            "video_count": video_count,
+            "processed_count": processed_count,
+            "unprocessed_count": video_count - processed_count,
+            "home_url": f"https://www.douyin.com/user/{row['blogger_id']}",
         }
 
     def list_videos(

@@ -181,6 +181,15 @@ input::placeholder { color: var(--meta); }
 }
 .status-pill.running { color: var(--warn); border-color: var(--warn); }
 
+.sync-days-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--text-xs); color: var(--fg-2);
+}
+.sync-days-label input {
+  width: 52px; padding: 4px 6px; border-radius: var(--radius); border: 1px solid var(--border);
+  background: var(--bg-1); color: var(--fg); font-size: var(--text-xs); text-align: center;
+}
+
 /* ===== Blogger list ===== */
 .blogger-list { display: grid; gap: 4px; }
 .blogger-button {
@@ -203,6 +212,39 @@ input::placeholder { color: var(--meta); }
 .notice.error { color: var(--danger); border-color: var(--danger); }
 .notice.empty { text-align: center; padding: 42px 14px; }
 .hidden { display: none !important; }
+
+/* ===== Blogger profile card ===== */
+.blogger-profile {
+  display: grid; grid-template-columns: 1fr auto auto auto; gap: 20px; align-items: center;
+  padding: 18px 20px; margin-bottom: 20px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.profile-name-row { display: flex; align-items: center; gap: 10px; }
+.profile-name { margin: 0; font-size: var(--text-lg); font-weight: 590; }
+.profile-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.profile-meta { margin: 8px 0 0; color: var(--meta); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; }
+.profile-stats { display: flex; gap: 18px; }
+.profile-stat { text-align: center; }
+.profile-stat strong {
+  display: block; font-family: var(--font-mono); font-size: var(--text-xl);
+  font-weight: 590; font-variant-numeric: tabular-nums; color: var(--fg);
+}
+.profile-stat span {
+  display: block; font-family: var(--font-mono); font-size: 10px;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--meta); margin-top: 3px;
+}
+.profile-completeness { display: grid; gap: 6px; min-width: 130px; }
+.completeness-bar {
+  height: 6px; border-radius: var(--radius-pill); background: var(--surface-warm);
+  border: 1px solid var(--border); overflow: hidden;
+}
+.completeness-fill { height: 100%; border-radius: var(--radius-pill); background: var(--accent); transition: width var(--motion-base) var(--ease-standard); }
+.completeness-label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--meta); text-align: center; }
+.profile-actions { display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 900px) {
+  .blogger-profile { grid-template-columns: 1fr; gap: 14px; }
+  .profile-actions { flex-direction: row; }
+}
 
 /* ===== Video grid & cards ===== */
 .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
@@ -316,6 +358,34 @@ input::placeholder { color: var(--meta); }
   .manager-row > input, .manager-actions { grid-column: 2; }
   .content-heading { align-items: end; }
 }
+
+/* ===== Blogger description ===== */
+.profile-desc { margin-top: 10px; }
+.profile-desc-text {
+  margin: 0 0 6px; font-size: var(--text-sm); color: var(--fg-2);
+  line-height: 1.6; white-space: pre-wrap;
+}
+.profile-desc-text.muted { color: var(--meta); font-style: italic; }
+.button.small { padding: 3px 10px; font-size: var(--text-xs); }
+
+/* ===== Modal ===== */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 999;
+  background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center;
+}
+.modal-box {
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: 24px; width: 90%; max-width: 480px; box-shadow: 0 12px 40px rgba(0,0,0,.4);
+}
+.modal-box h3 { margin: 0 0 8px; font-size: var(--text-lg); }
+.hint-text { font-size: var(--text-xs); margin: 0 0 12px; }
+.desc-textarea {
+  width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-0); color: var(--fg); padding: 10px; font-size: var(--text-sm);
+  font-family: inherit; line-height: 1.6;
+}
+.desc-textarea:focus { outline: none; border-color: var(--accent); }
+.modal-actions { display: flex; gap: 10px; margin-top: 14px; justify-content: flex-end; }
 
 /* ===== Reduced motion ===== */
 @media (prefers-reduced-motion: reduce) {

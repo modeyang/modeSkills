@@ -149,9 +149,134 @@ function bloggerButton(bloggerId, alias, count) {
     const selected = state.bloggers.find((item) => item.blogger_id === bloggerId);
     byId("video-heading").textContent = selected ? selected.alias : "全部视频";
     renderBloggerList();
+    loadBloggerProfile();
     loadVideos().catch((error) => showNotice(byId("page-status"), "error", error.message));
   });
   return button;
+}
+
+async function loadBloggerProfile() {
+  const container = byId("blogger-profile");
+  if (!state.selectedBloggerId) {
+    container.classList.add("hidden");
+    clear(container);
+    return;
+  }
+  try {
+    const data = await request(`/api/blogger/${encodeURIComponent(state.selectedBloggerId)}`);
+    renderBloggerProfile(data.blogger);
+  } catch (_error) {
+    container.classList.add("hidden");
+    clear(container);
+  }
+}
+
+function renderBloggerProfile(blogger) {
+  const container = byId("blogger-profile");
+  clear(container);
+
+  const info = element("div", "profile-info");
+  const nameRow = element("div", "profile-name-row");
+  nameRow.append(element("h3", "profile-name", blogger.alias || "未命名博主"));
+  const statusDot = element("span", blogger.enabled ? "enabled-dot on" : "enabled-dot");
+  statusDot.title = blogger.enabled ? "监听中" : "已停用";
+  nameRow.append(statusDot);
+  info.append(nameRow);
+
+  const tagRow = element("div", "profile-tags");
+  (Array.isArray(blogger.tags) ? blogger.tags : []).forEach((tag) => tagRow.append(element("span", "tag", tag)));
+  if (tagRow.childElementCount === 0) tagRow.append(element("span", "muted", "暂无风格标签"));
+  info.append(tagRow);
+
+  // 博主介绍（作品风格与内容方向）
+  const descBlock = element("div", "profile-desc");
+  const descText = element("p", "profile-desc-text");
+  descText.textContent = blogger.description || "";
+  if (!blogger.description) descText.classList.add("muted");
+  descText.textContent = blogger.description || "暂无介绍，点击编辑补充作品风格与内容方向";
+  const descEditBtn = element("button", "button small", "编辑介绍");
+  descEditBtn.type = "button";
+  descEditBtn.addEventListener("click", () => openDescEditor(blogger));
+  descBlock.append(descText, descEditBtn);
+  info.append(descBlock);
+
+  const meta = element("p", "profile-meta");
+  const addedDate = (blogger.added_at || "").slice(0, 10);
+  meta.textContent = addedDate ? `添加于 ${addedDate}` : "";
+  info.append(meta);
+
+  const stats = element("div", "profile-stats");
+  const total = Number(blogger.video_count || 0);
+  const processed = Number(blogger.processed_count || 0);
+  const unprocessed = Number(blogger.unprocessed_count || 0);
+  const items = [
+    { label: "已收录", value: total },
+    { label: "已提取", value: processed },
+    { label: "待提取", value: unprocessed },
+  ];
+  items.forEach((item) => {
+    const cell = element("div", "profile-stat");
+    cell.append(element("strong", "", item.value), element("span", "", item.label));
+    stats.append(cell);
+  });
+
+  const completeness = element("div", "profile-completeness");
+  const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+  const bar = element("div", "completeness-bar");
+  const fill = element("div", "completeness-fill");
+  fill.style.width = `${pct}%`;
+  bar.append(fill);
+  completeness.append(bar, element("span", "completeness-label", `提取覆盖率 ${pct}%`));
+
+  const actions = element("div", "profile-actions");
+  const homeLink = element("a", "button primary", "抖音主页");
+  homeLink.href = blogger.home_url || `https://www.douyin.com/user/${encodeURIComponent(blogger.blogger_id)}`;
+  homeLink.target = "_blank";
+  homeLink.rel = "noopener noreferrer";
+  homeLink.title = "在抖音打开博主主页，核实视频完整性";
+  const syncBtn = element("button", "button", "同步最新");
+  syncBtn.type = "button";
+  syncBtn.addEventListener("click", () => syncOne(blogger.blogger_id));
+  actions.append(homeLink, syncBtn);
+
+  container.append(info, stats, completeness, actions);
+  container.classList.remove("hidden");
+}
+
+function openDescEditor(blogger) {
+  const overlay = element("div", "modal-overlay");
+  const modal = element("div", "modal-box");
+  modal.append(element("h3", "", "编辑博主介绍"));
+  const hint = element("p", "muted hint-text", "重点描述作品风格和内容方向，例如：硬核技术解析 | 案例驱动型讲解 | 科技政策解读");
+  const textarea = element("textarea", "desc-textarea");
+  textarea.rows = 5;
+  textarea.placeholder = "作品风格、内容方向、受众定位…";
+  textarea.value = blogger.description || "";
+  const btnRow = element("div", "modal-actions");
+  const saveBtn = element("button", "button primary", "保存");
+  saveBtn.type = "button";
+  const cancelBtn = element("button", "button", "取消");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => overlay.remove());
+  saveBtn.addEventListener("click", async () => {
+    try {
+      await request(`/api/blogger/${encodeURIComponent(blogger.blogger_id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ description: textarea.value.trim() }),
+      });
+      overlay.remove();
+      showToast("博主介绍已更新。");
+      await loadBloggerProfile();
+    } catch (err) {
+      showToast(err.message || "保存失败", true);
+    }
+  });
+  btnRow.append(saveBtn, cancelBtn);
+  modal.append(hint, textarea, btnRow);
+  overlay.append(modal);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
+  document.body.append(overlay);
+  textarea.focus();
 }
 
 async function loadVideos() {
@@ -302,10 +427,17 @@ async function deleteBlogger(blogger) {
   await mutateBlogger(`/api/blogger/${encodeURIComponent(blogger.blogger_id)}`, { method: "DELETE" }, "博主已删除。");
 }
 
+function getGlobalSyncDays() {
+  const el = byId("global-sync-days");
+  const val = parseInt(el ? el.value : "7", 10);
+  return Math.max(1, Math.min(365, val || 7));
+}
+
 async function syncOne(bloggerId) {
+  const days = getGlobalSyncDays();
   try {
-    await request("/api/blogger/" + encodeURIComponent(bloggerId) + "/sync?days=" + 7, { method: "POST" });
-    showToast("单个博主同步已启动。");
+    await request("/api/blogger/" + encodeURIComponent(bloggerId) + "/sync?days=" + days, { method: "POST" });
+    showToast(`单个博主同步已启动（${days} 天）。`);
     beginScanPolling();
   } catch (error) {
     showToast(error.message || "无法启动同步。", true);
@@ -313,10 +445,10 @@ async function syncOne(bloggerId) {
 }
 
 async function syncAll() {
-  const days = 3;
+  const days = getGlobalSyncDays();
   try {
     await request("/api/scan?days=" + days, { method: "POST" });
-    showToast("全部同步已启动。");
+    showToast(`全部同步已启动（${days} 天）。`);
     beginScanPolling();
   } catch (error) {
     showToast(error.message || "无法启动同步。", true);
@@ -478,6 +610,7 @@ function bindEvents() {
       ref: byId("blogger-ref").value.trim(),
       alias: byId("blogger-alias").value.trim() || null,
       tags: parseTags(byId("blogger-tags").value),
+      sync_days: parseInt(byId("blogger-sync-days").value, 10) || 0,
     };
     await mutateBlogger("/api/blogger", { method: "POST", body: JSON.stringify(payload) }, "博主已添加。");
     event.target.reset();

@@ -15,6 +15,7 @@
       </div>
       <div class="topbar-actions">
         <span id="scan-status" class="status-pill">扫描状态：加载中</span>
+        <label class="sync-days-label">同步天数<input id="global-sync-days" type="number" min="1" max="365" value="7"></label>
         <button id="sync-all" class="button primary" type="button">同步全部</button>
         <button id="extract-batch" class="button" type="button">批量提取</button>
         <button id="open-manager" class="button" type="button">管理博主</button>
@@ -58,6 +59,7 @@
           </div>
           <p id="video-count" class="muted"></p>
         </div>
+        <section id="blogger-profile" class="blogger-profile hidden" aria-label="博主主页"></section>
         <div id="page-status" class="notice loading" role="status">正在加载数据…</div>
         <div id="video-grid" class="video-grid" aria-live="polite"></div>
         <nav class="pagination" aria-label="视频翻页">
@@ -75,9 +77,10 @@
       </div>
       <form id="add-blogger-form" class="add-form">
         <h3>添加博主</h3>
-        <label>抖音链接或 sec_user_id<input id="blogger-ref" required></label>
-        <label>别名<input id="blogger-alias" placeholder="可选"></label>
+        <label>抖音链接、视频链接或 sec_user_id<input id="blogger-ref" required></label>
+        <label>别名<input id="blogger-alias" placeholder="可选，留空自动获取昵称"></label>
         <label>标签<input id="blogger-tags" placeholder="多个标签以逗号分隔"></label>
+        <label>同步天数<input id="blogger-sync-days" type="number" min="0" max="365" value="3" placeholder="0=不同步"></label>
         <button class="button primary" type="submit">添加</button>
       </form>
       <div class="manager-list-heading"><h3>已添加博主</h3><span id="manager-count" class="muted"></span></div>

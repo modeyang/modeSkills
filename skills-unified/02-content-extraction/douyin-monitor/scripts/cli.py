@@ -79,6 +79,14 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_retry_pending = blogger_subparsers.add_parser("retry-pending", help="重试导入待处理短链")
     blogger_retry_pending.add_argument("--pending-file", help="待处理队列文件路径")
 
+    blogger_refresh_profiles = blogger_subparsers.add_parser(
+        "refresh-profiles", help="批量获取博主介绍（signature）并更新到数据库"
+    )
+    blogger_refresh_profiles.add_argument(
+        "--all", action="store_true", dest="refresh_all",
+        help="刷新所有博主（默认只刷新介绍为空的）",
+    )
+
     state_parser = subparsers.add_parser("state", help="查看或清理监控状态")
     state_subparsers = state_parser.add_subparsers(dest="state_command", required=True)
 
@@ -248,6 +256,26 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 else:
                     disabled = registry_store.set_enabled(args.key, False)
                 print(to_json({"status": "success", "blogger": disabled.to_dict()}))
+                return 0
+
+            if args.blogger_command == "refresh-profiles":
+                if not sqlite_store:
+                    print(to_json({"status": "error", "message": "refresh-profiles requires sqlite backend"}))
+                    return 1
+                bloggers = sqlite_store.blogger_list()
+                updated = 0
+                failed = 0
+                for b in bloggers:
+                    if not args.refresh_all and b.description:
+                        continue
+                    profile = client.fetch_blogger_profile(b.blogger_id)
+                    sig = profile.get("signature", "")
+                    if sig:
+                        sqlite_store.blogger_update(b.blogger_id, description=sig)
+                        updated += 1
+                    else:
+                        failed += 1
+                print(to_json({"status": "success", "updated": updated, "failed_or_empty": failed, "total": len(bloggers)}))
                 return 0
 
             if args.blogger_command == "import":
@@ -489,9 +517,10 @@ def _handle_extract(args, config, sqlite_store, registry_store) -> int:
     batch_result = extractor.extract_batch(videos_to_extract)
 
     # Mark successfully extracted videos as processed
+    # partial_success（解析成功但转录失败）不标记，以便后续重试
     if sqlite_store:
         for item in batch_result["results"]:
-            if item.get("status") in ("success", "partial_success", "skipped"):
+            if item.get("status") in ("success", "skipped"):
                 sqlite_store.video_mark_processed(item["video_id"])
 
     print(to_json({"status": "success", **batch_result}))

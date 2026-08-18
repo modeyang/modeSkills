@@ -70,8 +70,11 @@ class ProxyError(TypedDict):
 
 class StreamSuccess(TypedDict):
     status: Literal["success"]
+    status_code: int
     content_type: str
     content_length: str | None
+    content_range: str | None
+    accept_ranges: str
     chunks: Iterator[bytes]
 
 
@@ -383,13 +386,17 @@ class VideoProxy:
             "cover": metadata["cover"],
         }
 
-    def open_stream(self, video_id: str) -> StreamResult:
+    def open_stream(self, video_id: str, range_header: str | None = None) -> StreamResult:
         metadata = self._load_video(video_id)
         if metadata is None:
             return _error("video_not_found", "Video not found.")
         resolved = self._resolve_url(metadata)
         if isinstance(resolved, dict):
             return resolved
+
+        stream_headers = self._stream_headers()
+        if range_header:
+            stream_headers["Range"] = range_header
 
         session: SessionLike | None = None
         response: ResponseLike | None = None
@@ -398,7 +405,7 @@ class VideoProxy:
             session = self._session_factory()
             response = session.get(
                 resolved,
-                headers=self._stream_headers(),
+                headers=stream_headers,
                 timeout=self.timeout,
                 allow_redirects=False,
                 stream=True,
@@ -410,7 +417,7 @@ class VideoProxy:
                     LOGGER.info("Following validated stream redirect")
                     response = session.get(
                         location,
-                        headers=self._stream_headers(),
+                        headers=stream_headers,
                         timeout=self.timeout,
                         allow_redirects=False,
                         stream=True,
@@ -427,7 +434,7 @@ class VideoProxy:
                         "video_unavailable",
                         "Video URL is unavailable.",
                     )
-            if response.status_code != 200:
+            if response.status_code not in (200, 206):
                 LOGGER.warning("Douyin video stream returned a non-success status")
                 return _error(
                     "upstream_error",
@@ -443,10 +450,14 @@ class VideoProxy:
                     "Video URL is unavailable.",
                 )
             content_length = response.headers.get("content-length")
+            content_range = response.headers.get("content-range")
             result: StreamSuccess = {
                 "status": "success",
+                "status_code": response.status_code,
                 "content_type": content_type,
                 "content_length": content_length,
+                "content_range": content_range,
+                "accept_ranges": "bytes",
                 "chunks": self._iter_chunks(response, session),
             }
             handed_off = True

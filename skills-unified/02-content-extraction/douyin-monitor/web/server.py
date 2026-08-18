@@ -33,17 +33,36 @@ from scripts.video_proxy import VideoProxy
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 ClientFactory = Callable[[], DouyinClient]
 
+_DOUYIN_URL_RE = re.compile(r"https?://[^\s]+")
+
+
+def _is_video_ref(ref: str) -> bool:
+    """Detect whether ref is/contains a video link (short or full)."""
+    urls = _DOUYIN_URL_RE.findall(ref)
+    for url in urls:
+        if "v.douyin.com" in url or "/video/" in url:
+            return True
+    return "/video/" in ref
+
+
+def _extract_url(ref: str) -> str:
+    """Extract the first URL from share text, or return ref as-is."""
+    match = _DOUYIN_URL_RE.search(ref)
+    return match.group(0) if match else ref
+
 
 class BloggerCreate(BaseModel):
     ref: NonEmptyString
     alias: NonEmptyString | None = None
     tags: list[NonEmptyString] = Field(default_factory=list)
+    sync_days: Annotated[int, Field(ge=0, le=365)] = 3
 
 
 class BloggerUpdate(BaseModel):
     alias: NonEmptyString | None = None
     tags: list[NonEmptyString] | None = None
     enabled: StrictBool | None = None
+    description: str | None = None
 
     @model_validator(mode="after")
     def require_one_update(self) -> "BloggerUpdate":
@@ -132,6 +151,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = SQLiteStore(configured_db_path)
+        store.reconcile_processed(runtime_dir / "extracted")
         database = DashboardDatabase(configured_db_path)
         database.ensure_schema()
         runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -245,16 +265,24 @@ def create_app(
 
     @app.get("/api/video_stream/{video_id}")
     def video_stream(video_id: str, request: Request):
-        result = request.app.state.video_proxy.open_stream(video_id)
+        range_header = request.headers.get("range")
+        result = request.app.state.video_proxy.open_stream(
+            video_id, range_header=range_header
+        )
         if result.get("status") == "error":
             return video_error_response(result)
 
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"Accept-Ranges": "bytes"}
         content_length = result.get("content_length")
         if isinstance(content_length, str) and content_length.isdigit():
             headers["Content-Length"] = content_length
+        content_range = result.get("content_range")
+        if isinstance(content_range, str) and content_range:
+            headers["Content-Range"] = content_range
+        status_code = result.get("status_code", 200)
         return StreamingResponse(
             result["chunks"],
+            status_code=status_code if status_code in (200, 206) else 200,
             media_type=str(result.get("content_type") or "video/mp4"),
             headers=headers,
         )
@@ -345,14 +373,35 @@ def create_app(
     @app.post("/api/blogger", status_code=status.HTTP_201_CREATED)
     def add_blogger(payload: BloggerCreate, request: Request) -> dict[str, object]:
         client = request.app.state.client_factory()
-        blogger_id = client.resolve_blogger_id(payload.ref)
+        ref = payload.ref
+        nickname = ""
+        description = ""
+        if _is_video_ref(ref):
+            video_url = _extract_url(ref)
+            info = client.resolve_blogger_from_video(video_url)
+            blogger_id = info["sec_uid"]
+            nickname = info.get("nickname", "")
+            # Also try to fetch signature for description
+            profile = client.fetch_blogger_profile(blogger_id)
+            description = profile.get("signature", "")
+        else:
+            blogger_id = client.resolve_blogger_id(ref)
+            profile = client.fetch_blogger_profile(blogger_id)
+            nickname = profile.get("nickname", "")
+            description = profile.get("signature", "")
+        alias = payload.alias or nickname or blogger_id
         record = store_from(request).blogger_add(
             blogger_id=blogger_id,
-            alias=payload.alias or blogger_id,
-            source_ref=payload.ref,
+            alias=alias,
+            source_ref=ref,
             tags=list(payload.tags),
+            description=description,
         )
-        return {"blogger": record.to_dict()}
+        sync_status = "not_requested"
+        if payload.sync_days > 0:
+            result = request.app.state.scan_service.start_blogger(blogger_id, payload.sync_days)
+            sync_status = result.get("status", "unknown")
+        return {"blogger": record.to_dict(), "sync_status": sync_status}
 
     @app.put("/api/blogger/{blogger_id}")
     def update_blogger(
@@ -368,6 +417,26 @@ def create_app(
     def remove_blogger(blogger_id: str, request: Request) -> dict[str, object]:
         record = store_from(request).blogger_remove(blogger_id)
         return {"deleted": record.to_dict()}
+
+    @app.post("/api/bloggers/refresh-profiles")
+    def refresh_profiles(request: Request, all: bool = False) -> dict[str, object]:
+        """Batch fetch blogger signatures from Douyin and update descriptions."""
+        store = store_from(request)
+        client = request.app.state.client_factory()
+        bloggers = store.blogger_list()
+        updated = 0
+        failed = 0
+        for b in bloggers:
+            if not all and b.description:
+                continue
+            profile = client.fetch_blogger_profile(b.blogger_id)
+            sig = profile.get("signature", "")
+            if sig:
+                store.blogger_update(b.blogger_id, description=sig)
+                updated += 1
+            else:
+                failed += 1
+        return {"updated": updated, "failed_or_empty": failed, "total": len(bloggers)}
 
     static_root = Path(__file__).resolve().parent / "static"
 
@@ -392,6 +461,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--db", type=Path)
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Debug mode: auto-reload on code changes (scripts/ and web/)",
+    )
     return parser
 
 
@@ -399,11 +473,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     project_root = Path(__file__).resolve().parents[1]
     db_path = args.db.expanduser() if args.db else project_root / "user-data" / "monitor.db"
-    app = create_app(db_path=db_path, project_root=project_root)
-    if not args.no_open:
-        _open_browser_later(f"http://127.0.0.1:{args.port}")
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+
+    if args.reload:
+        # Reload mode: uvicorn needs an import string, not an app instance.
+        # Pass config via env so the factory can pick it up.
+        import os
+
+        os.environ["DOUYIN_MONITOR_DB"] = str(db_path)
+        os.environ["DOUYIN_MONITOR_ROOT"] = str(project_root)
+        if not args.no_open:
+            _open_browser_later(f"http://127.0.0.1:{args.port}")
+        uvicorn.run(
+            "web.server:reloadable_app",
+            host="127.0.0.1",
+            port=args.port,
+            reload=True,
+            reload_dirs=[str(project_root / "scripts"), str(project_root / "web")],
+            factory=True,
+        )
+    else:
+        app = create_app(db_path=db_path, project_root=project_root)
+        if not args.no_open:
+            _open_browser_later(f"http://127.0.0.1:{args.port}")
+        uvicorn.run(app, host="127.0.0.1", port=args.port)
     return 0
+
+
+def reloadable_app() -> FastAPI:
+    """App factory for uvicorn --reload mode. Reads config from env."""
+    import os
+
+    db_path = Path(os.environ.get("DOUYIN_MONITOR_DB", "user-data/monitor.db"))
+    project_root = Path(os.environ.get("DOUYIN_MONITOR_ROOT", "."))
+    return create_app(db_path=db_path, project_root=project_root)
 
 
 if __name__ == "__main__":

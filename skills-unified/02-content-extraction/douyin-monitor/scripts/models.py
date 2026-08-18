@@ -16,6 +16,7 @@ class BloggerRecord:
     source_ref: str
     enabled: bool = True
     tags: list[str] = field(default_factory=list)
+    description: str = ""
     added_at: str = ""
     updated_at: str = ""
 

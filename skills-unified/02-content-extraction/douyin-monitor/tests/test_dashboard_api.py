@@ -61,12 +61,31 @@ class FakeDouyinClient:
     def __init__(self, resolved: dict[str, str] | None = None) -> None:
         self.resolved = resolved or {}
         self.calls: list[str] = []
+        self.video_info: dict[str, dict[str, str]] = {}
+        self.nicknames: dict[str, str] = {}
+        self.signatures: dict[str, str] = {}
 
     def resolve_blogger_id(self, ref: str) -> str:
         self.calls.append(ref)
         if ref not in self.resolved:
             raise MonitorError("invalid_input", f"Unable to resolve blogger id from: {ref}")
         return self.resolved[ref]
+
+    def resolve_blogger_from_video(self, video_link: str) -> dict[str, str]:
+        self.calls.append(video_link)
+        if video_link in self.video_info:
+            return self.video_info[video_link]
+        raise MonitorError("parse_error", "Unable to resolve video")
+
+    def fetch_blogger_nickname(self, sec_user_id: str) -> str:
+        return self.nicknames.get(sec_user_id, "")
+
+    def fetch_blogger_profile(self, sec_user_id: str) -> dict[str, str]:
+        nickname = self.nicknames.get(sec_user_id, "")
+        signature = self.signatures.get(sec_user_id, "")
+        if not nickname and not signature:
+            return {}
+        return {"nickname": nickname, "signature": signature}
 
 
 class FakeScanService:
@@ -106,6 +125,7 @@ class FakeVideoProxy:
         self.preview_results: dict[str, dict[str, object]] = {}
         self.stream_results: dict[str, dict[str, object]] = {}
         self.closed_streams: list[str] = []
+        self.range_headers: list[str | None] = []
 
     def preview(self, video_id: str) -> dict[str, object]:
         return self.preview_results.get(
@@ -117,7 +137,8 @@ class FakeVideoProxy:
             },
         )
 
-    def open_stream(self, video_id: str) -> dict[str, object]:
+    def open_stream(self, video_id: str, range_header: str | None = None) -> dict[str, object]:
+        self.range_headers.append(range_header)
         return self.stream_results.get(
             video_id,
             {
@@ -147,7 +168,7 @@ def api(tmp_path):
             share_url="https://example.com/video-one",
         ),
     )
-    fake_client = FakeDouyinClient({"https://v.douyin.com/new/": "two"})
+    fake_client = FakeDouyinClient({"https://www.douyin.com/user/two": "two"})
     fake_scan = FakeScanService()
     fake_video_proxy = FakeVideoProxy()
     app = create_app(
@@ -246,15 +267,16 @@ def test_create_update_delete_blogger_and_cascade(api):
     created = client.post(
         "/api/blogger",
         json={
-            "ref": "https://v.douyin.com/new/",
+            "ref": "https://www.douyin.com/user/two",
             "alias": "Beta",
             "tags": ["finance", "AI"],
+            "sync_days": 0,
         },
     )
     assert created.status_code == 201
     assert created.json()["blogger"]["blogger_id"] == "two"
     assert created.json()["blogger"]["tags"] == ["finance", "AI"]
-    assert fake_client.calls == ["https://v.douyin.com/new/"]
+    assert fake_client.calls == ["https://www.douyin.com/user/two"]
 
     updated = client.put(
         "/api/blogger/two", json={"alias": "Beta 2", "enabled": False}
@@ -294,7 +316,7 @@ def test_mutations_map_duplicate_missing_and_malformed_inputs(api):
 
     duplicate = client.post(
         "/api/blogger",
-        json={"ref": "https://v.douyin.com/new/", "alias": "Alpha"},
+        json={"ref": "https://www.douyin.com/user/two", "alias": "Alpha", "sync_days": 0},
     )
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]["code"] == "duplicate_alias"
@@ -303,10 +325,10 @@ def test_mutations_map_duplicate_missing_and_malformed_inputs(api):
     assert client.delete("/api/blogger/missing").status_code == 404
     assert client.post("/api/blogger", json={"alias": "No ref"}).status_code == 422
     unresolved = client.post(
-        "/api/blogger", json={"ref": "https://v.douyin.com/unknown/"}
+        "/api/blogger", json={"ref": "https://v.douyin.com/unknown/", "sync_days": 0}
     )
-    assert unresolved.status_code == 422
-    assert unresolved.json()["detail"]["code"] == "invalid_input"
+    assert unresolved.status_code == 502
+    assert unresolved.json()["detail"]["code"] == "parse_error"
     assert client.put("/api/blogger/one", json={}).status_code == 422
     assert client.put("/api/blogger/one", json={"alias": None}).status_code == 422
     assert client.put("/api/blogger/one", json={"enabled": 1}).status_code == 422
@@ -454,8 +476,11 @@ def test_video_stream_forwards_chunks_and_closes_fake_upstream(api):
 
     video_proxy.stream_results["video-one"] = {
         "status": "success",
+        "status_code": 200,
         "content_type": "video/mp4",
         "content_length": "6",
+        "content_range": None,
+        "accept_ranges": "bytes",
         "chunks": chunks(),
     }
     video_proxy.stream_results["upstream-error"] = {
@@ -472,10 +497,37 @@ def test_video_stream_forwards_chunks_and_closes_fake_upstream(api):
     assert success.content == b"abcdef"
     assert success.headers["content-type"].startswith("video/mp4")
     assert success.headers["content-length"] == "6"
+    assert success.headers["accept-ranges"] == "bytes"
     assert video_proxy.closed_streams == ["video-one"]
     assert failure.status_code == 502
     assert failure.json()["detail"]["code"] == "upstream_error"
     assert missing.status_code == 404
+
+
+def test_video_stream_supports_range_requests(api):
+    client, _, _, _, app = api
+    video_proxy = app.state.video_proxy
+
+    video_proxy.stream_results["video-one"] = {
+        "status": "success",
+        "status_code": 206,
+        "content_type": "video/mp4",
+        "content_length": "4",
+        "content_range": "bytes 2-5/6",
+        "accept_ranges": "bytes",
+        "chunks": iter([b"cdef"]),
+    }
+
+    response = client.get(
+        "/api/video_stream/video-one", headers={"Range": "bytes=2-5"}
+    )
+
+    assert response.status_code == 206
+    assert response.content == b"cdef"
+    assert response.headers["content-range"] == "bytes 2-5/6"
+    assert response.headers["content-length"] == "4"
+    assert response.headers["accept-ranges"] == "bytes"
+    assert video_proxy.range_headers == ["bytes=2-5"]
 
 
 def test_app_shutdown_terminates_an_active_scan(tmp_path):
@@ -534,3 +586,130 @@ def test_app_shutdown_terminates_an_active_scan(tmp_path):
     assert process.completed.is_set()
     assert process.poll() is not None
     assert scan_service.status()["status"] == "idle"
+
+
+# ---------------------------------------------------------------------------
+# Add blogger: video link, nickname, sync_days
+# ---------------------------------------------------------------------------
+
+
+def test_add_blogger_via_video_link(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    fake_client.video_info["https://v.douyin.com/UmF-ODGPX_s/"] = {
+        "sec_uid": "sec-vid-001",
+        "nickname": "测试博主",
+        "video_id": "7777",
+        "title": "测试视频",
+    }
+
+    resp = client.post("/api/blogger", json={
+        "ref": "https://v.douyin.com/UmF-ODGPX_s/",
+        "sync_days": 0,
+    })
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["blogger"]["blogger_id"] == "sec-vid-001"
+    assert data["blogger"]["alias"] == "测试博主"
+    assert data["sync_status"] == "not_requested"
+
+
+def test_add_blogger_via_share_text_with_noise(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    share_text = "6.41 B@g.oQ FhO:/ 04/23 :3pm   https://v.douyin.com/UmF-ODGPX_s/ 复制此链接，打开Dou音搜索，直接观看视频！"
+    fake_client.video_info["https://v.douyin.com/UmF-ODGPX_s/"] = {
+        "sec_uid": "sec-vid-002",
+        "nickname": "口令博主",
+        "video_id": "8888",
+        "title": "口令视频",
+    }
+
+    resp = client.post("/api/blogger", json={
+        "ref": share_text,
+        "sync_days": 0,
+    })
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["blogger"]["blogger_id"] == "sec-vid-002"
+    assert data["blogger"]["alias"] == "口令博主"
+    # Ensure the extracted URL (not the full text) was passed to the client
+    assert "https://v.douyin.com/UmF-ODGPX_s/" in fake_client.calls
+
+
+def test_add_blogger_nickname_priority_user_alias_over_api(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    fake_client.video_info["https://v.douyin.com/abc/"] = {
+        "sec_uid": "sec-prio",
+        "nickname": "接口昵称",
+        "video_id": "9999",
+        "title": "x",
+    }
+
+    resp = client.post("/api/blogger", json={
+        "ref": "https://v.douyin.com/abc/",
+        "alias": "用户自定义",
+        "sync_days": 0,
+    })
+    assert resp.status_code == 201
+    assert resp.json()["blogger"]["alias"] == "用户自定义"
+
+
+def test_add_blogger_user_profile_nickname_fallback(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    fake_client.resolved["https://www.douyin.com/user/sec-profile"] = "sec-profile"
+    fake_client.nicknames["sec-profile"] = "主页昵称"
+
+    resp = client.post("/api/blogger", json={
+        "ref": "https://www.douyin.com/user/sec-profile",
+        "sync_days": 0,
+    })
+    assert resp.status_code == 201
+    assert resp.json()["blogger"]["alias"] == "主页昵称"
+
+
+def test_add_blogger_sync_days_triggers_scan(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    fake_client.video_info["https://v.douyin.com/sync/"] = {
+        "sec_uid": "sec-sync",
+        "nickname": "同步博主",
+        "video_id": "1111",
+        "title": "sync",
+    }
+
+    resp = client.post("/api/blogger", json={
+        "ref": "https://v.douyin.com/sync/",
+        "sync_days": 7,
+    })
+    assert resp.status_code == 201
+    assert resp.json()["sync_status"] == "started"
+    assert ("blogger", "sec-sync", 7) in fake_scan.calls
+
+
+def test_add_blogger_sync_days_zero_no_scan(api):
+    client, db_path, fake_client, fake_scan, _ = api
+    fake_client.video_info["https://v.douyin.com/nosync/"] = {
+        "sec_uid": "sec-nosync",
+        "nickname": "不同步",
+        "video_id": "2222",
+        "title": "nosync",
+    }
+
+    resp = client.post("/api/blogger", json={
+        "ref": "https://v.douyin.com/nosync/",
+        "sync_days": 0,
+    })
+    assert resp.status_code == 201
+    assert resp.json()["sync_status"] == "not_requested"
+    assert len(fake_scan.calls) == 0
+
+
+def test_is_video_ref_and_extract_url():
+    """Unit test helper functions directly."""
+    assert server._is_video_ref("https://v.douyin.com/abc/") is True
+    assert server._is_video_ref("https://www.douyin.com/video/123") is True
+    assert server._is_video_ref("https://www.douyin.com/user/sec123") is False
+    assert server._is_video_ref("MS4wLjABAAAA") is False
+    share = "6.41 B@g.oQ https://v.douyin.com/UmF-ODGPX_s/ 复制此链接"
+    assert server._is_video_ref(share) is True
+    assert server._extract_url(share) == "https://v.douyin.com/UmF-ODGPX_s/"
+    assert server._extract_url("https://v.douyin.com/x/") == "https://v.douyin.com/x/"
+    assert server._extract_url("MS4wLjABAAAA") == "MS4wLjABAAAA"

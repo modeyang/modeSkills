@@ -41,6 +41,7 @@ def test_blogger_update_replaces_all_mutable_fields_and_normalizes_tags(
         "source_ref": "https://www.douyin.com/user/one",
         "enabled": False,
         "tags": ["tech", "AI"],
+        "description": "",
         "added_at": store.blogger_find("one").added_at,
         "updated_at": "2026-07-26T12:00:00+00:00",
     }

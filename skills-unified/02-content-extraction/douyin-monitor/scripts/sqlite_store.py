@@ -55,13 +55,14 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS bloggers (
-    blogger_id TEXT PRIMARY KEY,
-    alias      TEXT NOT NULL UNIQUE,
-    source_ref TEXT NOT NULL,
-    enabled    INTEGER NOT NULL DEFAULT 1,
-    tags       TEXT NOT NULL DEFAULT '[]',
-    added_at   TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    blogger_id  TEXT PRIMARY KEY,
+    alias       TEXT NOT NULL UNIQUE,
+    source_ref  TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    tags        TEXT NOT NULL DEFAULT '[]',
+    description TEXT NOT NULL DEFAULT '',
+    added_at    TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS videos (
@@ -94,13 +95,14 @@ CREATE INDEX IF NOT EXISTS idx_videos_blogger_id
 """
 
 UPSERT_BLOGGER = """
-INSERT INTO bloggers (blogger_id, alias, source_ref, enabled, tags, added_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO bloggers (blogger_id, alias, source_ref, enabled, tags, description, added_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(blogger_id) DO UPDATE SET
     alias      = excluded.alias,
     source_ref = excluded.source_ref,
     enabled    = excluded.enabled,
     tags       = excluded.tags,
+    description = excluded.description,
     updated_at = excluded.updated_at
 WHERE excluded.updated_at > bloggers.updated_at
     OR excluded.alias != bloggers.alias
@@ -116,9 +118,7 @@ ON CONFLICT(video_id) DO UPDATE SET
     title       = excluded.title,
     create_time = excluded.create_time,
     share_url   = excluded.share_url,
-    cover       = excluded.cover,
-    processed   = excluded.processed,
-    processed_at = excluded.processed_at
+    cover       = excluded.cover
 WHERE excluded.create_time != videos.create_time
     OR excluded.title != videos.title
     OR excluded.share_url != videos.share_url
@@ -152,6 +152,10 @@ class SQLiteStore:
     def _init_db(self) -> None:
         with _conn(self.db_path) as conn:
             conn.executescript(INIT_SQL)
+            # Migrate: add description column for older databases
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(bloggers)")]
+            if "description" not in cols:
+                conn.execute("ALTER TABLE bloggers ADD COLUMN description TEXT NOT NULL DEFAULT ''")
 
     def _row_to_blogger(self, row: sqlite3.Row) -> BloggerRecord:
         tags_raw = row["tags"]
@@ -166,6 +170,7 @@ class SQLiteStore:
             source_ref=row["source_ref"],
             enabled=bool(row["enabled"]),
             tags=tags,
+            description=row["description"] if "description" in row.keys() else "",
             added_at=row["added_at"] or "",
             updated_at=row["updated_at"] or "",
         )
@@ -188,6 +193,7 @@ class SQLiteStore:
         alias: str,
         source_ref: str,
         tags: list[str] | None = None,
+        description: str = "",
     ) -> BloggerRecord:
         """Add a new blogger. Raises MonitorError on duplicate alias/id."""
         with _conn(self.db_path) as conn:
@@ -209,7 +215,7 @@ class SQLiteStore:
             tags_json = json.dumps(tags or [], ensure_ascii=False)
             conn.execute(
                 UPSERT_BLOGGER,
-                (blogger_id, alias, source_ref, 1, tags_json, now, now),
+                (blogger_id, alias, source_ref, 1, tags_json, description, now, now),
             )
             return BloggerRecord(
                 blogger_id=blogger_id,
@@ -217,6 +223,7 @@ class SQLiteStore:
                 source_ref=source_ref,
                 enabled=True,
                 tags=tags or [],
+                description=description,
                 added_at=now,
                 updated_at=now,
             )
@@ -271,6 +278,7 @@ class SQLiteStore:
         alias: str | None = None,
         tags: list[str] | None = None,
         enabled: bool | None = None,
+        description: str | None = None,
     ) -> BloggerRecord:
         """Partially update a blogger and return the persisted record."""
         with _conn(self.db_path) as conn:
@@ -306,18 +314,20 @@ class SQLiteStore:
                     tags, ensure_ascii=False, separators=(",", ":")
                 )
             next_enabled = row["enabled"] if enabled is None else int(enabled)
+            next_description = row["description"] if description is None else description
             now = _now_iso()
             try:
                 conn.execute(
                     """
                     UPDATE bloggers
-                    SET alias = ?, tags = ?, enabled = ?, updated_at = ?
+                    SET alias = ?, tags = ?, enabled = ?, description = ?, updated_at = ?
                     WHERE blogger_id = ?
                     """,
                     (
                         next_alias,
                         next_tags_json,
                         next_enabled,
+                        next_description,
                         now,
                         blogger_id,
                     ),
@@ -368,10 +378,11 @@ class SQLiteStore:
                 tags = item.get("tags", [])
                 enabled = bool(item.get("enabled", True))
                 tags_json = json.dumps(tags, ensure_ascii=False)
+                description = str(item.get("description", ""))
                 try:
                     conn.execute(
                         UPSERT_BLOGGER,
-                        (blogger_id, alias, source_ref, int(enabled), tags_json, now, now),
+                        (blogger_id, alias, source_ref, int(enabled), tags_json, description, now, now),
                     )
                     imported += 1
                 except sqlite3.IntegrityError:
@@ -423,13 +434,53 @@ class SQLiteStore:
         return count
 
     def video_mark_processed(self, video_id: str) -> None:
-        """Mark a video as processed (INVESTRAG ingested)."""
+        """Mark a video as processed (content extracted locally)."""
         now = _now_iso()
         with _conn(self.db_path) as conn:
             conn.execute(
                 "UPDATE videos SET processed = 1, processed_at = ? WHERE video_id = ?",
                 (now, video_id),
             )
+
+    def reconcile_processed(self, extracted_dir: Path) -> dict[str, int]:
+        """Sync processed flags with actual extracted files on disk.
+
+        Videos marked processed without local metadata are unmarked;
+        videos with local metadata but no flag are marked.
+        """
+        extracted_dir = Path(extracted_dir)
+        disk_extracted: set[str] = set()
+        if extracted_dir.is_dir():
+            disk_extracted = {
+                entry.name
+                for entry in extracted_dir.iterdir()
+                if entry.is_dir() and (entry / "metadata.json").exists()
+            }
+        with _conn(self.db_path) as conn:
+            db_processed = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT video_id FROM videos WHERE processed = 1"
+                ).fetchall()
+            }
+            all_video_ids = {
+                row[0]
+                for row in conn.execute("SELECT video_id FROM videos").fetchall()
+            }
+            to_unmark = db_processed - disk_extracted
+            to_mark = (disk_extracted & all_video_ids) - db_processed
+            now = _now_iso()
+            for video_id in to_unmark:
+                conn.execute(
+                    "UPDATE videos SET processed = 0, processed_at = '' WHERE video_id = ?",
+                    (video_id,),
+                )
+            for video_id in to_mark:
+                conn.execute(
+                    "UPDATE videos SET processed = 1, processed_at = ? WHERE video_id = ?",
+                    (now, video_id),
+                )
+        return {"unmarked": len(to_unmark), "marked": len(to_mark)}
 
     def video_get(self, video_id: str) -> dict[str, Any] | None:
         """Return a single video record as dict, or None."""

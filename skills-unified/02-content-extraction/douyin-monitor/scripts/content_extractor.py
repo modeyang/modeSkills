@@ -16,9 +16,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from scripts.douyin_client import _resolve_douyin_parser_dir
 from scripts.errors import MonitorError
 from scripts.logger import log
+
+# 模拟移动端请求头，用于解析抖音播放地址的302重定向
+_REDIRECT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/121.0.2277.107 "
+        "Version/17.0 Mobile/15E148 Safari/604.1"
+    )
+}
 
 
 class ContentExtractor:
@@ -86,6 +97,34 @@ class ContentExtractor:
         cleaned = cls._ASR_TAG_RE.sub("", text)
         return re.sub(r"\s{2,}", " ", cleaned).strip()
 
+    @staticmethod
+    def _resolve_redirect(url: str) -> str:
+        """解析 URL 的 302 重定向，返回最终直连地址。
+
+        抖音播放地址（aweme.snssdk.com）会 302 跳转到 CDN 直连地址，
+        但 DashScope 等云端 ASR 服务无法跟随该跳转（防盗链拦截数据中心IP），
+        导致转录任务报 InvalidFile.DownloadFailed。
+        本地先解析出 CDN 直连地址再提交转录即可解决。
+        """
+        try:
+            resp = requests.head(
+                url,
+                headers=_REDIRECT_HEADERS,
+                allow_redirects=False,
+                timeout=10,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location", "")
+                if location.startswith("http"):
+                    log(
+                        f"Resolved redirect for transcription: {url[:60]} -> {location[:60]}",
+                        level="DEBUG",
+                    )
+                    return location
+        except requests.RequestException:
+            pass
+        return url
+
     def extract_video(self, share_url: str, video_id: str) -> dict[str, Any]:
         """Extract content for a single video.
 
@@ -98,7 +137,15 @@ class ContentExtractor:
         parse_result = self._run_parser(share_url, mode="parse")
 
         # Step 2: Attempt transcription
-        transcribe_result = self._run_parser(share_url, mode="transcribe")
+        # 优先使用解析后的播放地址并本地解析302重定向，
+        # 因为 DashScope 云端无法跟随抖音 snssdk.com 的302跳转
+        transcribe_input = share_url
+        play_url = parse_result.get("url", "")
+        if isinstance(play_url, str) and play_url.startswith("https://"):
+            resolved = self._resolve_redirect(play_url)
+            if resolved != play_url:
+                transcribe_input = resolved
+        transcribe_result = self._run_parser(transcribe_input, mode="transcribe")
 
         # Combine results
         metadata = {
@@ -168,9 +215,10 @@ class ContentExtractor:
                 })
                 continue
 
-            # Skip already extracted
+            # Skip already extracted (but retry if transcription failed)
             video_dir = self.output_dir / video_id
-            if (video_dir / "metadata.json").exists():
+            metadata_file = video_dir / "metadata.json"
+            if metadata_file.exists() and not self._transcribe_failed(metadata_file):
                 succeeded += 1
                 results.append({
                     "status": "skipped",
@@ -231,6 +279,15 @@ class ContentExtractor:
             return json.loads(completed.stdout.strip())
         except json.JSONDecodeError:
             return {"status": "error", "error": "Invalid JSON from douyin-parser"}
+
+    @staticmethod
+    def _transcribe_failed(metadata_path: Path) -> bool:
+        """Check whether a previous extraction's transcription failed."""
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            return metadata.get("transcribe", {}).get("status") == "error"
+        except (json.JSONDecodeError, OSError):
+            return False
 
     @staticmethod
     def _extract_transcript_text(result: dict[str, Any]) -> str:

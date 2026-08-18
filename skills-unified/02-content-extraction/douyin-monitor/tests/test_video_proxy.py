@@ -371,3 +371,61 @@ def test_stream_closes_response_and_session_in_finally(tmp_path: Path) -> None:
     assert "Cookie" not in stream_session.calls[0][1]["headers"]
     assert stream_response.closed is True
     assert stream_session.closed is True
+
+
+def test_stream_forwards_range_header_and_returns_partial_content(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "monitor.db"
+    create_video_database(db_path)
+    page_session = FakeSession([FakeResponse(text=router_html("one"))])
+    partial_response = FakeResponse(
+        status_code=206,
+        chunks=(b"def",),
+        headers={
+            "content-type": "video/mp4",
+            "content-length": "3",
+            "content-range": "bytes 3-5/6",
+        },
+    )
+    stream_session = FakeSession([partial_response])
+    sessions = iter((page_session, stream_session))
+    proxy = VideoProxy(
+        db_path=db_path,
+        cookie_loader=lambda: "",
+        session_factory=lambda: next(sessions),
+    )
+
+    result = proxy.open_stream("one", range_header="bytes=3-5")
+
+    assert result["status"] == "success"
+    assert result["status_code"] == 206
+    assert result["content_range"] == "bytes 3-5/6"
+    assert result["accept_ranges"] == "bytes"
+    assert list(result["chunks"]) == [b"def"]
+    sent_headers = stream_session.calls[0][1]["headers"]
+    assert sent_headers["Range"] == "bytes=3-5"
+
+
+def test_stream_without_range_header_omits_range(tmp_path: Path) -> None:
+    db_path = tmp_path / "monitor.db"
+    create_video_database(db_path)
+    page_session = FakeSession([FakeResponse(text=router_html("one"))])
+    full_response = FakeResponse(
+        chunks=(b"abcdef",),
+        headers={"content-type": "video/mp4", "content-length": "6"},
+    )
+    stream_session = FakeSession([full_response])
+    sessions = iter((page_session, stream_session))
+    proxy = VideoProxy(
+        db_path=db_path,
+        cookie_loader=lambda: "",
+        session_factory=lambda: next(sessions),
+    )
+
+    result = proxy.open_stream("one")
+
+    assert result["status"] == "success"
+    assert result["status_code"] == 200
+    assert result["content_range"] is None
+    assert "Range" not in stream_session.calls[0][1]["headers"]

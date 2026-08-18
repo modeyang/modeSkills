@@ -216,3 +216,33 @@ class DouyinClient:
             "video_id": parsed.get("video_id") or "",
             "title": parsed.get("title") or "",
         }
+
+    def fetch_blogger_nickname(self, sec_user_id: str) -> str:
+        """Fetch blogger nickname from profile API. Returns empty string on failure."""
+        profile = self.fetch_blogger_profile(sec_user_id)
+        return profile.get("nickname", "")
+
+    def fetch_blogger_profile(self, sec_user_id: str) -> dict[str, str]:
+        """Fetch blogger profile (nickname, signature) from API. Returns empty dict on failure."""
+        if not self.cookie:
+            return {}
+        try:
+            resp = self.session.get(
+                f"{DOUYIN_API_BASE}/user/profile/other/",
+                params={"sec_user_id": sec_user_id, "aid": "6383"},
+                headers={
+                    "User-Agent": self.user_agent,
+                    "Referer": f"https://www.douyin.com/user/{sec_user_id}",
+                    "Cookie": self.cookie.encode("utf-8").decode("latin-1"),
+                },
+                timeout=self.timeout,
+            )
+            if resp.status_code == 200:
+                user = resp.json().get("user", {})
+                return {
+                    "nickname": user.get("nickname", ""),
+                    "signature": user.get("signature", ""),
+                }
+        except Exception:
+            pass
+        return {}
