@@ -254,3 +254,6 @@ user_data
 .omx/
 .workbuddy/
 user-data/
+
+# 外部克隆的独立仓库（上游 BENZEMA216/rss-reader），不作为子模块纳入本仓库
+/clis/rss-reader/
