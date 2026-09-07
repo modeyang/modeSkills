@@ -22,6 +22,28 @@ DEFAULT_COOKIE_HELPER_DIR = "~/.agents/skills/browser-cookie-helper"
 DEFAULT_COOKIE_DOMAIN = "douyin.com"
 
 
+def _load_dotenv_file(dotenv_path: Path, *, override: bool = False) -> None:
+    """Load simple KEY=VALUE entries without requiring python-dotenv."""
+    if not dotenv_path.exists():
+        return
+    try:
+        lines = dotenv_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or (not override and os.environ.get(key)):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ[key] = value
+
+
 @dataclass(slots=True)
 class AppConfig:
     base_dir: Path
@@ -129,6 +151,7 @@ def load_app_config(base_dir: Path | None = None) -> AppConfig:
         base_dir
         or Path(os.getenv("DOUYIN_MONITOR_HOME", Path(__file__).resolve().parent.parent))
     )
+    _load_dotenv_file(resolved_base_dir / ".env")
     runtime_dir = resolved_base_dir / "user-data"
     runtime_dir.mkdir(parents=True, exist_ok=True)
 

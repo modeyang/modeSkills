@@ -70,7 +70,9 @@ class DouyinLiveProcessor:
     """抖音直播实时转写处理器（DashScope 旧协议）"""
 
     def __init__(self, api_key: Optional[str] = None, model: str = "paraformer-realtime-v2"):
-        self.api_key = api_key or os.getenv("DASHSCOPE_API_KEY") or "sk-4f186c2918f04402aac4eac0f8fcc813"
+        self.api_key = api_key or os.getenv("DASHSCOPE_API_KEY")
+        if not self.api_key:
+            raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
         self.model = model
         self._text_chunks: list[str] = []
         self._final_text: str = ""

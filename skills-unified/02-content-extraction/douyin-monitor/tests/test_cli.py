@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 from scripts import cli
 
@@ -15,7 +16,7 @@ def test_cli_blogger_add_and_list(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
     monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.test")
 
-    exit_code = cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"])
+    exit_code = cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha", "--sync-days", "0"])
     assert exit_code == 0
 
     output = json.loads(capsys.readouterr().out)
@@ -41,7 +42,7 @@ def test_cli_monitor_latest_uses_service_output(monkeypatch, tmp_path, capsys):
     )
 
     cli.run_cli(
-        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"]
+        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha", "--sync-days", "0"]
     )
     capsys.readouterr()
 
@@ -70,7 +71,7 @@ def test_cli_state_show_and_clear(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.test")
 
     cli.run_cli(
-        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha"]
+        ["--backend", "json", "blogger", "add", "https://v.douyin.com/test/", "--alias", "techalpha", "--sync-days", "0"]
     )
     capsys.readouterr()
 
@@ -349,7 +350,7 @@ def test_cli_blogger_export_uses_atomic_write(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
     monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.export.atomic")
 
-    cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "atomic"])
+    cli.run_cli(["blogger", "add", "https://v.douyin.com/test/", "--alias", "atomic", "--sync-days", "0"])
     capsys.readouterr()
 
     calls: list[str] = []
@@ -401,3 +402,155 @@ def test_cli_retry_pending_drops_ref_if_already_in_registry(monkeypatch, tmp_pat
 
     pending = json.loads(pending_file.read_text(encoding="utf-8"))
     assert pending == []
+
+
+def test_cli_blogger_add_default_sync_days_is_30():
+    parser = cli.build_parser()
+
+    add_args = parser.parse_args(["blogger", "add", "https://v.douyin.com/test/"])
+    assert add_args.sync_days == 30
+
+    parse_ref_args = parser.parse_args(["blogger", "parse-ref", "https://v.douyin.com/test/"])
+    assert parse_ref_args.sync_days == 30
+
+
+def test_cli_initial_sync_new_blogger_window_and_save(monkeypatch, tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+
+    captured: dict = {}
+
+    class FakeService:
+        def monitor_range(self, **kwargs):
+            captured.update(kwargs)
+            br = SimpleNamespace(
+                status="success",
+                blogger_id="MS4w.new",
+                matched_videos=[{"video_id": "v1"}, {"video_id": "v2"}],
+                error=None,
+            )
+            return SimpleNamespace(bloggers=[br])
+
+    class FakeSqlite:
+        def __init__(self):
+            self.upserts: list[tuple[str, int]] = []
+
+        def blogger_find(self, blogger_id):
+            return SimpleNamespace(blogger_id=blogger_id)
+
+        def video_upsert_batch(self, blogger_id, videos):
+            self.upserts.append((blogger_id, len(videos)))
+
+    sqlite = FakeSqlite()
+    result = cli._initial_sync_new_blogger(FakeService(), sqlite, "MS4w.new", 30)
+
+    # 窗口：[今天 - 29 天, 明天)，含今天；2026-08-23 → 2026-07-25 ~ 2026-08-24
+    assert captured["start_date"] == datetime(2026, 7, 25)
+    assert captured["end_date"] == datetime(2026, 8, 24)
+    assert captured["blogger_keys"] == ["MS4w.new"]
+    assert result == {"window": "2026-07-25 ~ 2026-08-23", "synced_videos": 2}
+    assert sqlite.upserts == [("MS4w.new", 2)]
+
+
+def test_cli_initial_sync_skippable_and_error(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+
+    class FakeService:
+        def monitor_range(self, **kwargs):
+            br = SimpleNamespace(
+                status="error",
+                blogger_id="MS4w.new",
+                matched_videos=[],
+                error={"code": "auth_invalid", "message": "cookie expired"},
+            )
+            return SimpleNamespace(bloggers=[br])
+
+    # sync_days=0 时跳过，不触发任何同步
+    called = []
+
+    class NeverService:
+        def monitor_range(self, **kwargs):
+            called.append(True)
+            raise AssertionError("should not be called")
+
+    assert cli._initial_sync_new_blogger(NeverService(), None, "MS4w.new", 0) is None
+    assert called == []
+
+    # 同步失败时返回错误信息，且不阻塞（synced_videos=0）
+    result = cli._initial_sync_new_blogger(FakeService(), None, "MS4w.new", 30)
+    assert result["synced_videos"] == 0
+    assert result["error"] == {"code": "auth_invalid", "message": "cookie expired"}
+
+
+def test_cli_extract_stops_retrying_after_max_failures(monkeypatch, tmp_path, capsys):
+    """A video that fails extraction MAX_EXTRACT_FAIL times is marked processed
+    (given up) so later runs stop re-attempting it."""
+    from scripts.models import VideoRecord
+
+    monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DOUYIN_COOKIE", "sessionid=test")
+    monkeypatch.setattr(cli.DouyinClient, "resolve_blogger_id", lambda self, ref: "MS4w.test")
+
+    # Seed a blogger + video directly in sqlite
+    store = cli.SQLiteStore(tmp_path / "user-data" / "monitor.db")
+    store.blogger_add(
+        blogger_id="MS4w.test",
+        alias="techalpha",
+        source_ref="https://www.douyin.com/user/MS4w.test",
+        tags=["投资"],
+    )
+    store.video_upsert(
+        "MS4w.test",
+        VideoRecord(
+            video_id="video-fail",
+            title="failing video",
+            create_time=1711584000,
+            share_url="https://example.com/video-fail",
+        ),
+    )
+
+    def fake_extract_video(self, share_url, video_id):
+        return {
+            "status": "error",
+            "video_id": video_id,
+            "output_dir": str(tmp_path / "extracted" / video_id),
+            "metadata_path": str(tmp_path / "extracted" / video_id / "metadata.json"),
+            "transcript_path": None,
+            "title": "",
+            "url": "",
+            "transcribe_status": "error",
+        }
+
+    monkeypatch.setattr(
+        "scripts.content_extractor.ContentExtractor.extract_video", fake_extract_video
+    )
+
+    # First run: fails once, fail_count=1, still unprocessed
+    assert cli.run_cli(["monitor", "extract", "--video", "video-fail"]) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["results"][0]["status"] == "error"
+    assert out1["results"][0]["extract_fail_count"] == 1
+    assert "stopped" not in out1["results"][0]
+
+    # Fail two more times (2nd + 3rd failure); keep the 3rd run's output
+    for i in range(2):
+        cli.run_cli(["monitor", "extract", "--video", "video-fail"])
+        if i == 0:
+            capsys.readouterr()
+    out3 = json.loads(capsys.readouterr().out)
+    assert out3["results"][0]["extract_fail_count"] == 3
+    assert out3["results"][0]["stopped"] is True
+    with sqlite3.connect(store.db_path) as connection:
+        processed = connection.execute(
+            "SELECT processed FROM videos WHERE video_id = ?", ("video-fail",)
+        ).fetchone()[0]
+    assert processed == 1
+
+    # Next run: video no longer in unprocessed queue
+    cli.run_cli(["monitor", "extract", "--all"])
+    out4 = json.loads(capsys.readouterr().out)
+    assert out4["total"] == 0

@@ -2,6 +2,38 @@
 
 All notable changes to `douyin-monitor` are documented in this file.
 
+## 2026-08-23
+
+### extract-fail-retry-limit
+
+- 新增**提取失败重试上限**机制：同一视频作品提取失败达到 **3 次**（`DEFAULT_MAX_EXTRACT_FAIL=3`，定义于 `scripts/sqlite_store.py`）后停止解析，不再进入重试队列，节省 token。
+- `videos` 表新增 `extract_fail_count` 字段（SQLite 迁移自动 ALTER 补列）：`error`/`partial_success` 提取失败计数 +1（partial_success 虽解析成功但转写失败且未产出 transcript，同样消耗 token 计入失败）；`success`/`skipped` 重置为 0。
+- `unprocessed_videos()` 新增 `max_fail_count` 参数（默认 3）：失败计数达到上限的视频被排除在提取队列之外；达到上限时该视频被标记 processed（放弃）并在结果中标注 `stopped: true`。
+- `reconcile_processed()` 行为修正：仅当磁盘 metadata 为**成功**提取（parse=success 且 transcribe≠error）时才标记 processed；失败尝试不再被误标为已处理，保证失败计数机制生效（to_unmark 仍按磁盘 metadata 存在性判断，避免已放弃的失败 backlog 被重新拉回队列）。
+- 新增 `video_init_extract_fail_counts()`：迁移期回填——磁盘上已有失败 metadata 的未处理视频失败计数记为 ≥1，使历史失败计入重试上限。
+- Web 端两处提取端点（`POST /api/video/{id}/extract`、`POST /api/extract`）与 CLI 共享 `_apply_extract_outcome()`，失败计数/停止逻辑全局一致。
+- 显式指定 `--video <id>` 重试不受队列过滤限制（用户主动操作可越过上限），但失败计数照常累计。
+
+### new-blogger-initial-sync-30d
+
+- `blogger add` 与 `blogger parse-ref --add` 新增 `--sync-days` 参数（默认 **30**，`0` 表示不自动同步）：添加新博主成功后，自动对该博主同步最近 N 天作品并入库（SQLite 后端 upsert 到 videos 表），窗口为 `[今天-(N-1)天, 明天)` 含今天。
+- Web 端 `POST /api/blogger` 的 `sync_days` 默认值从 `3` 调整为 `30`，与 CLI 默认行为一致；前端 `web/static/index.html` 添加博主表单的"同步天数"输入默认值同步改为 `30`（先前仅改了后端 Pydantic 模型导致前端遗漏，16:11 补回）。
+- 初始同步失败不阻塞添加：`initial_sync` 字段附带 `error` 信息与 `synced_videos=0`。
+- 说明：`blogger import`（批量导入）不触发初始同步，保持原有行为。
+
+## 2026-08-20
+
+### invest-tag-extract-filter
+
+- `monitor extract --all` 现在按博主标签过滤：仅提取**投资/财经相关标签**博主的未处理视频；博主 tags 全部命中非投资标签集合（`ai`/`agent`/`ai理论`/`ai应用`/`深度研究`/`人工智能`/`ai科普`）则跳过提取（仅同步不提取）。
+- 同步（`monitor latest --all`）行为不变：仍覆盖全部启用博主（含 AI/技术类标签博主）。
+- 说明：该过滤在 `_handle_extract` 的 `--all` 分支内实现，`--video`/`--blogger <alias>` 显式指定时不过滤。
+
+### three-day-freshness-window
+
+- `monitor extract --all` 只处理**3 天内发布**（`create_time >= now - 3*86400`）的未处理视频；超过 3 天的历史作品不再解析入库，历史 backlog 自然跳过。
+- 与标签过滤叠加，均在 `_handle_extract` 的 `--all` 分支内实现。
+
 ## 2026-07-26
 
 ### canonical-sqlite-dashboard

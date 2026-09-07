@@ -26,7 +26,7 @@ from scripts.dashboard_db import DashboardDatabase
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
 from scripts.scan_service import ScanService
-from scripts.sqlite_store import SQLiteStore
+from scripts.sqlite_store import SQLiteStore, DEFAULT_MAX_EXTRACT_FAIL
 from scripts.video_proxy import VideoProxy
 
 
@@ -55,7 +55,7 @@ class BloggerCreate(BaseModel):
     ref: NonEmptyString
     alias: NonEmptyString | None = None
     tags: list[NonEmptyString] = Field(default_factory=list)
-    sync_days: Annotated[int, Field(ge=0, le=365)] = 3
+    sync_days: Annotated[int, Field(ge=0, le=365)] = 30
 
 
 class BloggerUpdate(BaseModel):
@@ -117,6 +117,56 @@ def _build_url_resolver(extractor: ContentExtractor) -> Callable[[str], str | No
         return extractor.resolve_play_url(share_url)
 
     return resolve
+
+
+def _apply_extract_outcome(store: SQLiteStore, item: dict[str, object]) -> None:
+    """Persist the extraction outcome for one video, shared by web endpoints.
+
+    - success / skipped        -> mark processed, reset failure counter
+    - error / partial_success  -> increment failure counter; when the counter
+      reaches DEFAULT_MAX_EXTRACT_FAIL the video is marked processed (given up)
+      so it stops being re-attempted, saving tokens.
+    - 抖音图文笔记（图片形态非视频流）-> 语音转写通道必然失败，归类 skipped：
+      标记已处理并重置失败计数，不消耗 token 无效重试（与 CLI 侧 _is_image_note_error 一致）。
+    """
+    status = item.get("status")
+    video_id = item.get("video_id")
+    if not video_id:
+        return
+    if status in ("error", "partial_success") and _is_image_note_error(item):
+        store.video_mark_processed(video_id)
+        store.video_reset_extract_fail(video_id)
+        item["status"] = "skipped"
+        item["reason"] = "image_note"
+        return
+    if status in ("success", "skipped"):
+        store.video_mark_processed(video_id)
+        store.video_reset_extract_fail(video_id)
+    elif status in ("error", "partial_success"):
+        fail_count = store.video_increment_extract_fail(video_id)
+        item["extract_fail_count"] = fail_count
+        if fail_count >= DEFAULT_MAX_EXTRACT_FAIL:
+            store.video_mark_processed(video_id)
+            item["stopped"] = True
+
+
+def _is_image_note_error(item: dict[str, object]) -> bool:
+    """判断提取失败是否为抖音「图文笔记」形态（图片非视频流，语音转写必然失败）。
+
+    douyin-parser 对图文笔记统一报错：`❌ 这是图文笔记，请使用 parse_image_note 方法`。
+    """
+    mp = item.get("metadata_path")
+    if not mp:
+        return False
+    try:
+        meta = json.loads(Path(mp).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    for key in ("transcribe", "parse"):
+        err = str(meta.get(key, {}).get("error", ""))
+        if "图文笔记" in err:
+            return True
+    return False
 
 
 def create_app(
@@ -343,8 +393,7 @@ def create_app(
             )
         extractor: ContentExtractor = request.app.state.extractor
         result = extractor.extract_video(video["share_url"], video_id)
-        if result["status"] in ("success", "partial_success"):
-            store.video_mark_processed(video_id)
+        _apply_extract_outcome(store, result)
         return JSONResponse(status_code=status.HTTP_200_OK, content=result)
 
     @app.post("/api/extract")
@@ -366,8 +415,7 @@ def create_app(
         videos = [{"video_id": v["video_id"], "share_url": v["share_url"]} for v in unprocessed]
         batch_result = extractor.extract_batch(videos)
         for item in batch_result["results"]:
-            if item.get("status") in ("success", "partial_success", "skipped"):
-                store.video_mark_processed(item["video_id"])
+            _apply_extract_outcome(store, item)
         return JSONResponse(status_code=status.HTTP_200_OK, content=batch_result)
 
     @app.post("/api/blogger", status_code=status.HTTP_201_CREATED)

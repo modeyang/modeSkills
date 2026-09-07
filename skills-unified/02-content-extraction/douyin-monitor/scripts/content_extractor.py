@@ -10,6 +10,7 @@ for monitored videos, saving results locally for downstream processing.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from datetime import datetime
@@ -249,6 +250,28 @@ class ContentExtractor:
             "results": results,
         }
 
+    @staticmethod
+    def _load_dotenv_into_env(env: dict[str, str], dotenv_path: Path) -> None:
+        """Merge simple KEY=VALUE entries into a child-process environment."""
+        if not dotenv_path.exists():
+            return
+        try:
+            lines = dotenv_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key or env.get(key):
+                continue
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            env[key] = value
+
     def _run_parser(self, input_url: str, *, mode: str) -> dict[str, Any]:
         """Invoke douyin-parser CLI and return parsed JSON output."""
         if mode == "parse":
@@ -259,12 +282,18 @@ class ContentExtractor:
             cmd = ["uv", "run", "douyin-skill", "--input", input_url, "--mode", mode]
 
         try:
+            child_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+            # 显式加载 parser 项目 .env；cwd 不会自动把 .env 注入 os.environ。
+            self._load_dotenv_into_env(child_env, self.parser_dir / ".env")
             completed = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
                 cwd=self.parser_dir,
+                # 清除继承的 VIRTUAL_ENV（douyin-monitor 的绝对路径），避免 uv run
+                # 在 douyin-parser 项目内因环境路径不匹配而忽略 venv 导致崩溃
+                env=child_env,
             )
         except subprocess.TimeoutExpired:
             return {"status": "error", "error": f"douyin-parser timed out ({self.timeout_seconds}s)"}

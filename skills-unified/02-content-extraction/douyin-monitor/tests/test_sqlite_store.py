@@ -98,3 +98,131 @@ def test_blogger_remove_cascades_videos(tmp_path):
     store.blogger_remove("one")
 
     assert store.videos_by_blogger("one") == []
+
+
+# ---------------------------------------------------------------------------
+# extract_fail_count: retry-limit mechanism (stop after N failures)
+# ---------------------------------------------------------------------------
+
+
+def _seed_video(store: SQLiteStore, blogger_id: str, video_id: str, *, create_time: int = 10) -> None:
+    store.video_upsert(
+        blogger_id,
+        VideoRecord(
+            video_id=video_id,
+            title=f"title-{video_id}",
+            create_time=create_time,
+            share_url=f"https://example.com/{video_id}",
+        ),
+    )
+
+
+def test_extract_fail_count_increment_and_reset(tmp_path):
+    store = SQLiteStore(tmp_path / "monitor.db")
+    _seed_bloggers(store)
+    _seed_video(store, "one", "v1")
+
+    assert store.video_increment_extract_fail("v1") == 1
+    assert store.video_increment_extract_fail("v1") == 2
+    assert store.video_increment_extract_fail("v1") == 3
+
+    store.video_reset_extract_fail("v1")
+    assert store.video_increment_extract_fail("v1") == 1
+
+
+def test_unprocessed_videos_excludes_fail_capped_videos(tmp_path):
+    store = SQLiteStore(tmp_path / "monitor.db")
+    _seed_bloggers(store)
+    _seed_video(store, "one", "v-ok")
+    _seed_video(store, "one", "v-fail3", create_time=20)
+    _seed_video(store, "one", "v-fail2", create_time=15)
+
+    store.video_increment_extract_fail("v-fail3")
+    store.video_increment_extract_fail("v-fail3")
+    store.video_increment_extract_fail("v-fail3")  # reaches cap
+    store.video_increment_extract_fail("v-fail2")
+    store.video_increment_extract_fail("v-fail2")  # below cap
+
+    unprocessed = store.unprocessed_videos(blogger_ids=["one"])
+    ids = {v["video_id"] for v in unprocessed}
+    assert "v-ok" in ids
+    assert "v-fail2" in ids      # 2 < 3, still retried
+    assert "v-fail3" not in ids  # 3 >= 3, excluded
+
+    # Custom cap: with cap=2, v-fail2 is also excluded
+    unprocessed2 = store.unprocessed_videos(blogger_ids=["one"], max_fail_count=2)
+    ids2 = {v["video_id"] for v in unprocessed2}
+    assert "v-fail2" not in ids2
+
+
+def test_reconcile_processed_only_marks_successful_metadata(tmp_path):
+    store = SQLiteStore(tmp_path / "monitor.db")
+    _seed_bloggers(store)
+    _seed_video(store, "one", "v-success")
+    _seed_video(store, "one", "v-failed")
+    _seed_video(store, "one", "v-partial")
+
+    extracted = tmp_path / "extracted"
+    for vid, parse_status, transcribe_status in [
+        ("v-success", "success", "success"),
+        ("v-failed", "error", "error"),
+        ("v-partial", "success", "error"),
+    ]:
+        d = extracted / vid
+        d.mkdir(parents=True)
+        (d / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "parse": {"status": parse_status},
+                    "transcribe": {"status": transcribe_status},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    result = store.reconcile_processed(extracted)
+
+    assert result["marked"] == 1
+    with closing(sqlite3.connect(store.db_path)) as connection:
+        processed_map = dict(
+            connection.execute(
+                "SELECT video_id, processed FROM videos WHERE video_id IN (?, ?, ?)",
+                ("v-success", "v-failed", "v-partial"),
+            ).fetchall()
+        )
+    assert processed_map["v-success"] == 1
+    assert processed_map["v-failed"] == 0
+    assert processed_map["v-partial"] == 0
+
+
+def test_video_init_extract_fail_counts_backfills_failed_metadata(tmp_path):
+    store = SQLiteStore(tmp_path / "monitor.db")
+    _seed_bloggers(store)
+    _seed_video(store, "one", "v-failed-once")
+    _seed_video(store, "one", "v-success")
+
+    extracted = tmp_path / "extracted"
+    (extracted / "v-failed-once").mkdir(parents=True)
+    (extracted / "v-failed-once" / "metadata.json").write_text(
+        json.dumps({"parse": {"status": "error"}, "transcribe": {"status": "error"}}),
+        encoding="utf-8",
+    )
+    (extracted / "v-success").mkdir(parents=True)
+    (extracted / "v-success" / "metadata.json").write_text(
+        json.dumps({"parse": {"status": "success"}, "transcribe": {"status": "success"}}),
+        encoding="utf-8",
+    )
+
+    touched = store.video_init_extract_fail_counts(extracted)
+
+    assert touched == 1
+    # Failed video gets fail count >= 1; success video untouched
+    with sqlite3.connect(store.db_path) as connection:
+        failed_count = connection.execute(
+            "SELECT extract_fail_count FROM videos WHERE video_id = ?", ("v-failed-once",)
+        ).fetchone()[0]
+        success_count = connection.execute(
+            "SELECT extract_fail_count FROM videos WHERE video_id = ?", ("v-success",)
+        ).fetchone()[0]
+    assert failed_count >= 1
+    assert success_count == 0

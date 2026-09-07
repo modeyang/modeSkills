@@ -20,6 +20,9 @@ from typing import Any, Iterator
 from scripts.errors import MonitorError
 from scripts.models import BloggerRecord, VideoRecord
 
+# 同一视频作品提取失败达到该次数后停止解析，不再进入重试队列（节省 token）。
+DEFAULT_MAX_EXTRACT_FAIL = 3
+
 
 # ---------------------------------------------------------------------------
 # Connection helpers
@@ -74,6 +77,7 @@ CREATE TABLE IF NOT EXISTS videos (
     cover       TEXT NOT NULL DEFAULT '',
     processed   INTEGER NOT NULL DEFAULT 0,
     processed_at TEXT NOT NULL DEFAULT '',
+    extract_fail_count INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (blogger_id) REFERENCES bloggers(blogger_id) ON DELETE CASCADE
 );
 
@@ -156,6 +160,12 @@ class SQLiteStore:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(bloggers)")]
             if "description" not in cols:
                 conn.execute("ALTER TABLE bloggers ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+            # Migrate: add extract_fail_count column for older databases
+            video_cols = [r["name"] for r in conn.execute("PRAGMA table_info(videos)")]
+            if "extract_fail_count" not in video_cols:
+                conn.execute(
+                    "ALTER TABLE videos ADD COLUMN extract_fail_count INTEGER NOT NULL DEFAULT 0"
+                )
 
     def _row_to_blogger(self, row: sqlite3.Row) -> BloggerRecord:
         tags_raw = row["tags"]
@@ -442,20 +452,94 @@ class SQLiteStore:
                 (now, video_id),
             )
 
+    def video_increment_extract_fail(self, video_id: str) -> int:
+        """Increment a video's extraction failure counter; returns the new count.
+
+        Used to stop retrying videos that keep failing (e.g. anti-crawl),
+        so repeated extraction attempts do not burn tokens forever.
+        """
+        with _conn(self.db_path) as conn:
+            conn.execute(
+                "UPDATE videos SET extract_fail_count = extract_fail_count + 1 WHERE video_id = ?",
+                (video_id,),
+            )
+            row = conn.execute(
+                "SELECT extract_fail_count FROM videos WHERE video_id = ?",
+                (video_id,),
+            ).fetchone()
+            return int(row["extract_fail_count"]) if row else 0
+
+    def video_reset_extract_fail(self, video_id: str) -> None:
+        """Reset a video's extraction failure counter (on success)."""
+        with _conn(self.db_path) as conn:
+            conn.execute(
+                "UPDATE videos SET extract_fail_count = 0 WHERE video_id = ?",
+                (video_id,),
+            )
+
+    def video_init_extract_fail_counts(self, extracted_dir: Path) -> int:
+        """Backfill extract_fail_count=1 for videos whose on-disk metadata
+        shows a previously failed extraction (parse/transcribe error).
+
+        Runs once during migration so historical failures are counted toward
+        the retry limit instead of silently resetting to zero.
+        """
+        extracted_dir = Path(extracted_dir)
+        touched = 0
+        if not extracted_dir.is_dir():
+            return touched
+        with _conn(self.db_path) as conn:
+            for entry in extracted_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                metadata_path = entry / "metadata.json"
+                if not metadata_path.exists():
+                    continue
+                if not self._metadata_is_success(metadata_path):
+                    cur = conn.execute(
+                        "UPDATE videos SET extract_fail_count = MAX(extract_fail_count, 1) "
+                        "WHERE video_id = ? AND processed = 0",
+                        (entry.name,),
+                    )
+                    touched += cur.rowcount
+        return touched
+
+    @staticmethod
+    def _metadata_is_success(metadata_path: Path) -> bool:
+        """A metadata.json represents a successful extraction only when the
+        parse step succeeded and transcription did not error out."""
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return False
+        parse_status = metadata.get("parse", {}).get("status")
+        transcribe_status = metadata.get("transcribe", {}).get("status")
+        return parse_status == "success" and transcribe_status != "error"
+
     def reconcile_processed(self, extracted_dir: Path) -> dict[str, int]:
         """Sync processed flags with actual extracted files on disk.
 
         Videos marked processed without local metadata are unmarked;
-        videos with local metadata but no flag are marked.
+        videos with successful local metadata but no flag are marked.
+
+        Note: only *successful* extractions (parse ok + transcribe not error)
+        are marked processed. Failed attempts (anti-crawl / broken source) keep
+        processed=0 so the extract_fail_count retry-limit logic can count them,
+        instead of being silently treated as done.
         """
         extracted_dir = Path(extracted_dir)
-        disk_extracted: set[str] = set()
+        disk_any: set[str] = set()       # any metadata.json exists on disk
+        disk_success: set[str] = set()   # metadata.json is a successful extraction
         if extracted_dir.is_dir():
-            disk_extracted = {
-                entry.name
-                for entry in extracted_dir.iterdir()
-                if entry.is_dir() and (entry / "metadata.json").exists()
-            }
+            for entry in extracted_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                metadata_path = entry / "metadata.json"
+                if not metadata_path.exists():
+                    continue
+                disk_any.add(entry.name)
+                if self._metadata_is_success(metadata_path):
+                    disk_success.add(entry.name)
         with _conn(self.db_path) as conn:
             db_processed = {
                 row[0]
@@ -467,8 +551,11 @@ class SQLiteStore:
                 row[0]
                 for row in conn.execute("SELECT video_id FROM videos").fetchall()
             }
-            to_unmark = db_processed - disk_extracted
-            to_mark = (disk_extracted & all_video_ids) - db_processed
+            # Unmark only when there is no on-disk metadata at all; failed
+            # attempts keep a metadata.json and must not be resurrected into
+            # the extraction queue (their fail counter already reached the cap).
+            to_unmark = db_processed - disk_any
+            to_mark = (disk_success & all_video_ids) - db_processed
             now = _now_iso()
             for video_id in to_unmark:
                 conn.execute(
@@ -537,15 +624,22 @@ class SQLiteStore:
         blogger_ids: list[str] | None = None,
         since_timestamp: int | None = None,
         limit: int | None = None,
+        max_fail_count: int = 3,
     ) -> list[dict[str, Any]]:
-        """Return unprocessed videos with blogger alias, for content extraction."""
+        """Return unprocessed videos with blogger alias, for content extraction.
+
+        Videos whose extract_fail_count has reached max_fail_count are excluded
+        so persistently failing videos (anti-crawl, broken source) stop being
+        re-attempted every run, saving tokens.
+        """
         sql = """
             SELECT v.*, b.alias, b.tags
             FROM videos v
             JOIN bloggers b ON v.blogger_id = b.blogger_id
             WHERE v.processed = 0
+              AND v.extract_fail_count < ?
         """
-        params: list[Any] = []
+        params: list[Any] = [max_fail_count]
         if since_timestamp is not None:
             sql += " AND v.create_time >= ?"
             params.append(since_timestamp)

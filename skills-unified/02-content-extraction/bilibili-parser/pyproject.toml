@@ -1,8 +1,0 @@
-[project]
-name = "bilibili-parser"
-version = "0.1.0"
-description = "Bilibili 视频解析工具"
-requires-python = ">=3.10"
-dependencies = [
-    "requests>=2.25.0",
-]

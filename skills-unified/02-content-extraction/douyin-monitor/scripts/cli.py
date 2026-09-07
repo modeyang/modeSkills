@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Sequence
 
 from scripts.config import load_app_config
-from scripts.sqlite_store import SQLiteStore
+from scripts.sqlite_store import SQLiteStore, DEFAULT_MAX_EXTRACT_FAIL
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
 from scripts.models import RunResult
@@ -21,6 +23,30 @@ from scripts.registry_store import RegistryStore
 from scripts.state_store import StateStore
 from scripts.store_utils import advisory_lock, read_json, write_json_atomic
 from scripts.video_filters import resolve_date_window
+
+# 同一视频作品提取失败达到该次数后停止解析（见 sqlite_store.DEFAULT_MAX_EXTRACT_FAIL）
+MAX_EXTRACT_FAIL = DEFAULT_MAX_EXTRACT_FAIL
+
+
+def _is_image_note_error(item: dict) -> bool:
+    """判断提取失败是否为抖音「图文笔记」形态（图片非视频流，语音转写必然失败）。
+
+    douyin-parser 对图文笔记统一报错：`❌ 这是图文笔记，请使用 parse_image_note 方法`。
+    此类内容走语音转写通道永远失败，反复重试只会消耗 token，故归类 skipped
+    （标记已处理 + 重置失败计数，不再进入重试队列）。
+    """
+    mp = item.get("metadata_path")
+    if not mp:
+        return False
+    try:
+        meta = json.loads(Path(mp).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    for key in ("transcribe", "parse"):
+        err = str(meta.get(key, {}).get("error", ""))
+        if "图文笔记" in err:
+            return True
+    return False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,6 +67,12 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_add.add_argument("ref", help="博主链接或 sec_user_id")
     blogger_add.add_argument("--alias", help="自定义别名")
     blogger_add.add_argument("--tag", action="append", default=[], help="重复添加标签")
+    blogger_add.add_argument(
+        "--sync-days",
+        type=int,
+        default=30,
+        help="添加后默认同步最近 N 天作品（默认 30，0 表示不自动同步）",
+    )
 
     blogger_parse_ref = blogger_subparsers.add_parser(
         "parse-ref",
@@ -49,6 +81,12 @@ def build_parser() -> argparse.ArgumentParser:
     blogger_parse_ref.add_argument("ref", help="视频链接（短链接、视频页、分享文本均可）")
     blogger_parse_ref.add_argument("--add", metavar="ALIAS", help="解析成功后自动添加到监听列表，使用指定别名")
     blogger_parse_ref.add_argument("--tag", action="append", default=[], help="重复添加标签")
+    blogger_parse_ref.add_argument(
+        "--sync-days",
+        type=int,
+        default=30,
+        help="--add 添加成功后默认同步最近 N 天作品（默认 30，0 表示不自动同步）",
+    )
 
     blogger_remove = blogger_subparsers.add_parser("remove", help="移除监听博主")
     blogger_remove.add_argument("key", help="alias、blogger_id 或 source_ref")
@@ -154,6 +192,46 @@ def _build_runtime(backend: str = "json"):
     return config, registry_store, state_store, sqlite_store, client, service
 
 
+def _initial_sync_new_blogger(
+    service: MonitorService,
+    sqlite_store: SQLiteStore | None,
+    blogger_key: str,
+    sync_days: int,
+) -> dict | None:
+    """添加博主后默认同步最近 N 天作品并入库。
+
+    - sync_days <= 0 时跳过（不自动同步）。
+    - 窗口为 [今天 - (N-1) 天, 明天)，含今天，与 monitor range 的排他 end 语义一致。
+    - SQLite 后端会将匹配视频 upsert 到 videos 表；JSON 后端仅打印结果。
+    """
+    if sync_days <= 0:
+        return None
+    today = datetime.now().date()
+    start = today - timedelta(days=sync_days - 1)
+    end = today + timedelta(days=1)
+    try:
+        result = service.monitor_range(
+            start_date=datetime.combine(start, datetime.min.time()),
+            end_date=datetime.combine(end, datetime.min.time()),
+            blogger_keys=[blogger_key],
+        )
+    except MonitorError as exc:
+        return {"error": {"code": exc.code, "message": exc.message}}
+
+    summary: dict = {"window": f"{start.isoformat()} ~ {today.isoformat()}", "synced_videos": 0}
+    for br in result.bloggers:
+        if br.status != "success":
+            summary["error"] = br.error or {"code": "sync_failed", "message": "initial sync failed"}
+            continue
+        matched = br.matched_videos or []
+        if matched and sqlite_store:
+            blogger_record = sqlite_store.blogger_find(br.blogger_id)
+            if blogger_record:
+                sqlite_store.video_upsert_batch(br.blogger_id, matched)
+        summary["synced_videos"] += len(matched)
+    return summary
+
+
 def run_cli(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and print JSON output to stdout."""
     parser = build_parser()
@@ -183,7 +261,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                         source_ref=args.ref,
                         tags=args.tag,
                     )
-                print(to_json({"status": "success", "blogger": record.to_dict()}))
+                out: dict = {"status": "success", "blogger": record.to_dict()}
+                initial_sync = _initial_sync_new_blogger(service, sqlite_store, blogger_id, args.sync_days)
+                if initial_sync is not None:
+                    out["initial_sync"] = initial_sync
+                print(to_json(out))
                 return 0
 
             if args.blogger_command == "parse-ref":
@@ -215,6 +297,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                         )
                     result["added"] = True
                     result["blogger"] = record.to_dict()
+                    initial_sync = _initial_sync_new_blogger(
+                        service, sqlite_store, blogger_info["sec_uid"], args.sync_days
+                    )
+                    if initial_sync is not None:
+                        result["initial_sync"] = initial_sync
                 print(to_json(result))
                 return 0
 
@@ -501,8 +588,34 @@ def _handle_extract(args, config, sqlite_store, registry_store) -> int:
         # Extract unprocessed videos for bloggers
         if sqlite_store is None:
             raise MonitorError("invalid_input", "extract --blogger/--all requires sqlite backend.")
+        # 一次性迁移：磁盘上已存在失败 metadata 的未处理视频，失败计数记为 1，
+        # 使历史失败计入重试上限（失败 >= MAX_EXTRACT_FAIL 后不再尝试）。
+        sqlite_store.video_init_extract_fail_counts(config.runtime_dir / "extracted")
         blogger_ids = None if args.all else args.blogger
-        unprocessed = sqlite_store.unprocessed_videos(blogger_ids=blogger_ids, limit=args.limit)
+        # --all 时：①只处理 3 天内发布的作品（超过 3 天的历史作品不做解析入库）；
+        # ②拉取全部未处理视频（不过早应用 limit），在内存中按博主标签过滤后再截取 limit
+        since_ts = None
+        if args.all:
+            since_ts = int(time.time()) - 3 * 86400
+        unprocessed = sqlite_store.unprocessed_videos(
+            blogger_ids=blogger_ids,
+            since_timestamp=since_ts,
+            limit=None if args.all else args.limit,
+            max_fail_count=MAX_EXTRACT_FAIL,
+        )
+        if args.all:
+            # 仅提取投资/财经相关标签博主的视频：
+            # 博主所有 tags 均命中非投资标签集合（纯 AI/技术类，如 ai/agent/深度研究）→ 跳过（只同步不入库）
+            NON_INVEST_TAGS = {"ai", "agent", "ai理论", "ai应用", "深度研究", "人工智能", "ai科普"}
+            filtered = []
+            for v in unprocessed:
+                vtags = [str(t).strip().lower() for t in (v.get("tags") or [])]
+                if vtags and all(t in NON_INVEST_TAGS for t in vtags):
+                    continue
+                filtered.append(v)
+            if args.limit:
+                filtered = filtered[: args.limit]
+            unprocessed = filtered
         videos_to_extract = [
             {"video_id": v["video_id"], "share_url": v["share_url"]}
             for v in unprocessed
@@ -516,12 +629,34 @@ def _handle_extract(args, config, sqlite_store, registry_store) -> int:
 
     batch_result = extractor.extract_batch(videos_to_extract)
 
-    # Mark successfully extracted videos as processed
-    # partial_success（解析成功但转录失败）不标记，以便后续重试
+    # Mark successfully extracted videos as processed; failed videos increment
+    # extract_fail_count and stop being retried once the cap is reached.
+    # partial_success（解析成功但转录失败）也计入失败，因为它同样消耗 token
+    # 且未产出 transcript，需要重试。
     if sqlite_store:
         for item in batch_result["results"]:
-            if item.get("status") in ("success", "skipped"):
-                sqlite_store.video_mark_processed(item["video_id"])
+            status = item.get("status")
+            video_id = item.get("video_id", "")
+            if not video_id:
+                continue
+            # 图文笔记（图片形态，非视频流）：语音转写通道必然失败，
+            # 归类 skipped 标记已处理并重置失败计数，不消耗 token 无效重试。
+            if status in ("error", "partial_success") and _is_image_note_error(item):
+                sqlite_store.video_mark_processed(video_id)
+                sqlite_store.video_reset_extract_fail(video_id)
+                item["status"] = "skipped"
+                item["reason"] = "image_note"
+                continue
+            if status in ("success", "skipped"):
+                sqlite_store.video_mark_processed(video_id)
+                sqlite_store.video_reset_extract_fail(video_id)
+            elif status in ("error", "partial_success"):
+                fail_count = sqlite_store.video_increment_extract_fail(video_id)
+                item["extract_fail_count"] = fail_count
+                if fail_count >= MAX_EXTRACT_FAIL:
+                    # 达到重试上限：标记为已处理（放弃），停止后续解析
+                    sqlite_store.video_mark_processed(video_id)
+                    item["stopped"] = True
 
     print(to_json({"status": "success", **batch_result}))
     return 0

@@ -170,6 +170,8 @@ class DouyinClient:
                 text=True,
                 timeout=40,
                 cwd=parser_dir,
+                # 清除继承的 VIRTUAL_ENV，避免 douyin-parser 项目内 uv run 环境错乱
+                env={k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"},
             )
         except subprocess.TimeoutExpired as exc:
             raise MonitorError(
