@@ -40,10 +40,14 @@ def test_root_serves_packaged_html_and_only_local_assets(tmp_path):
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
+    # Assets must revalidate, otherwise an edited bundle can be reused.
+    assert response.headers["cache-control"] == "no-cache"
     assert stylesheet.status_code == 200
     assert stylesheet.headers["content-type"].startswith("text/css")
+    assert stylesheet.headers["cache-control"] == "no-cache"
     assert script.status_code == 200
     assert "javascript" in script.headers["content-type"]
+    assert script.headers["cache-control"] == "no-cache"
 
     html = response.text
     assert 'href="/static/css/styles.css"' in html
@@ -119,6 +123,16 @@ def test_management_controls_cover_required_workflows():
     javascript = (STATIC_ROOT / "js" / "app.js").read_text(encoding="utf-8")
 
     for control_id in (
+        "tab-invest",
+        "tab-ai",
+        "tab-library",
+        "panel-invest",
+        "panel-ai",
+        "panel-library",
+        "summary-hours",
+        "summary-refresh",
+        "summary-groups",
+        "ai-groups",
         "add-blogger-form",
         "blogger-list",
         "start-date",
@@ -139,6 +153,9 @@ def test_management_controls_cover_required_workflows():
         assert f'method: "{method}"' in javascript
     assert "/api/video_preview/" in javascript
     assert "/api/video_stream/" in javascript
+    assert "/api/content-summary" in javascript
+    assert 'role="tabpanel"' in html
+    assert "aria-selected" in javascript
 
 
 def test_static_mount_does_not_shadow_api_routes(tmp_path):

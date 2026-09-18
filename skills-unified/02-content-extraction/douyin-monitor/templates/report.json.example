@@ -1,0 +1,39 @@
+{
+  "skill": "douyin-monitor",
+  "hours": 24,
+  "filters": {
+    "blogger_id": null,
+    "tag": null
+  },
+  "investment": {
+    "content": {
+      "total_videos": 0,
+      "analysis_count": 0,
+      "degraded_count": 0,
+      "items": []
+    },
+    "digest": {
+      "digest_status": "fresh|cached|degraded|insufficient",
+      "digest": {
+        "market": "",
+        "directions": [],
+        "strategy": [],
+        "divergence": "",
+        "confidence": ""
+      }
+    }
+  },
+  "ai": {
+    "ai_total": 0,
+    "analyzed_count": 0,
+    "groups": [],
+    "digest_status": "fresh|cached|degraded|insufficient",
+    "digest": {
+      "progress": "",
+      "directions": [],
+      "investment_link": "",
+      "confidence": ""
+    }
+  },
+  "disclaimer": "以上为内容样本汇总，不构成具体买卖、仓位或投资建议。"
+}

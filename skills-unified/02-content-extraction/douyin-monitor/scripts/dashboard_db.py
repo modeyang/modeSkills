@@ -353,6 +353,102 @@ class DashboardDatabase:
             "offset": offset,
         }
 
+    def list_recent_videos(
+        self,
+        *,
+        hours: int = 24,
+        now_timestamp: int | None = None,
+        blogger_id: str | None = None,
+        tag: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, object]:
+        """Return videos inside a rolling Unix-time window.
+
+        Unlike ``list_videos`` date filters, this method is anchored to the
+        current instant so 24 hours means exactly the last 86,400 seconds.
+        ``now_timestamp`` is injectable to keep API and unit tests deterministic.
+        """
+        if hours not in (24, 48, 72):
+            raise MonitorError("invalid_hours", "Summary hours must be one of 24, 48, or 72")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise MonitorError("invalid_limit", "Video limit must be a positive integer")
+        if now_timestamp is None:
+            now_timestamp = int(datetime.now(tz=_SHANGHAI).timestamp())
+        if not isinstance(now_timestamp, int) or isinstance(now_timestamp, bool):
+            raise MonitorError("invalid_timestamp", "Summary timestamp must be an integer")
+        start_time = now_timestamp - hours * 3600
+        end_time = now_timestamp
+        effective_limit = min(limit, 500)
+        conditions = ["v.create_time >= ?", "v.create_time < ?"]
+        parameters: list[Any] = [start_time, end_time]
+        if blogger_id:
+            conditions.append("v.blogger_id = ?")
+            parameters.append(blogger_id)
+        if tag:
+            conditions.append(
+                """
+                EXISTS (
+                    SELECT 1
+                    FROM json_each(
+                        CASE WHEN json_valid(b.tags) THEN b.tags ELSE '[]' END
+                    )
+                    WHERE json_each.type = 'text' AND json_each.value = ?
+                )
+                """
+            )
+            parameters.append(tag)
+        where_clause = " WHERE " + " AND ".join(conditions)
+        with closing(self.connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT v.video_id, v.blogger_id, v.title, v.create_time,
+                       v.share_url, v.cover, v.processed, v.processed_at,
+                       b.alias AS blogger_alias, b.tags AS blogger_tags
+                FROM videos AS v
+                JOIN bloggers AS b ON b.blogger_id = v.blogger_id
+                """
+                + where_clause
+                + """
+                ORDER BY v.create_time DESC, v.video_id
+                LIMIT ?
+                """,
+                (*parameters, effective_limit),
+            ).fetchall()
+        videos: list[dict[str, object]] = []
+        for row in rows:
+            decoded = _decode_create_time(row["create_time"], row["video_id"])
+            if decoded is None:
+                continue
+            create_time, created_at = decoded
+            videos.append(
+                {
+                    "video_id": row["video_id"],
+                    "blogger_id": row["blogger_id"],
+                    "blogger_alias": row["blogger_alias"],
+                    "title": row["title"],
+                    "create_time": create_time,
+                    "create_time_str": created_at.strftime("%Y-%m-%d %H:%M"),
+                    "create_date": created_at.strftime("%Y-%m-%d"),
+                    "share_url": row["share_url"],
+                    "cover": row["cover"],
+                    "processed": _decode_flag(
+                        row["processed"],
+                        field="processed",
+                        entity_kind="video",
+                        entity_id=row["video_id"],
+                    ),
+                    "processed_at": row["processed_at"],
+                    "blogger_tags": _decode_tags(row["blogger_tags"]),
+                }
+            )
+        return {
+            "videos": videos,
+            "total": len(videos),
+            "limit": effective_limit,
+            "start_time": start_time,
+            "end_time": end_time,
+        }
+
     def get_stats(self, *, now_timestamp: int | None = None) -> dict[str, object]:
         """Return dashboard aggregates and seven-day activity statistics."""
         if now_timestamp is None:

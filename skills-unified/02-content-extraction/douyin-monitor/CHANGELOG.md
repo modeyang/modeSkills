@@ -2,6 +2,30 @@
 
 All notable changes to `douyin-monitor` are documented in this file.
 
+## 2026-09-18
+
+### digest-freshness-and-timestamp
+
+- **修复综述「不再重新生成」**：`web/server.py` 的 `summary_tasks` 原先把已完成的 future 永久驻留内存，导致同一 `(kind, hours, blogger_id, tag)` 的请求此后一直返回首次结果（面板上表现为综述永远停在几天前）。现在任务记录为 `(recorded_at, future)`，并新增 `take_fresh_task()`：完成结果只在 `SUMMARY_TASK_TTL_SECONDS = 300` 秒内复用，超时即丢弃并重新构建；失败的 future 立即丢弃以便重试。
+- `scripts/content_summary.py` 新增磁盘缓存时效 `_DIGEST_TTL_HOURS = 6.0`：`_read_digest()` 在 `generated_at` 距今超过 6 小时时视为未命中，重新生成；新增 `_digest_age_hours()` 解析时间戳（容错缺省时区与非法值）。
+- `POST /api/content-summary/refresh` 现在会清除旧的内存任务条目并把 `force=True` 生成的新 digest / AI 综述写回 `summary_tasks`，刷新后立刻生效。
+- 综述卡片时间显示改为**完整日期时间**：`生成于 2026-09-18 11:38`，超过 1 小时追加 `· N 小时前` / `· N 天前`（`web/static/js/app.js` 新增 `formatDigestTime()`，投资综述与 AI 技术综述共用）。
+- 新增测试：`test_build_digest_regenerates_once_cache_expires`、`test_digest_age_hours_rejects_unusable_timestamps`、`test_summary_task_slot_drops_results_past_ttl`。
+
+### summary-proxy-and-refresh-recovery
+
+- **修复「刷新分析 → 分析功能不可用（502）」**：当 dashboard 从导出了 `HTTP_PROXY`/`HTTPS_PROXY` 的 shell（如托管 Agent 终端）启动时，服务会继承该代理；代理指向的 broker 端口随会话失效后，所有 LLM 分析请求报 `ProxyError: Unable to connect to proxy`，`build()` 全部降级（`llm=0, degraded=total`）→ `POST /api/content-summary/refresh` 返回 502 `summary_unavailable`「分析服务不可用，已保留本地截取结果。」
+- `scripts/content_summary.py`：`DashScopeSummaryClient` 对**回环 endpoint**（`127.0.0.1` / `localhost` / `::1` / `0.0.0.0`）自动改用 `trust_env=False` 的 Session——本地 LLM 网关不再走环境代理；公网 endpoint 仍沿用环境代理；显式注入的 `session` 优先。新增 `_is_loopback_endpoint()`。
+- `scripts/start_dashboard.command`：启动前 `unset` 六个代理变量与 `PYTHONPATH`/`PYTHONSTARTUP`，避免继承启动 shell 的代理与注入的 `sitecustomize` shim。
+- 另修复同源的第二个故障：托管 shell 注入的 `PYTHONPATH` 会把 `sitecustomize.py`（批量删除守卫）带进服务进程，摘要缓存清理 `_prune_digests()` 触发 `SystemExit` → `GET /api/content-summary/digest` 返回 500。清除 `PYTHONPATH` 后恢复。
+- 新增测试 `test_summary_client_ignores_env_proxy_for_a_loopback_gateway`。
+
+### static-asset-revalidation
+
+- 修复「前端改了但页面仍旧样式」：`/static/*` 与 `/` 原先只带 ETag/Last-Modified、没有新鲜度信息，浏览器可启发式缓存旧副本（表现为综述时间仍显示 `生成于 14:24` 而非 `生成于 2026-09-18 14:24`）。
+- 新增 `RevalidatingStaticFiles`（`web/server.py`，覆盖 `file_response` 注入 `Cache-Control: no-cache`），`/` 返回的 index.html 加同样响应头：保留 304 条件请求快速路径，同时保证刷新页面必定运行当前构建。
+- `test_root_serves_packaged_html_and_only_local_assets` 增加三个入口的 `Cache-Control: no-cache` 断言。
+
 ## 2026-08-23
 
 ### extract-fail-retry-limit

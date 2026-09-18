@@ -13,6 +13,16 @@ const state = {
   scanTimer: null,
   videoRequestVersion: 0,
   videoAbortController: null,
+  summaryHours: 24,
+  summaryPayload: null,
+  summaryRequestVersion: 0,
+  summaryAbortController: null,
+  digestRequestVersion: 0,
+  digestPollTimer: null,
+  aiRequestVersion: 0,
+  aiPollTimer: null,
+  aiLoaded: false,
+  activeTab: "invest",
 };
 
 function byId(id) {
@@ -100,6 +110,7 @@ async function loadStats() {
   byId("stat-bloggers").textContent = String(state.stats.total_bloggers || 0);
   byId("stat-videos").textContent = String(state.stats.total_videos || 0);
   byId("stat-recent").textContent = String(state.stats.recent_videos || 0);
+  byId("tab-count-library").textContent = String(state.stats.total_videos || 0);
   renderTagFilter(Array.isArray(state.stats.tag_stats) ? state.stats.tag_stats : []);
 }
 
@@ -108,6 +119,7 @@ async function refreshDashboard() {
   try {
     await Promise.all([loadBloggers(), loadStats()]);
     await loadVideos();
+    await loadContentSummary();
   } catch (error) {
     showNotice(byId("page-status"), "error", error.message || "加载失败，请稍后重试。");
   }
@@ -150,6 +162,7 @@ function bloggerButton(bloggerId, alias, count) {
     byId("video-heading").textContent = selected ? selected.alias : "全部视频";
     renderBloggerList();
     loadBloggerProfile();
+    loadContentSummary();
     loadVideos().catch((error) => showNotice(byId("page-status"), "error", error.message));
   });
   return button;
@@ -277,6 +290,483 @@ function openDescEditor(blogger) {
   overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
   document.body.append(overlay);
   textarea.focus();
+}
+
+const TABS = ["invest", "ai", "library"];
+
+function switchTab(name, options = {}) {
+  const target = TABS.includes(name) ? name : "invest";
+  state.activeTab = target;
+  TABS.forEach((tabName) => {
+    const button = byId(`tab-${tabName}`);
+    const panel = byId(`panel-${tabName}`);
+    const active = tabName === target;
+    if (button) {
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active && options.focus) button.focus();
+    }
+    if (panel) panel.classList.toggle("hidden", !active);
+  });
+  try {
+    localStorage.setItem("douyin-monitor-tab", target);
+  } catch (_error) {
+    /* storage unavailable: tab still switches for this session */
+  }
+  if (target === "ai" && !state.aiLoaded) loadAiSummary();
+}
+
+function bindTabKeys() {
+  TABS.forEach((tabName, index) => {
+    const button = byId(`tab-${tabName}`);
+    if (!button) return;
+    button.addEventListener("click", () => switchTab(tabName));
+    button.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      const step = event.key === "ArrowRight" ? 1 : -1;
+      switchTab(TABS[(index + step + TABS.length) % TABS.length], { focus: true });
+    });
+  });
+}
+
+function summaryQueryParams() {
+  const params = new URLSearchParams({ hours: String(state.summaryHours) });
+  if (state.selectedBloggerId) params.set("blogger_id", state.selectedBloggerId);
+  if (state.selectedTag) params.set("tag", state.selectedTag);
+  return params;
+}
+
+async function loadContentSummary() {
+  const requestVersion = ++state.summaryRequestVersion;
+  if (state.summaryAbortController) state.summaryAbortController.abort();
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  state.summaryAbortController = controller;
+  const status = byId("summary-status");
+  status.className = "summary-status muted";
+  status.textContent = "正在加载近时段内容…";
+  try {
+    const options = controller ? { signal: controller.signal } : {};
+    const data = await request(`/api/content-summary?${summaryQueryParams().toString()}`, options);
+    if (requestVersion !== state.summaryRequestVersion) return;
+    state.summaryPayload = data;
+    renderContentSummary(data);
+    loadInvestDigest();
+    if (state.aiLoaded) loadAiSummary();
+  } catch (error) {
+    if (error.name === "AbortError" || requestVersion !== state.summaryRequestVersion) return;
+    status.className = "summary-status error";
+    status.textContent = error.message || "汇总加载失败。";
+    clear(byId("summary-stats"));
+    clear(byId("summary-groups"));
+  } finally {
+    if (requestVersion === state.summaryRequestVersion) state.summaryAbortController = null;
+  }
+}
+
+function renderContentSummary(payload) {
+  const status = byId("summary-status");
+  const total = Number(payload.total_videos || 0);
+  const degraded = Number(payload.degraded_count || 0);
+  const pending = Array.isArray(payload.pending_ids) ? payload.pending_ids.length : 0;
+  byId("summary-hours").value = String(payload.hours || state.summaryHours);
+  byId("tab-count-invest").textContent = String(total);
+  if (!total) {
+    status.className = "summary-status muted";
+    status.textContent = "近时段暂无新内容。";
+  } else if (payload.analysis_availability === "degraded") {
+    status.className = "summary-status degraded";
+    status.textContent = "分析降级为本地截取（LLM 不可用或尚未生成）。";
+  } else if (degraded) {
+    status.className = "summary-status degraded";
+    status.textContent = `已汇总 ${total} 条，${degraded} 条使用本地截取。`;
+  } else {
+    status.className = "summary-status success";
+    status.textContent = `已汇总 ${total} 条，LLM 分析已缓存。`;
+  }
+  clear(byId("summary-stats"));
+  [
+    ["内容", total],
+    ["LLM 分析", Number(payload.analysis_count || 0)],
+    ["待提取", pending],
+    ["方向", Array.isArray(payload.topics) ? payload.topics.length : 0],
+  ].forEach(([label, value]) => {
+    const cell = element("div", "summary-stat");
+    cell.append(element("strong", "", value), element("span", "", label));
+    byId("summary-stats").append(cell);
+  });
+  clear(byId("summary-groups"));
+  (Array.isArray(payload.groups) ? payload.groups : []).forEach((group) => {
+    byId("summary-groups").append(renderSummaryGroup(group));
+  });
+  if (!total) byId("summary-groups").append(element("p", "muted", "同步后会在这里显示投资与技术内容。"));
+}
+
+function renderSummaryGroup(group) {
+  const section = element("section", "summary-group");
+  const heading = element("div", "summary-group-heading");
+  const label = (group.topic && group.topic.label) || (group.form && group.form.label) || "其他";
+  const title = element("h4", "", label);
+  const count = element("span", "summary-group-count", `${group.count || 0} 条`);
+  heading.append(title, count);
+  const cards = element("div", "summary-items");
+  (Array.isArray(group.items) ? group.items : []).forEach((item) => cards.append(renderSummaryItem(item)));
+  section.append(heading, cards);
+  return section;
+}
+
+const SIGNAL_CLASSES = { "偏多": "bullish", "偏空": "bearish", "风险": "risk", "中性": "neutral" };
+
+function renderSummaryItem(item) {
+  const card = element("article", "summary-item");
+
+  const header = element("div", "summary-item-header");
+  const who = element("div", "summary-item-who");
+  who.append(element("span", "summary-blogger", item.blogger_alias || "未知博主"));
+  who.append(element("span", "summary-time", item.create_time_str || ""));
+  const tags = element("div", "summary-tags");
+  if (item.form && item.form.label) tags.append(element("span", "summary-form-tag", item.form.label));
+  (Array.isArray(item.topics) ? item.topics : []).forEach((topic) => {
+    tags.append(element("span", "summary-topic-tag", topic.label || topic.id));
+  });
+  header.append(who, tags);
+
+  const title = element("h5", "summary-title", item.title || "无标题内容");
+
+  const body = element("div", "summary-body");
+  body.append(element("p", "summary-verdict", item.verdict || "尚未提取口播文本"));
+  const points = Array.isArray(item.points) ? item.points : [];
+  if (points.length) {
+    const list = element("ul", "summary-points");
+    points.forEach((point) => list.append(element("li", "", point)));
+    body.append(list);
+  }
+
+  const footer = element("div", "summary-item-footer");
+  const facts = element("div", "summary-facts");
+  (Array.isArray(item.entities) ? item.entities : []).slice(0, 4).forEach((entity) => {
+    facts.append(element("span", "summary-entity", entity));
+  });
+  if (item.signal) {
+    const signal = element("span", `summary-signal ${SIGNAL_CLASSES[item.signal] || "neutral"}`, `信号 ${item.signal}`);
+    facts.append(signal);
+  }
+  const sourceLabel = item.needs_extraction
+    ? "待提取"
+    : (item.analysis_source === "llm" ? "LLM 分析" : "本地截取");
+  facts.append(
+    element("span", item.analysis_source === "llm" ? "summary-source llm" : "summary-source", sourceLabel)
+  );
+  const action = element("button", "text-button", item.needs_extraction ? "去提取" : "查看全文");
+  action.type = "button";
+  action.addEventListener("click", () => openPreview(item));
+  footer.append(facts, action);
+
+  card.append(header, title, body, footer);
+  return card;
+}
+
+const STRENGTH_CLASSES = { "高": "high", "中": "mid", "低": "low" };
+
+function digestRow(label, content) {
+  const row = element("div", "digest-row");
+  row.append(element("div", "digest-label", label));
+  row.append(content);
+  return row;
+}
+
+// Show the full date next to the clock, so a stale digest cannot be mistaken
+// for one generated today; append how old it is once it crosses an hour.
+function formatDigestTime(value) {
+  const raw = String(value || "").trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!match) return raw;
+  const stamp = `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}`;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return stamp;
+  const hours = (Date.now() - parsed.getTime()) / 3600000;
+  if (hours < 1) return stamp;
+  if (hours < 24) return `${stamp} · ${Math.floor(hours)} 小时前`;
+  return `${stamp} · ${Math.floor(hours / 24)} 天前`;
+}
+
+function renderInvestDigest(payload) {
+  const container = byId("invest-digest");
+  clear(container);
+  const digest = payload && payload.digest;
+
+  const card = element("section", "digest-card");
+  const head = element("div", "digest-head");
+  const titleBox = element("div", "");
+  titleBox.append(element("p", "eyebrow", "INVESTMENT VIEW"));
+  titleBox.append(element("h3", "digest-title", "投资综述"));
+  const meta = element("div", "digest-meta");
+  meta.append(element("span", "", `近 ${(payload && payload.hours) || state.summaryHours} 小时`));
+  if (payload && payload.analyzed_count) {
+    meta.append(element("span", "", `${payload.analyzed_count} 条已分析`));
+  }
+  if (digest && digest.generated_at) {
+    meta.append(element("span", "", `生成于 ${formatDigestTime(digest.generated_at)}`));
+  }
+  if (digest && digest.confidence) {
+    meta.append(element("span", "", `置信度 ${digest.confidence}`));
+  }
+  head.append(titleBox, meta);
+  card.append(head);
+
+  if (!digest) {
+    card.append(
+      element("p", "digest-message", (payload && payload.digest_message) || "综述暂不可用。")
+    );
+    const topics = element("div", "digest-topic-fallback");
+    ((payload && payload.topics) || []).forEach((topic) => {
+      topics.append(element("span", "summary-topic-tag", `${topic.label} ${topic.count}`));
+    });
+    if (topics.childElementCount) card.append(topics);
+    container.append(card);
+    return;
+  }
+
+  const rows = element("div", "digest-rows");
+  if (digest.market) rows.append(digestRow("市场行情", element("p", "digest-text", digest.market)));
+
+  const directions = Array.isArray(digest.directions) ? digest.directions : [];
+  if (directions.length) {
+    const box = element("div", "digest-directions");
+    directions.forEach((entry) => {
+      const item = element("div", "digest-direction");
+      const line = element("div", "digest-direction-line");
+      line.append(
+        element("span", `digest-strength ${STRENGTH_CLASSES[entry.strength] || "mid"}`, `强度 ${entry.strength || "中"}`)
+      );
+      line.append(element("strong", "digest-direction-topic", entry.topic || ""));
+      if (entry.view) line.append(element("span", "digest-direction-view", entry.view));
+      item.append(line);
+      const facts = element("div", "digest-facts");
+      (entry.catalysts || []).forEach((value) => facts.append(element("span", "digest-catalyst", `催化 ${value}`)));
+      (entry.risks || []).forEach((value) => facts.append(element("span", "digest-risk", `风险 ${value}`)));
+      if (facts.childElementCount) item.append(facts);
+      box.append(item);
+    });
+    rows.append(digestRow("投资方向", box));
+  }
+
+  const strategy = Array.isArray(digest.strategy) ? digest.strategy : [];
+  if (strategy.length) {
+    const list = element("ol", "digest-strategy");
+    strategy.forEach((value) => list.append(element("li", "", value)));
+    rows.append(digestRow("策略要点", list));
+  }
+  if (digest.divergence) {
+    rows.append(digestRow("分歧与风险", element("p", "digest-text", digest.divergence)));
+  }
+  card.append(rows);
+
+  const footer = element("div", "digest-footer");
+  footer.append(element("span", "digest-chip", digest.source === "llm" ? "LLM 综述" : "本地生成"));
+  if (payload.digest_status === "cached") footer.append(element("span", "digest-chip", "缓存"));
+  card.append(footer);
+
+  container.append(card);
+}
+
+function digestLoadingCard(eyebrow, title) {
+  const card = element("section", "digest-card digest-loading");
+  const head = element("div", "digest-head");
+  const titleBox = element("div", "");
+  titleBox.append(element("p", "eyebrow", eyebrow || "INVESTMENT VIEW"));
+  titleBox.append(element("h3", "digest-title", title || "投资综述"));
+  head.append(titleBox);
+  card.append(head);
+  card.append(element("p", "digest-message", "正在生成综述…"));
+  card.append(element("p", "digest-hint", "首次生成需要一点时间，之后直接读取缓存。"));
+  return card;
+}
+
+const MATURITY_CLASSES = { "商用": "high", "导入期": "mid", "概念期": "low" };
+
+function renderAiDigest(payload) {
+  const container = byId("ai-digest");
+  clear(container);
+  const digest = payload && payload.digest;
+
+  const card = element("section", "digest-card");
+  const head = element("div", "digest-head");
+  const box = element("div", "");
+  box.append(element("p", "eyebrow", "TECH RADAR"));
+  box.append(element("h3", "digest-title", "AI 技术综述"));
+  const meta = element("div", "digest-meta");
+  meta.append(element("span", "", `近 ${(payload && payload.hours) || state.summaryHours} 小时`));
+  if (payload && payload.ai_total) {
+    meta.append(element("span", "", `${payload.ai_total} 条 AI 内容`));
+  }
+  if (payload && payload.analyzed_count) {
+    meta.append(element("span", "", `${payload.analyzed_count} 条已分析`));
+  }
+  if (digest && digest.generated_at) {
+    meta.append(element("span", "", `生成于 ${formatDigestTime(digest.generated_at)}`));
+  }
+  if (digest && digest.confidence) {
+    meta.append(element("span", "", `置信度 ${digest.confidence}`));
+  }
+  head.append(box, meta);
+  card.append(head);
+
+  if (!digest) {
+    card.append(
+      element("p", "digest-message", (payload && payload.digest_message) || "技术综述暂不可用。")
+    );
+    const domains = element("div", "digest-topic-fallback");
+    ((payload && payload.domains) || []).forEach((entry) => {
+      domains.append(element("span", "summary-topic-tag", `${entry.label} ${entry.count}`));
+    });
+    if (domains.childElementCount) card.append(domains);
+    container.append(card);
+    return;
+  }
+
+  const rows = element("div", "digest-rows");
+  if (digest.progress) rows.append(digestRow("技术进展", element("p", "digest-text", digest.progress)));
+
+  const directions = Array.isArray(digest.directions) ? digest.directions : [];
+  if (directions.length) {
+    const wrap = element("div", "digest-directions");
+    directions.forEach((entry) => {
+      const item = element("div", "digest-direction");
+      const line = element("div", "digest-direction-line");
+      line.append(
+        element("span", `digest-strength ${STRENGTH_CLASSES[entry.strength] || "mid"}`, `强度 ${entry.strength || "中"}`)
+      );
+      line.append(
+        element("span", `digest-strength ${MATURITY_CLASSES[entry.maturity] || "mid"}`, `成熟度 ${entry.maturity || "导入期"}`)
+      );
+      line.append(element("strong", "digest-direction-topic", entry.domain || ""));
+      if (entry.view) line.append(element("span", "digest-direction-view", entry.view));
+      item.append(line);
+      const watch = element("div", "digest-facts");
+      (entry.watch || []).forEach((value) => watch.append(element("span", "digest-catalyst", `跟踪 ${value}`)));
+      if (watch.childElementCount) item.append(watch);
+      wrap.append(item);
+    });
+    rows.append(digestRow("关注方向", wrap));
+  }
+  if (digest.investment_link) {
+    rows.append(digestRow("对投资的影响", element("p", "digest-text", digest.investment_link)));
+  }
+  card.append(rows);
+
+  const footer = element("div", "digest-footer");
+  footer.append(element("span", "digest-chip", digest.source === "llm" ? "LLM 综述" : "本地生成"));
+  if (payload.digest_status === "cached") footer.append(element("span", "digest-chip", "缓存"));
+  card.append(footer);
+
+  container.append(card);
+}
+
+async function loadAiSummary() {
+  const requestVersion = ++state.aiRequestVersion;
+  const status = byId("ai-status");
+  const groups = byId("ai-groups");
+  if (state.aiPollTimer) window.clearTimeout(state.aiPollTimer);
+  const deadline = Date.now() + 120000;
+  status.className = "summary-status muted";
+  status.textContent = "正在加载 AI 技术内容…";
+  byId("ai-digest").replaceChildren(digestLoadingCard("TECH RADAR", "AI 技术综述"));
+
+  const poll = async () => {
+    if (requestVersion !== state.aiRequestVersion) return;
+    try {
+      const data = await request(`/api/content-summary/ai?${summaryQueryParams().toString()}`);
+      if (requestVersion !== state.aiRequestVersion) return;
+      state.aiLoaded = true;
+      const total = Number(data.ai_total || 0);
+      byId("tab-count-ai").textContent = String(total);
+      status.className = total ? "summary-status success" : "summary-status muted";
+      status.textContent = total
+        ? `近时段 ${total} 条 AI 技术内容，${Number(data.analyzed_count || 0)} 条已分析。`
+        : "近时段暂无 AI 技术相关内容。";
+      clear(groups);
+      (Array.isArray(data.groups) ? data.groups : []).forEach((group) => {
+        groups.append(renderSummaryGroup({ topic: group.domain, form: group.domain, count: group.count, items: group.items }));
+      });
+      if (data.digest_status === "generating" && Date.now() < deadline) {
+        status.textContent = total ? `${status.textContent} 技术综述后台生成中…` : status.textContent;
+        state.aiPollTimer = window.setTimeout(poll, 3000);
+        return;
+      }
+      renderAiDigest(data);
+    } catch (error) {
+      if (requestVersion !== state.aiRequestVersion) return;
+      status.className = "summary-status error";
+      status.textContent = error.message || "AI 技术内容加载失败。";
+      const fallback = element("section", "digest-card digest-error");
+      fallback.append(element("h3", "digest-title", "AI 技术综述"), element("p", "digest-message", "综述暂时不可用，已保留可见的 AI 内容分组。"));
+      clear(byId("ai-digest"));
+      byId("ai-digest").append(fallback);
+    }
+  };
+  await poll();
+}
+
+async function loadInvestDigest() {
+  const requestVersion = ++state.digestRequestVersion;
+  const container = byId("invest-digest");
+  if (state.digestPollTimer) window.clearTimeout(state.digestPollTimer);
+  const deadline = Date.now() + 120000;
+  container.replaceChildren(digestLoadingCard("INVESTMENT VIEW", "投资综述"));
+
+  const poll = async () => {
+    if (requestVersion !== state.digestRequestVersion) return;
+    try {
+      const data = await request(`/api/content-summary/digest?${summaryQueryParams().toString()}`);
+      if (requestVersion !== state.digestRequestVersion) return;
+      if (data.digest_status === "generating" && Date.now() < deadline) {
+        const message = container.querySelector(".digest-message");
+        if (message) message.textContent = "后台生成中，投资内容已先展示；完成后会自动更新。";
+        state.digestPollTimer = window.setTimeout(poll, 3000);
+        return;
+      }
+      renderInvestDigest(data);
+    } catch (error) {
+      if (requestVersion !== state.digestRequestVersion) return;
+      const fallback = element("section", "digest-card digest-error");
+      fallback.append(
+        element("p", "eyebrow", "INVESTMENT VIEW"),
+        element("h3", "digest-title", "投资综述"),
+        element("p", "digest-message", error.message || "综述暂时不可用，已保留可见的投资内容分组。"),
+      );
+      container.replaceChildren(fallback);
+    }
+  };
+  await poll();
+}
+
+async function refreshContentSummary() {
+  const button = byId("summary-refresh");
+  button.disabled = true;
+  button.textContent = "刷新中…";
+  try {
+    const refreshPayload = { hours: state.summaryHours };
+    if (state.selectedBloggerId) refreshPayload.blogger_id = state.selectedBloggerId;
+    if (state.selectedTag) refreshPayload.tag = state.selectedTag;
+    const result = await request("/api/content-summary/refresh", {
+      method: "POST",
+      body: JSON.stringify(refreshPayload),
+    });
+    if (result && result.analysis_availability === "degraded") {
+      showToast("分析服务不可用，已保留本地截取。", true);
+    } else {
+      showToast("近时段分析已刷新。");
+    }
+    await loadContentSummary();
+  } catch (error) {
+    showToast(error.message || "分析刷新失败。", true);
+    await loadContentSummary();
+  } finally {
+    button.disabled = false;
+    button.textContent = "刷新分析";
+  }
 }
 
 async function loadVideos() {
@@ -589,7 +1079,7 @@ function bindEvents() {
   byId("blogger-search").addEventListener("input", renderBloggerList);
   byId("start-date").addEventListener("change", (event) => { state.startDate = event.target.value; state.offset = 0; loadVideos(); });
   byId("end-date").addEventListener("change", (event) => { state.endDate = event.target.value; state.offset = 0; loadVideos(); });
-  byId("tag-filter").addEventListener("change", (event) => { state.selectedTag = event.target.value; state.offset = 0; loadVideos(); });
+  byId("tag-filter").addEventListener("change", (event) => { state.selectedTag = event.target.value; state.offset = 0; loadVideos(); loadContentSummary(); });
   byId("clear-filters").addEventListener("click", () => {
     state.startDate = "";
     state.endDate = "";
@@ -599,9 +1089,16 @@ function bindEvents() {
     byId("end-date").value = "";
     byId("tag-filter").value = "";
     loadVideos();
+    loadContentSummary();
   });
   byId("previous-page").addEventListener("click", () => { state.offset = Math.max(0, state.offset - PAGE_SIZE); loadVideos(); });
   byId("next-page").addEventListener("click", () => { state.offset += PAGE_SIZE; loadVideos(); });
+  byId("summary-hours").addEventListener("change", (event) => {
+    state.summaryHours = Number(event.target.value) || 24;
+    loadContentSummary();
+  });
+  byId("summary-refresh").addEventListener("click", refreshContentSummary);
+  bindTabKeys();
   byId("sync-all").addEventListener("click", syncAll);
   byId("extract-batch").addEventListener("click", extractBatch);
   byId("add-blogger-form").addEventListener("submit", async (event) => {
@@ -620,6 +1117,13 @@ function bindEvents() {
 async function init() {
   initTheme();
   bindEvents();
+  let savedTab = "invest";
+  try {
+    savedTab = localStorage.getItem("douyin-monitor-tab") || "invest";
+  } catch (_error) {
+    savedTab = "invest";
+  }
+  switchTab(savedTab);
   await Promise.all([refreshDashboard(), loadScanStatus()]);
 }
 

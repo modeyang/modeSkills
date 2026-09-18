@@ -1,8 +1,8 @@
 ---
-description: 抖音博主批量监听与本地管理技能。用于管理博主、检查最新或指定日期范围作品、维护 SQLite 状态，以及启动仅回环访问的管理面板。
+description: 抖音博主监听、内容提取、投资内容与 AI 技术汇总技能。用于管理博主、维护 SQLite 状态、启动本地 Dashboard、生成最近 24/48/72 小时投资或 AI 内容综述，并导出 Markdown、JSON、HTML 报告。
 authors: [TechAlpha]
-version: 3.0.0
-keywords: [douyin, monitor, blogger, sqlite, dashboard, json]
+version: 3.1.0
+keywords: [douyin, monitor, blogger, sqlite, dashboard, investment, ai, summary, markdown, json, html]
 ---
 
 # douyin-monitor
@@ -41,6 +41,15 @@ uv run python scripts/main.py --backend json blogger list
 
 # 启动本地管理面板
 ./scripts/start_dashboard.command --no-open
+
+# 导出投资内容 Markdown
+uv run scripts/export_summary.py --kind invest --hours 24 --format markdown
+
+# 导出 AI 技术 JSON
+uv run scripts/export_summary.py --kind ai --hours 72 --format json --output user-data/reports/ai-72h.json
+
+# 导出投资 + AI HTML
+uv run scripts/export_summary.py --kind both --hours 24 --format html --output user-data/reports/douyin-24h.html
 ```
 
 面板只监听 `127.0.0.1`。解析器优先读取 `DOUYIN_PARSER_DIR`，随后检查受支持的本地安装位置。Cookie、日志、数据库和其他运行时文件只保存在本机且不得提交。
@@ -50,6 +59,8 @@ uv run python scripts/main.py --backend json blogger list
 - **视频链接新增博主**: `blogger parse-ref` 支持短链接、视频页 URL、含口令噪声的分享文本，自动提取 URL 并解析博主 sec_uid + 昵称；`--add` 可直接入库。
 - **自定义日期范围同步**: `monitor range --start --end` 支持任意日期窗口（如近 30 天），可指定单个博主或 `--all`。
 - **博主介绍自动获取**: 新增博主时自动拉取抖音 signature 作为介绍；`blogger refresh-profiles` 可批量为已有博主补充介绍（默认只刷新介绍为空的，`--all` 刷新全部）。
+- **投资与 AI 汇总导出**: `scripts/export_summary.py` 复用 `scripts/content_summary.py`，支持 `--kind invest|ai|both`、`--hours 24|48|72`、`--blogger-id`、`--tag` 和 `--format markdown|json|html`。
+- **输出模板**: Markdown、HTML/CSS 和 JSON 示例模板位于 `templates/`；修改版式优先修改模板，不重复实现分析逻辑。汇总结果属于内容样本研究，不构成具体买卖、仓位或投资建议。
 
 ## 必须遵守的规则
 

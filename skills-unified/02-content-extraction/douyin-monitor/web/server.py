@@ -8,20 +8,28 @@ import argparse
 import json
 import re
 import threading
+import time
 import webbrowser
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from scripts.config import load_app_config
 from scripts.content_extractor import ContentExtractor
+from scripts.content_summary import (
+    ContentSummaryService,
+    DashScopeSummaryClient,
+    SummaryConfigError,
+    load_summary_config,
+)
 from scripts.dashboard_db import DashboardDatabase
 from scripts.douyin_client import DouyinClient
 from scripts.errors import MonitorError
@@ -34,6 +42,33 @@ NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_len
 ClientFactory = Callable[[], DouyinClient]
 
 _DOUYIN_URL_RE = re.compile(r"https?://[^\s]+")
+
+# How long a finished summary task stays reusable in memory before the next
+# request rebuilds it (and re-reads the on-disk digest cache).
+SUMMARY_TASK_TTL_SECONDS = 300.0
+
+
+def take_fresh_task(
+    tasks: dict[str, tuple[float, Future[dict[str, object]]]],
+    key: str,
+    *,
+    now: float,
+    ttl_seconds: float = SUMMARY_TASK_TTL_SECONDS,
+) -> Future[dict[str, object]] | None:
+    """Return the in-flight or recently finished task stored under key.
+
+    A finished future is dropped once it is older than ttl_seconds: holding on
+    to it indefinitely would keep serving a stale digest long after the time
+    window moved on.
+    """
+    entry = tasks.get(key)
+    if entry is None:
+        return None
+    recorded_at, future = entry
+    if future.done() and (now - recorded_at) > ttl_seconds:
+        tasks.pop(key, None)
+        return None
+    return future
 
 
 def _is_video_ref(ref: str) -> bool:
@@ -49,6 +84,20 @@ def _extract_url(ref: str) -> str:
     """Extract the first URL from share text, or return ref as-is."""
     match = _DOUYIN_URL_RE.search(ref)
     return match.group(0) if match else ref
+
+
+class RevalidatingStaticFiles(StaticFiles):
+    """Static assets that always revalidate.
+
+    Starlette ships ETag/Last-Modified but no freshness information, which lets
+    a browser reuse a stale bundle after an edit. Marking responses no-cache
+    keeps the 304 fast path while guaranteeing a reload runs the current build.
+    """
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 class BloggerCreate(BaseModel):
@@ -70,6 +119,19 @@ class BloggerUpdate(BaseModel):
             raise ValueError("At least one update field is required")
         if any(getattr(self, field_name) is None for field_name in self.model_fields_set):
             raise ValueError("Update fields cannot be null")
+        return self
+
+
+class SummaryRefreshRequest(BaseModel):
+    hours: Annotated[int, Field(ge=24, le=72)] = 24
+    video_ids: list[NonEmptyString] = Field(default_factory=list)
+    blogger_id: NonEmptyString | None = None
+    tag: NonEmptyString | None = None
+
+    @model_validator(mode="after")
+    def validate_hours(self) -> "SummaryRefreshRequest":
+        if self.hours not in (24, 48, 72):
+            raise ValueError("hours must be one of 24, 48, or 72")
         return self
 
 
@@ -175,6 +237,7 @@ def create_app(
     client_factory: ClientFactory | None = None,
     scan_service: ScanService | None = None,
     video_proxy: VideoProxy | None = None,
+    summary_service: ContentSummaryService | None = None,
 ) -> FastAPI:
     """Create an app whose storage and network client are explicitly injected."""
     configured_db_path = Path(db_path)
@@ -186,17 +249,45 @@ def create_app(
         output_dir=runtime_dir / "extracted",
         log_file=runtime_dir / "monitor.log",
     )
+    configured_app_config = None
+    if video_proxy is None or summary_service is None:
+        configured_app_config = load_app_config(configured_project_root)
+    configured_summary_service = summary_service
+    if configured_summary_service is None:
+        try:
+            summary_config = load_summary_config(configured_project_root)
+        except SummaryConfigError:
+            summary_config = None
+        llm_client = None
+        if summary_config is not None:
+            import os
+
+            api_key = os.environ.get("LLM_API_KEY", "").strip() or os.environ.get("DASHSCOPE_API_KEY", "").strip()
+            base_url = os.environ.get("LLM_BASE_URL", "").strip() or None
+            model = os.environ.get("LLM_MODEL", "gpt-5.6-luna").strip() or "gpt-5.6-luna"
+            if api_key:
+                llm_client = DashScopeSummaryClient(api_key, base_url=base_url, model=model)
+            configured_summary_service = ContentSummaryService(
+                DashboardDatabase(configured_db_path),
+                extractor,
+                summary_config,
+                llm_client=llm_client,
+            )
     if video_proxy is None:
-        video_config = load_app_config(configured_project_root)
+        assert configured_app_config is not None
         configured_video_proxy = VideoProxy(
             db_path=configured_db_path,
-            cookie_loader=lambda: video_config.cookie,
-            timeout=video_config.request_timeout_seconds,
-            user_agent=video_config.user_agent,
+            cookie_loader=lambda: configured_app_config.cookie,
+            timeout=configured_app_config.request_timeout_seconds,
+            user_agent=configured_app_config.user_agent,
             fallback_resolver=_build_url_resolver(extractor),
         )
     else:
         configured_video_proxy = video_proxy
+
+    summary_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="summary")
+    # key -> (recorded_at, future); finished results are reused only briefly.
+    summary_tasks: dict[str, tuple[float, Future[dict[str, object]]]] = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -210,9 +301,15 @@ def create_app(
         app.state.scan_service = configured_scan_service
         app.state.video_proxy = configured_video_proxy
         app.state.extractor = extractor
+        app.state.summary_service = configured_summary_service
+        app.state.summary_executor = summary_executor
+        app.state.summary_tasks = summary_tasks
         try:
             yield
         finally:
+            for _recorded_at, future in summary_tasks.values():
+                future.cancel()
+            summary_executor.shutdown(wait=False, cancel_futures=True)
             configured_scan_service.shutdown(timeout=5)
 
     app = FastAPI(title="Douyin Monitor", lifespan=lifespan)
@@ -302,9 +399,223 @@ def create_app(
             offset=offset,
         )
 
+    def summary_task_key(kind: str, hours: int, blogger_id: str | None, tag: str | None) -> str:
+        return json.dumps([kind, hours, blogger_id or "", tag or ""], ensure_ascii=False)
+
+    def summary_task_slot(
+        kind: str, hours: int, blogger_id: str | None, tag: str | None
+    ) -> tuple[str, Future[dict[str, object]] | None]:
+        """Return the task key plus a reusable result, dropping stale entries."""
+        key = summary_task_key(kind, hours, blogger_id, tag)
+        future = take_fresh_task(summary_tasks, key, now=time.monotonic())
+        return key, future
+
+    def summary_generating_payload(
+        hours: int, blogger_id: str | None, tag: str | None
+    ) -> dict[str, object]:
+        return {
+            "hours": hours,
+            "blogger_id": blogger_id,
+            "tag": tag,
+            "digest": None,
+            "digest_status": "generating",
+            "digest_message": "综述正在后台生成，页面会自动更新。",
+            "digest_error": None,
+            "generated_at": None,
+        }
+
     @app.get("/api/stats")
     def get_stats(request: Request) -> dict[str, object]:
         return database_from(request).get_stats()
+
+    @app.get("/api/content-summary/categories")
+    def content_summary_categories(request: Request) -> dict[str, object]:
+        service: ContentSummaryService | None = request.app.state.summary_service
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "summary_config_invalid", "message": "分类词表不可用，请检查配置。"},
+            )
+        return service.categories()
+
+    @app.get("/api/content-summary")
+    def content_summary(
+        request: Request,
+        hours: Annotated[int, Query(ge=24, le=72)] = 24,
+        blogger_id: str | None = None,
+        tag: str | None = None,
+    ) -> dict[str, object]:
+        if hours not in (24, 48, 72):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_hours", "message": "hours 仅支持 24、48、72。"},
+            )
+        service: ContentSummaryService | None = request.app.state.summary_service
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "summary_config_invalid", "message": "分类词表不可用，请检查配置。"},
+            )
+        try:
+            return service.build(hours=hours, blogger_id=blogger_id, tag=tag)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_summary_request", "message": str(exc)},
+            ) from exc
+
+    @app.get("/api/content-summary/digest")
+    def content_summary_digest(
+        request: Request,
+        hours: Annotated[int, Query(ge=24, le=72)] = 24,
+        blogger_id: str | None = None,
+        tag: str | None = None,
+    ) -> dict[str, object]:
+        if hours not in (24, 48, 72):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_hours", "message": "hours 仅支持 24、48、72。"},
+            )
+        service: ContentSummaryService | None = request.app.state.summary_service
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "summary_config_invalid", "message": "分类词表不可用，请检查配置。"},
+            )
+        key, future = summary_task_slot("invest", hours, blogger_id, tag)
+        if future is not None:
+            if not future.done():
+                return summary_generating_payload(hours, blogger_id, tag)
+            try:
+                return future.result()
+            except Exception as exc:
+                summary_tasks.pop(key, None)
+                return {
+                    **summary_generating_payload(hours, blogger_id, tag),
+                    "digest_status": "degraded",
+                    "digest_message": "综述生成失败，已保留内容分组。",
+                    "digest_error": str(exc)[:240],
+                }
+        try:
+            if getattr(service, "llm_client", None) is not None:
+                summary_tasks[key] = (
+                    time.monotonic(),
+                    request.app.state.summary_executor.submit(
+                        service.build_digest,
+                        hours=hours,
+                        blogger_id=blogger_id,
+                        tag=tag,
+                    ),
+                )
+                return summary_generating_payload(hours, blogger_id, tag)
+            return service.build_digest(hours=hours, blogger_id=blogger_id, tag=tag)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_summary_request", "message": str(exc)},
+            ) from exc
+
+    @app.get("/api/content-summary/ai")
+    def content_summary_ai(
+        request: Request,
+        hours: Annotated[int, Query(ge=24, le=72)] = 24,
+        blogger_id: str | None = None,
+        tag: str | None = None,
+    ) -> dict[str, object]:
+        if hours not in (24, 48, 72):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_hours", "message": "hours 仅支持 24、48、72。"},
+            )
+        service: ContentSummaryService | None = request.app.state.summary_service
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "summary_config_invalid", "message": "分类词表不可用，请检查配置。"},
+            )
+        key, future = summary_task_slot("ai", hours, blogger_id, tag)
+        if future is not None:
+            if not future.done():
+                return summary_generating_payload(hours, blogger_id, tag)
+            try:
+                return future.result()
+            except Exception as exc:
+                summary_tasks.pop(key, None)
+                return {
+                    **summary_generating_payload(hours, blogger_id, tag),
+                    "digest_status": "degraded",
+                    "digest_message": "AI 技术综述生成失败，已保留内容分组。",
+                    "digest_error": str(exc)[:240],
+                }
+        try:
+            if getattr(service, "llm_client", None) is not None:
+                summary_tasks[key] = (
+                    time.monotonic(),
+                    request.app.state.summary_executor.submit(
+                        service.build_ai,
+                        hours=hours,
+                        blogger_id=blogger_id,
+                        tag=tag,
+                    ),
+                )
+                return summary_generating_payload(hours, blogger_id, tag)
+            return service.build_ai(hours=hours, blogger_id=blogger_id, tag=tag)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_summary_request", "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/content-summary/refresh")
+    def refresh_content_summary(
+        payload: SummaryRefreshRequest, request: Request
+    ) -> dict[str, object]:
+        service: ContentSummaryService | None = request.app.state.summary_service
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"code": "summary_config_invalid", "message": "分类词表不可用，请检查配置。"},
+            )
+        try:
+            result = service.build(
+                hours=payload.hours,
+                blogger_id=payload.blogger_id,
+                tag=payload.tag,
+                force=True,
+                video_ids=list(payload.video_ids) or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"code": "invalid_summary_request", "message": str(exc)},
+            ) from exc
+        if result["total_videos"] and result["degraded_count"] == result["total_videos"] and result["failed_ids"]:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"code": "summary_unavailable", "message": "分析服务不可用，已保留本地截取结果。", "result": result},
+            )
+        # Refresh the digests last so they aggregate the analyses just produced.
+        for kind, builder in (("invest", service.build_digest), ("ai", service.build_ai)):
+            try:
+                digest_payload = builder(
+                    hours=payload.hours,
+                    blogger_id=payload.blogger_id,
+                    tag=payload.tag,
+                    force=True,
+                )
+            except ValueError:
+                digest_payload = None
+            result["digest_payload" if kind == "invest" else "ai_payload"] = digest_payload
+            # Publish the fresh digest so the next GET returns it right away
+            # instead of replaying whatever was cached in memory before.
+            summary_tasks.pop(summary_task_key(kind, payload.hours, payload.blogger_id, payload.tag), None)
+            if isinstance(digest_payload, dict):
+                settled: Future[dict[str, object]] = Future()
+                settled.set_result(digest_payload)
+                summary_tasks[
+                    summary_task_key(kind, payload.hours, payload.blogger_id, payload.tag)
+                ] = (time.monotonic(), settled)
+        return result
 
     @app.get("/api/video_preview/{video_id}")
     def video_preview(video_id: str, request: Request):
@@ -490,10 +801,12 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     def dashboard_index() -> FileResponse:
-        return FileResponse(static_root / "index.html")
+        response = FileResponse(static_root / "index.html")
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
     # Register static serving after every API route so it cannot shadow /api/*.
-    app.mount("/static", StaticFiles(directory=static_root), name="static")
+    app.mount("/static", RevalidatingStaticFiles(directory=static_root), name="static")
 
     return app
 

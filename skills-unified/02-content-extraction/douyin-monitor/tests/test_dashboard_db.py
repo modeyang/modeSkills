@@ -149,6 +149,27 @@ def test_day_bounds_use_asia_shanghai_and_an_exclusive_end(tmp_path):
     assert database.day_bounds("2026-07-26") == (1784995200, 1785081600)
 
 
+def test_list_recent_videos_uses_rolling_window_and_exclusive_end(tmp_path):
+    db_path = tmp_path / "monitor.db"
+    SQLiteStore(db_path)
+    database = DashboardDatabase(db_path)
+    _insert_blogger(database, blogger_id="one", alias="Alpha", tags='["光通信"]')
+    _insert_blogger(database, blogger_id="two", alias="Beta", tags='["宏观"]')
+    now = 1784995200 + 24 * 3600
+    _insert_video(database, video_id="lower", blogger_id="one", create_time=now - 24 * 3600)
+    _insert_video(database, video_id="inside", blogger_id="one", create_time=now - 3600)
+    _insert_video(database, video_id="upper", blogger_id="two", create_time=now)
+
+    result = database.list_recent_videos(hours=24, now_timestamp=now)
+
+    assert [video["video_id"] for video in result["videos"]] == ["inside", "lower"]
+    assert result["start_time"] == now - 24 * 3600
+    assert result["end_time"] == now
+    assert database.list_recent_videos(hours=24, now_timestamp=now, tag="光通信")["total"] == 2
+    with pytest.raises(MonitorError):
+        database.list_recent_videos(hours=12, now_timestamp=now)
+
+
 def test_list_bloggers_decodes_tags_counts_videos_and_handles_malformed_json(tmp_path):
     db_path = tmp_path / "monitor.db"
     SQLiteStore(db_path)

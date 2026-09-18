@@ -384,6 +384,106 @@ def test_default_video_proxy_uses_single_loaded_config(monkeypatch, tmp_path):
     assert config_calls == [tmp_path]
 
 
+def test_content_summary_routes_use_injected_service(api):
+    client, _, _, _, app = api
+
+    class FakeSummaryService:
+        def categories(self):
+            return {"version": 1, "forms": [], "topics": []}
+
+        def build(self, **kwargs):
+            return {
+                "hours": kwargs.get("hours", 24),
+                "total_videos": 0,
+                "analysis_count": 0,
+                "degraded_count": 0,
+                "analysis_availability": "degraded",
+                "pending_ids": [],
+                "groups": [],
+                "items": [],
+                "forms": [],
+                "topics": [],
+                "failed_ids": [],
+                "start_time": 0,
+                "end_time": 0,
+                "classified_count": 0,
+            }
+
+        def build_digest(self, **kwargs):
+            return {
+                "hours": kwargs.get("hours", 24),
+                "total_videos": 0,
+                "analyzed_count": 0,
+                "digest": None,
+                "digest_status": "insufficient",
+                "digest_message": "可分析内容不足（0 条），暂不生成综述。",
+                "digest_error": None,
+                "generated_at": None,
+                "start_time": 0,
+                "end_time": 0,
+                "topics": [],
+            }
+
+        def build_ai(self, **kwargs):
+            return {
+                "hours": kwargs.get("hours", 24),
+                "total_videos": 0,
+                "ai_total": 0,
+                "analyzed_count": 0,
+                "digest": None,
+                "digest_status": "insufficient",
+                "digest_message": "可分析 AI 内容不足（0 条），暂不生成技术综述。",
+                "digest_error": None,
+                "generated_at": None,
+                "start_time": 0,
+                "end_time": 0,
+                "groups": [],
+                "domains": [],
+            }
+
+    app.state.summary_service = FakeSummaryService()
+    assert client.get("/api/content-summary/categories").status_code == 200
+    summary = client.get("/api/content-summary", params={"hours": 48})
+    assert summary.status_code == 200
+    assert summary.json()["hours"] == 48
+    assert client.get("/api/content-summary", params={"hours": 12}).status_code == 422
+    digest = client.get("/api/content-summary/digest", params={"hours": 24})
+    assert digest.status_code == 200
+    assert digest.json()["digest_status"] == "insufficient"
+    assert client.get("/api/content-summary/digest", params={"hours": 12}).status_code == 422
+    ai = client.get("/api/content-summary/ai", params={"hours": 24})
+    assert ai.status_code == 200
+    assert ai.json()["ai_total"] == 0
+    assert client.get("/api/content-summary/ai", params={"hours": 12}).status_code == 422
+    refresh = client.post("/api/content-summary/refresh", json={"hours": 24})
+    assert refresh.status_code == 200
+
+
+def test_summary_task_slot_drops_results_past_ttl():
+    def settled(value: dict[str, object]) -> server.Future:
+        future: server.Future = server.Future()
+        future.set_result(value)
+        return future
+
+    running: server.Future = server.Future()
+    tasks: dict[str, tuple[float, server.Future]] = {
+        "done": (100.0, settled({"digest_status": "cached"})),
+        "running": (100.0, running),
+    }
+
+    reused = server.take_fresh_task(tasks, "done", now=399.0, ttl_seconds=300.0)
+    assert reused is not None and reused.result() == {"digest_status": "cached"}
+    assert server.take_fresh_task(tasks, "running", now=399.0, ttl_seconds=300.0) is running
+    assert server.take_fresh_task(tasks, "absent", now=399.0, ttl_seconds=300.0) is None
+
+    # A finished result older than the TTL is dropped so the next request
+    # rebuilds the digest instead of replaying it.
+    assert server.take_fresh_task(tasks, "done", now=401.0, ttl_seconds=300.0) is None
+    assert "done" not in tasks
+    # An in-flight task is never evicted, however long it has been running.
+    assert server.take_fresh_task(tasks, "running", now=9999.0, ttl_seconds=300.0) is running
+
+
 def test_scan_routes_use_safe_methods_and_injected_service(api):
     client, _, _, fake_scan, _ = api
 
