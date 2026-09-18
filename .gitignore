@@ -257,3 +257,6 @@ user-data/
 
 # 外部克隆的独立仓库（上游 BENZEMA216/rss-reader），不作为子模块纳入本仓库
 /clis/rss-reader/
+
+# Agent 本地运行目录（任务板与会话状态），不纳入版本控制
+.pi/
