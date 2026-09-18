@@ -37,6 +37,9 @@ Lock objective facts first:
 - 5d/10d/20d return
 - MA5/MA10/MA20/MA60 context
 - Index mood and breadth proxy
+- Latest disclosed quarter and its prior-year/prior-quarter comparison periods
+
+Before ranking fundamentals, apply the **最新季报桥接法** in `investment-research-framework`: derive cumulative YoY, single-quarter YoY/QoQ, margin changes, cash conversion, and non-recurring-item impact. If the comparison periods are incomplete, label the ranking provisional rather than substituting annual data.
 
 Field reference:
 - `references/eastmoney-fields.md`
@@ -71,15 +74,16 @@ If a conclusion appears without supporting steps, do not keep it in final recomm
 ### Step 5) Write stock analysis in fixed order
 For each stock, output strictly in this order:
 1. 公司业务与收入/应用场景定位
-2. 当前市场叙事与叙事阶段（启动/强化/分歧/退潮）
-3. 行业龙头与板块阶段（强度/轮动/分化）
-4. 技术面（趋势、关键位、失效位）
-5. 舆情与事件（利多/利空/争议）
-6. 双逻辑判断
+2. 最新经营桥接：累计同比、单季同比/环比、利润率、现金流、非经常损益，结论标注加速/改善/平稳/放缓/恶化
+3. 当前市场叙事与叙事阶段（启动/强化/分歧/退潮）
+4. 行业龙头与板块阶段（强度/轮动/分化）
+5. 技术面（趋势、关键位、失效位）
+6. 舆情与事件（利多/利空/争议）
+7. 双逻辑判断
    - 产业逻辑：在 / 弱化 / 失效
    - 交易逻辑：在 / 弱化 / 失效
-7. 明日三情景（强/中/弱）触发条件 -> 动作
-8. 证据绑定（E1/E2/E3/E4）+ 置信度
+8. 明日三情景（强/中/弱）触发条件 -> 动作
+9. 证据绑定（E1/E2/E3/E4）+ 置信度
 
 Use template:
 - `references/report-template.md`
