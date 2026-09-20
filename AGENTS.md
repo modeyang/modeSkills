@@ -2,9 +2,22 @@
 
 This repository contains specialized **Claude Code Skills** and MCP servers, primarily in Python. Each skill is an independent module.
 
-## Harness Handoff
+## Handoff Documents
 
-For the current unified Skill distribution, audit, and token-optimization work, start with [docs/skill-harness-handoff.md](docs/skill-harness-handoff.md). It records the verified baseline, safety findings, and next-phase constraints.
+Handoff / onboarding docs are **indexed here** so a fresh agent can find them without guessing. **When you create or update a handoff doc, add or refresh its row below in the same commit.**
+
+| Scope | Document | Last updated | What it covers |
+|---|---|---|---|
+| Repo-wide — unified Skill distribution / harness / token optimization | [docs/skill-harness-handoff.md](docs/skill-harness-handoff.md) | 2026-07-25 | Verified baseline, safety findings, next-phase constraints; authoritative design artifacts under `control-plane/`. |
+| `skills-unified/02-content-extraction/douyin-monitor` — dashboard rework | [HANDOFF_DOUYIN_DASHBOARD.md](skills-unified/02-content-extraction/douyin-monitor/HANDOFF_DOUYIN_DASHBOARD.md) | 2026-09-18 | Four confirmed requirements, page/tab structure, API list, cache layout, acceptance results, screenshot index. |
+| `skills-unified/02-content-extraction/douyin-monitor` — weekly ops | [HANDOFF_WEEKLY_20260920.md](skills-unified/02-content-extraction/douyin-monitor/HANDOFF_WEEKLY_20260920.md) | 2026-09-20 | Argus anti-bot outage timeline, browser signature channel, 18 lessons learned, open backfill risk. |
+
+**Conventions**
+
+- Name weekly/per-period handoffs `HANDOFF_WEEKLY_YYYYMMDD.md`; place them in the skill directory they describe.
+- A handoff doc summarises **what changed, what was learned, and what is still open** — do not restate details already captured in `CHANGELOG.md`, `SKILL.md`, or commit messages; link to them by path instead.
+- Redact secrets (cookies, tokens, API keys) before committing.
+- Working memory under `.workbuddy/` is git-ignored, so handoff docs are the **only tracked channel** for session knowledge — keep them current.
 
 ## Repository Structure
 

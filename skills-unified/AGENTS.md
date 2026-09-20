@@ -2,6 +2,10 @@
 
 This repository contains a collection of specialized **Claude Code Skills** and automation tools, primarily implemented in Python and JavaScript/TypeScript. Each skill is an independent, self-contained module.
 
+## Handoff Documents
+
+Per-scope handoff / onboarding docs are indexed in the repository root [AGENTS.md](../AGENTS.md#handoff-documents). Check it before starting work on an existing skill, and register any new handoff doc there in the same commit.
+
 ## Repository Structure
 
 This is a **monorepo of independent skills**, not a single unified project:
