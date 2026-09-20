@@ -142,6 +142,8 @@ def _default_client_factory(project_root: Path) -> ClientFactory:
             cookie=config.cookie,
             user_agent=config.user_agent,
             timeout=config.request_timeout_seconds,
+            fetch_mode=config.fetch_mode,
+            bsk_bin=config.bsk_bin or None,
         )
 
     return build_client

@@ -61,6 +61,12 @@ uv run scripts/export_summary.py --kind both --hours 24 --format html --output u
 - **博主介绍自动获取**: 新增博主时自动拉取抖音 signature 作为介绍；`blogger refresh-profiles` 可批量为已有博主补充介绍（默认只刷新介绍为空的，`--all` 刷新全部）。
 - **投资与 AI 汇总导出**: `scripts/export_summary.py` 复用 `scripts/content_summary.py`，支持 `--kind invest|ai|both`、`--hours 24|48|72`、`--blogger-id`、`--tag` 和 `--format markdown|json|html`。
 - **输出模板**: Markdown、HTML/CSS 和 JSON 示例模板位于 `templates/`；修改版式优先修改模板，不重复实现分析逻辑。汇总结果属于内容样本研究，不构成具体买卖、仓位或投资建议。
+- **取数通道（`fetch_mode`）**: 抖音已对 `aweme/post` 启用 Argus 请求签名校验（缺 `a_bogus`/`msToken`/`uifid`/`webid`/`timestamp`/`fp`/`x-secsdk-web-signature` 任一即被 403 拦截，且 `a_bogus` 会被真实校验，纯 HTTP 无法本地生成）。因此取数有两种通道：
+  - `http`：只用 `requests` 打签名接口（历史行为）。
+  - `browser`：用 `bsk` 驱动**用户已登录的 Chrome** 打开博主主页，取出页面自身发出的已签名请求 URL，再由 HTTP 侧原样回放（签名算法变更无需改代码）。
+  - `auto`（默认）：先试 `http`，命中 Argus 拦截后本 run 内自动切 `browser`。
+  配置来源：`config.json` 的 `fetch_mode`，或环境变量 `DOUYIN_FETCH_MODE`；`bsk` 路径可用 `DOUYIN_BSK_BIN` 覆盖（默认探测 `~/.local/bin/bsk`）。
+  **`browser`/`auto` 回退的前提是 Chrome 保持打开并已连接 browser-skill 扩展、`bsk` 守护进程可用**；不满足时报 `browser_unavailable`，不会静默降级为不完整结果。
 
 ## 必须遵守的规则
 

@@ -2,6 +2,65 @@
 
 All notable changes to `douyin-monitor` are documented in this file.
 
+## 2026-09-20
+
+### argus-signature-browser-fallback
+
+抖音自 2026-09-20 起对 `/aweme/v1/web/aweme/post/` 启用 Argus 请求签名校验，纯 `requests`
+取数全天 100% 失败（表现为 `auth_invalid`，实际是 `Blocked by ArgusSecurityPlugin`）。
+本轮完成根因定位与取数层修复。
+
+**根因（逐项剥离实测，同一 Cookie）**
+
+- 缺 `uifid` → 403 `Uifid Not Found`；缺 `x-secsdk-web-signature` → 403 `Signature Not Found`；
+  缺 `a_bogus` / `msToken` / `webid` / `timestamp` / `fp` → 403 `Sign Invalid`；全参数齐备 → 200。
+- 即 **Cookie 依然有效**（同 Cookie 下 `/user/profile/other/` 正常 200），失效的只是请求层签名。
+- `a_bogus` 由 `webmssdk` 在浏览器内结合整条 query string、时间戳与设备指纹生成；页面暴露的
+  `window.byted_acrawler.frontierSign` 只产出旧的 `X-Bogus`，不满足该端点。UA 与签名无关
+  （Chrome/120·138·152 三档均返回 21 条）。
+
+**修复**
+
+- 新增 `scripts/douyin_browser.py`：`BskBrowserChannel` 通过 `bsk` 驱动**用户已登录的 Chrome**
+  打开博主主页，从网络缓冲中取出页面自身发出的已签名 `aweme/post` URL，再由纯 HTTP 侧原样回放。
+  签名算法变更时无需改代码。
+- `scripts/douyin_client.py`：新增 `fetch_mode`（`http` / `browser` / `auto`，默认 `auto`）。
+  `auto` 先试 HTTP，命中 Argus 拦截后本 run 内自动切浏览器通道（`_http_blocked` 粘滞，避免重复无效请求）；
+  回放与解析与 HTTP 路径共用 `_parse_aweme_items()`。
+- `scripts/config.py`：新增 `fetch_mode`（`config.json` 的 `fetch_mode` 或 `DOUYIN_FETCH_MODE`）
+  与 `bsk_bin`（`DOUYIN_BSK_BIN`）配置项；`cli.py` 与 `web/server.py` 透传，CLI 用 `atexit` 回收 bsk 会话。
+
+**过程中修正的三个实现缺陷（均已实测）**
+
+- **子进程管道死锁**：原用 `capture_output=True` 采集 bsk 输出，`navigate` 超时后 bsk 派生的孙进程
+  仍持有管道，`communicate()` 永久阻塞导致 timeout 失效（实测卡死 8 分钟）。改为输出重定向到临时文件。
+- **缓冲窗口竞态**：主页在 `aweme/post` 之后仍持续加载大量图片/JS，用「最近 200 条」读取会把签名请求
+  挤出窗口。改为导航前取基线游标、导航后用 `--since` 增量读取；并实测该请求在 `domcontentloaded`
+  后约 10~12s 才发出，首屏等待窗口设为 20s，另加有限次重试（每轮先跳 `about:blank` 丢弃 SPA 内存态）。
+- **URL 截断**：`bsk network` 默认 `--max-text-chars 1000`，而签名 URL 约 1800 字符，截断即签名失效。
+  显式提高到扩展上限 4096，并跳过 `truncated` 条目。
+
+**另外两个非签名原因的真实陷阱**
+
+- **必须带 `Referer`**：同一签名 URL 不带 Referer 回放时，抖音返回 200、`status_code=0` 但无 `aweme_list`
+  （对照：带 Referer 21 条，不带 0 条）。`_replay()` 现按 `sec_user_id` 自动构造 Referer。
+- **必须破缓存**：抖音 PC 端会缓存主页信息流，重复导航到同一 URL 不再发起 `aweme/post`
+  （实测第二次导航 12s 内 0 条，加 `?_ts=<ts>` 后立即出现 2 条 200）。
+
+**验证**
+
+- 新增 `tests/test_douyin_browser.py`（25 例，全部离线桩化）：`bsk` 解析与环境、可用性判定、
+  捕获过滤/去重/截断跳过/重试上限、`--since` 与 `--max-text-chars` 参数、`_navigate` 破缓存、
+  以及 client 的 `http`/`auto`/`browser` 三种模式、粘滞切换、Referer、`browser_unavailable` 分支。
+- 真实端到端（`monitor latest --blogger 掘金投研 --blogger 廖小爱 --dry-run`）：2/2 成功，取回 3 条新视频
+  含真实 `create_time`，耗时 47s（约 23s/博主）。
+- 全量测试 198 通过；仅剩两个既有失败（`test_cli_initial_sync_new_blogger_window_and_save`
+  日期硬编码过期、`test_user_docs_enforce_their_individual_contracts` 期望 `version: 3.0.0` 而文档为 3.1.0），
+  均与本次改动无关。
+
+**运行前提**：Chrome 需保持打开并连接 browser-skill 扩展，且 `bsk` 守护进程可用；
+否则 `auto` 模式回落到纯 HTTP 并如实报错（`browser_unavailable`），不会静默失败。
+
 ## 2026-09-18
 
 ### digest-freshness-and-timestamp

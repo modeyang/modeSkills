@@ -20,6 +20,9 @@ DEFAULT_USER_AGENT = (
 )
 DEFAULT_COOKIE_HELPER_DIR = "~/.agents/skills/browser-cookie-helper"
 DEFAULT_COOKIE_DOMAIN = "douyin.com"
+# 取数模式默认 auto：先走 http，命中抖音 Argus 签名拦截后自动切浏览器通道（bsk）。
+DEFAULT_FETCH_MODE = "auto"
+VALID_FETCH_MODES = ("http", "browser", "auto")
 
 
 def _load_dotenv_file(dotenv_path: Path, *, override: bool = False) -> None:
@@ -62,6 +65,8 @@ class AppConfig:
     schema_version: str
     cookie: str
     user_agent: str
+    fetch_mode: str
+    bsk_bin: str
 
 
 def _is_truthy(raw_value: str) -> bool:
@@ -168,6 +173,11 @@ def load_app_config(base_dir: Path | None = None) -> AppConfig:
     if not cookie:
         cookie = _read_cookie_file(cookie_file)
 
+    raw_fetch_mode = str(config_data.get("fetch_mode", "") or "").strip().lower()
+    if not raw_fetch_mode:
+        raw_fetch_mode = os.getenv("DOUYIN_FETCH_MODE", DEFAULT_FETCH_MODE).strip().lower()
+    fetch_mode = raw_fetch_mode if raw_fetch_mode in VALID_FETCH_MODES else DEFAULT_FETCH_MODE
+
     return AppConfig(
         base_dir=resolved_base_dir,
         runtime_dir=runtime_dir,
@@ -185,4 +195,6 @@ def load_app_config(base_dir: Path | None = None) -> AppConfig:
         schema_version=str(config_data.get("schema_version", "1.0")),
         cookie=cookie,
         user_agent=os.getenv("DOUYIN_USER_AGENT", DEFAULT_USER_AGENT),
+        fetch_mode=fetch_mode,
+        bsk_bin=os.getenv("DOUYIN_BSK_BIN", "").strip(),
     )

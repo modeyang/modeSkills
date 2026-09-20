@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import time
 from datetime import datetime, timedelta
@@ -181,7 +182,11 @@ def _build_runtime(backend: str = "json"):
         cookie=config.cookie,
         user_agent=config.user_agent,
         timeout=config.request_timeout_seconds,
+        fetch_mode=config.fetch_mode,
+        bsk_bin=config.bsk_bin or None,
     )
+    # 浏览器通道会开启 bsk 会话，进程退出前确保回收，避免占用用户 Chrome。
+    atexit.register(client.close)
     service = MonitorService(
         config=config,
         registry_store=registry_store,
