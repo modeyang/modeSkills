@@ -1,3 +1,9 @@
+---
+disable-model-invocation: true
+name: browser-cookie-helper
+description: Get and cache cookies from the user's local browser. Use only when an authorized workflow needs an authenticated session for a website or API; supports Chrome, Firefox, Safari, and Edge.
+---
+
 # 🍪 Browser Cookie Helper
 
 从本地浏览器提取 Cookie，**按需请求 + 自动缓存**，零侵入集成。

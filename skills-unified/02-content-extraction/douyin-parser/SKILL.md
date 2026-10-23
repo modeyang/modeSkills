@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 name: douyin-parse-transcribe
 description: Use when the user wants to parse a Douyin share link, extract a no-watermark video link, or transcribe Douyin speech to text. Also use when the user only sends a Douyin link with no explicit mode; default behavior is parse plus transcribe. Do not use for Xiaohongshu or generic links.
 ---

@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 name: jina-reader
 description: 使用 jina.ai Reader API 获取网页内容，特别适合提取 Tweet/X 文章。自动从 .env 文件加载 API Key。
 ---

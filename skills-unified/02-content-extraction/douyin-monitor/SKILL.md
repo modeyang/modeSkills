@@ -1,4 +1,6 @@
 ---
+disable-model-invocation: true
+name: douyin-monitor
 description: 抖音博主监听、内容提取、投资内容与 AI 技术汇总技能。用于管理博主、维护 SQLite 状态、启动本地 Dashboard、生成最近 24/48/72 小时投资或 AI 内容综述，并导出 Markdown、JSON、HTML 报告。
 authors: [TechAlpha]
 version: 3.1.0
