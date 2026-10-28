@@ -242,6 +242,55 @@ class CliTest(unittest.TestCase):
         self.assertIn('edges[0]', result.stderr)
         self.assertIn('bad-relation', result.stderr)
 
+    def test_init_empty_then_validate_and_build(self):
+        target = self.base / 'new'
+        target.mkdir()
+        title = '测试: "新行业"'
+        result = self.run_cli('init', target, '--name', 'new-industry', '--title', title)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = yaml.safe_load((target / 'ontology.yaml').read_text())
+        self.assertEqual((config['id'], config['title']), ('new-industry', title))
+        for name in ('concept.md', 'edges.json', 'companies/example.md',
+                     'sources/source-index.md', 'extracted/demo-alpha-vision.md'):
+            self.assertTrue((target / name).is_file(), name)
+        notice = (target / 'concept.md').read_text()
+        for phrase in ('合成', '开源', '不构成投资建议', '来源', '证据'):
+            self.assertIn(phrase, notice)
+        result = self.run_cli('validate', target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli('build', target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((target / 'dist/index.html').is_file())
+
+    def test_init_refusal_and_safe_force_repeat(self):
+        target = self.base / 'new'
+        target.mkdir()
+        (target / 'keep.txt').write_text('keep')
+        result = self.run_cli('init', target, '--name', 'example', '--title', 'Example')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(target.iterdir()), [target / 'keep.txt'])
+        result = self.run_cli('init', target, '--name', 'example', '--title', 'Example', '--force')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = target / 'ontology.yaml'
+        original = config.read_bytes()
+        self.assertNotEqual(self.run_cli('init', target, '--name', 'example', '--title', 'Example').returncode, 0)
+        result = self.run_cli('init', target, '--name', 'changed', '--title', 'Changed', '--force')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertEqual((target / 'keep.txt').read_text(), 'keep')
+        self.assertEqual(self.run_cli('validate', target).returncode, 0)
+
+    def test_init_rejects_invalid_slug_and_symlink_escape(self):
+        target = self.base / 'new'
+        result = self.run_cli('init', target, '--name', '../bad', '--title', 'Example')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(target.exists())
+        target.mkdir()
+        (target / 'companies').symlink_to(self.base, target_is_directory=True)
+        result = self.run_cli('init', target, '--name', 'example', '--title', 'Example', '--force')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.base / 'example.md').exists())
+
     def test_usage_and_missing_input(self):
         self.assertEqual(self.run_cli('--help').returncode, 0)
         self.assertEqual(self.run_cli('build').returncode, 2)

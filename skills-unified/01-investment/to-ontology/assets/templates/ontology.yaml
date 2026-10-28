@@ -1,0 +1,23 @@
+schema_version: 1
+id: demo-intralogistics
+root: demo
+title: 合成示例：智能仓储
+subtitle: 结构关系可视化 · 合成数据
+adapter: generic
+segments:
+  - {id: sense, label: 感知, short: 感知}
+  - {id: compute, label: 计算, short: 计算}
+  - {id: act, label: 执行, short: 执行}
+facets:
+  - {id: 'form:box', label: 硬件}
+nodes:
+  - {id: demo.sense.vision, name: 视觉感知, segment: sense, summary: 合成的视觉输入, bottleneck: 识别精度, facets: ['form:box']}
+  - {id: demo.compute.controller, name: 控制器, segment: compute, summary: 合成的计算节点, bottleneck: 响应延迟, facets: ['form:box']}
+  - {id: demo.act.motion, name: 运动执行, segment: act, summary: 合成的执行节点, bottleneck: 控制精度, facets: ['form:box']}
+paths:
+  sources: sources
+  extracted: extracted
+  companies: companies
+  output: dist
+  concept: concept.md
+  edges: edges.json

@@ -1,0 +1,1 @@
+{"edges":[{"from":"demo.sense.vision","to":"demo.compute.controller","relation":"feeds","confidence":"medium","facets":[]},{"from":"demo.compute.controller","to":"demo.act.motion","relation":"feeds","confidence":"medium","facets":[]}]}
