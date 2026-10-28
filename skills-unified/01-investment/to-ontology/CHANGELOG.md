@@ -17,6 +17,13 @@
 - **T9 安装闭环**（#12）：注册到 `control-plane/registry.json`、纳入 `skills.lock.json` 与项目 profile，deploy plan dry-run 不写用户目录。
 - **T10 开源发布包**（#13）：重写 `SKILL.md` 为十步主线（每步带完成判据）+ 四类触发分支 + 不使用场景；新增 `references/{method,visualization,adapters,acceptance}.md`、`QUICKSTART.md`、`LIMITATIONS.md`、`ACCEPTANCE.md`、`DATA-NOTICE.md`、本 CHANGELOG；新增本地发布自检 `scripts/acceptance.py` 与 CI `.github/workflows/to-ontology-ci.yml`。
 
+### 审查后修复
+
+- 公司卡任意字段的宿主绝对路径拒绝；`legacy: true` 不再绕过 exposure 必填字段。
+- 节点 ID 的 segment 与第二段强制一致；`init --name` 同步重写 root 与节点前缀。
+- `build --out` 必须位于 ontology 目录内。
+- harness 树哈希只覆盖 git 可见文件，registry hash 使用相对路径，`git archive` 干净导出可复现 lock check。
+
 ### 破坏性变更
 
 无。首版发布，此前形态未对外发布。
