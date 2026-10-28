@@ -4,7 +4,7 @@
 
 ## 产物形态
 
-- 一个文件，默认 `<paths.output>/index.html`，可用 `build --out <file>` 改路径。
+- 一个文件，默认 `<paths.output>/index.html`，可用 `build --out <file>` 改路径；输出必须位于本体目录内，避免证据链接暴露宿主目录。
 - `file://` 直接可打开：无外部 `<script src>`、`<link href>`、字体、CDN，全部内联。
 - 图谱数据内嵌在 `<script type="application/json" id="GRAPH_DATA">` 中，渲染脚本读它，不额外请求。
 - 同一份输入重复构建，图数据语义一致（可 diff payload）。

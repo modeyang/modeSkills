@@ -55,6 +55,9 @@ def load(directory):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
+            if key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident):
+                if ident.split('.')[1] != item['segment']:
+                    errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
         collections[key] = ids
     for item in config.get('nodes', []) if isinstance(config.get('nodes'), list) else []:
         if not isinstance(item, dict):

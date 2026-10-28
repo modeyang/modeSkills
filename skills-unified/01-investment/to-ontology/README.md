@@ -23,7 +23,7 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 | `init <dir> --name <slug> --title <title>` | 从模板生成最小可运行本体（非空目录需 `--force`） |
 | `validate <dir>` | 校验配置、节点、关系、exposure 与证据路径；非零退出即失败 |
 | `coverage <dir> [--json]` | 输出未映射节点、未解析引用、陈旧/缺失归属、无效证据、未迁移卡 |
-| `build <dir> [--out <file>]` | 先校验再输出单个自包含 HTML；失败不写半成品 |
+| `build <dir> [--out <file>]` | 先校验再输出单个自包含 HTML；`--out` 必须位于本体目录内；失败不写半成品 |
 
 入口：`python -m ontology.cli`（另有 `scripts/ontology.py` 等价 shim）。仅依赖 PyYAML，无网络调用。
 

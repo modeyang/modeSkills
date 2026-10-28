@@ -226,6 +226,26 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
         self.assertEqual(out.read_text(), 'previous output')
 
+    def test_host_paths_legacy_bypass_and_segment_mismatch_are_rejected(self):
+        card = self.demo / 'companies/alpha.md'
+        original = card.read_text()
+        card.write_text(original.replace('ticker: DEMO-A', 'ticker: DEMO-A\nsources: [/Users/alice/private.pdf]'))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('host absolute path', result.stderr)
+
+        card.write_text(original.replace("    as_of: '2026-01-01'\n    verification_status: unverified", "    legacy: true"))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('as_of', result.stderr)
+        self.assertIn('示例感知科技', result.stderr)
+
+        card.write_text(original)
+        self.config(lambda d: d['nodes'][0].update(segment='compute'))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('disagrees with node id', result.stderr)
+
     def test_validate_errors_identify_objects(self):
         for edit, expected in [
             (lambda d: d['nodes'].append(d['nodes'][0]), 'demo.sense.vision'),
@@ -257,7 +277,8 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('init', target, '--name', 'new-industry', '--title', title)
         self.assertEqual(result.returncode, 0, result.stderr)
         config = yaml.safe_load((target / 'ontology.yaml').read_text())
-        self.assertEqual((config['id'], config['title']), ('new-industry', title))
+        self.assertEqual((config['id'], config['title'], config['root']), ('new-industry', title, 'new'))
+        self.assertTrue(all(node['id'].startswith('new.') for node in config['nodes']))
         for name in ('concept.md', 'edges.json', 'companies/example.md',
                      'sources/source-index.md', 'extracted/demo-alpha-vision.md'):
             self.assertTrue((target / name).is_file(), name)

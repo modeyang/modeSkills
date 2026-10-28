@@ -1,6 +1,7 @@
 """Read and validate company cards and business exposures."""
 from datetime import date
 from pathlib import Path, PureWindowsPath
+import re
 
 import yaml
 
@@ -32,6 +33,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
         if normalize:
             normalize(company, card, errors)
         label = f'{card.name} ({company.get("name", "company")})'
+        check_no_host_paths(company, label, errors)
         for field in ('company_id', 'name', 'ticker'):
             if not isinstance(company.get(field), str) or not company[field].strip():
                 errors.append(f'{label}.{field}: required string')
@@ -72,7 +74,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             elif isinstance(node, str):
                 assigned[role].add(node)
             check_facets(exposure, context, facets, errors)
-            if exposure.get('legacy'):
+            if exposure.get('_legacy_generated'):
                 continue
             if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
                 errors.append(f'{context}.commercial: invalid')
@@ -127,7 +129,7 @@ def legacy_exposures(company, label, errors):
             records.append({'business_id': f'{company_id}:{node}', 'node': node, 'role': role,
                             'facets': [], 'commercial': None, 'revenue_disclosed': '未知',
                             'as_of': None, 'verification_status': 'unverified',
-                            'evidence': [], 'legacy': True})
+                            'evidence': [], 'legacy': True, '_legacy_generated': True})
     return records
 
 
@@ -146,3 +148,18 @@ def validate_chain_grade(company, label, nodes, declared, errors):
             errors.append(f'{context}.chain_grade: not declared in chain_nodes, chain_adjacent, or exposures')
         if not isinstance(values, list) or not values or any(not isinstance(v, str) or not v.strip() for v in values):
             errors.append(f'{context}.chain_grade: expected nonempty grade list')
+
+
+HOST_PATH = re.compile(r'^(?:~[/\\]|/[A-Za-z]|[A-Za-z]:[\\/]|/Users/|/home/|/Volumes/|/private/|/tmp/)')
+
+
+def check_no_host_paths(value, label, errors, field=''):
+    """Reject host-absolute paths anywhere in a card, not just evidence."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            check_no_host_paths(child, label, errors, f'{field}.{key}' if field else str(key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            check_no_host_paths(child, label, errors, f'{field}[{index}]')
+    elif isinstance(value, str) and HOST_PATH.match(value):
+        errors.append(f'{label}{field}: host absolute path is not allowed: {value!r}')

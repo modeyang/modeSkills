@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import uuid
 from collections import Counter
@@ -868,18 +869,40 @@ def _integrity_status(record: dict[str, Any]) -> str:
 
 
 def _iter_source_files(skill_dir: Path) -> list[Path]:
-    files: list[Path] = []
-    for root, dirnames, filenames in os.walk(skill_dir):
-        dirnames[:] = sorted([name for name in dirnames if name not in IGNORED_DIR_NAMES and not name.startswith(".tmp")])
-        root_path = Path(root)
-        for name in sorted(filenames):
-            if name.startswith("."):
-                continue
-            file_path = root_path / name
-            if file_path.suffix.lower() not in SOURCE_EXTENSIONS and file_path.name not in {"SKILL.md", "skill.json"}:
-                continue
-            files.append(file_path)
-    return files
+    """Return committed or untracked-but-not-ignored source files.
+
+    Hashing must not depend on runtime artifacts such as workspace/*.txt or
+    dist/*.html. Those are gitignored, so ask git for the visible file set and
+    fall back to a filesystem walk when git is unavailable.
+    """
+    try:
+        root_text = subprocess.run(
+            ["git", "-C", str(skill_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        repo_root = Path(root_text).resolve()
+        relative = skill_dir.resolve().relative_to(repo_root)
+        listed = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", str(relative)],
+            capture_output=True, check=True,
+        ).stdout.decode("utf-8")
+        files = [repo_root / item for item in listed.split("\0") if item]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        files = []
+        for root, dirnames, filenames in os.walk(skill_dir):
+            dirnames[:] = sorted([name for name in dirnames if name not in IGNORED_DIR_NAMES and not name.startswith(".tmp")])
+            root_path = Path(root)
+            for name in sorted(filenames):
+                if not name.startswith("."):
+                    files.append(root_path / name)
+    selected: list[Path] = []
+    for file_path in sorted(files):
+        if file_path.name.startswith(".") or not file_path.is_file():
+            continue
+        if file_path.suffix.lower() not in SOURCE_EXTENSIONS and file_path.name not in {"SKILL.md", "skill.json"}:
+            continue
+        selected.append(file_path)
+    return selected
 
 
 def hash_skill_tree(skill_dir: Path) -> str:

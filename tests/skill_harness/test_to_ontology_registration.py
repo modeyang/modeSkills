@@ -41,7 +41,8 @@ class ToOntologyRegistrationTests(unittest.TestCase):
         self.assertEqual("MIT", entry["license"])
         self.assertEqual("active", entry["status"])
         self.assertTrue(entry["description"].strip())
-        self.assertEqual(4, len(entry["external_commands"]))
+        commands = {item.split()[3] for item in entry["external_commands"]}
+        self.assertLessEqual({"init", "validate", "build", "coverage"}, commands)
         self.assertTrue((REPO_ROOT / entry["source"]["path"] / "SKILL.md").exists())
 
     def test_registry_validation_and_lock_check_pass(self) -> None:

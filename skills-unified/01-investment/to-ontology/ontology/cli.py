@@ -34,13 +34,15 @@ def scaffold(target, name, title, force):
                     raise ValueError(f'symlink in target: {path}')
                 path = path.parent
         config = yaml.safe_load((templates / 'ontology.yaml').read_text(encoding='utf-8'))
-        config.update(id=name, title=title)
+        root = name.split('-', 1)[0]
+        config.update(id=name, title=title, root=root)
+        config = _reroot(config, root)
         for source, relative in files.items():
             path = target / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             content = (yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
                        if source == 'ontology.yaml' else
-                       (templates / source).read_text(encoding='utf-8'))
+                       (templates / source).read_text(encoding='utf-8').replace('demo.', root + '.'))
             try:
                 with path.open('x', encoding='utf-8') as output:
                     output.write(content)
@@ -53,6 +55,16 @@ def scaffold(target, name, title, force):
         return 2
     print(f'Initialized {target}')
     return 0
+
+
+def _reroot(value, root):
+    if isinstance(value, dict):
+        return {key: _reroot(child, root) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_reroot(child, root) for child in value]
+    if isinstance(value, str):
+        return value.replace('demo.', root + '.')
+    return value
 
 
 def main():

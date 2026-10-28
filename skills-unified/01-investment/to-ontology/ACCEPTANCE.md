@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [#4](https://github.com/modeyang/modeSkills/issues/4) T1 | 离线演示图 | 通过 | `tests/test_cli.py::test_build_and_validate` 检查 3 节点、2 关系、单 HTML、无外部资源与宿主路径；`test_safe_json` 检查转义；合成标识见 `examples/demo-ontology/`。 |
 | [#5](https://github.com/modeyang/modeSkills/issues/5) T2 | 节点探索 | 通过（有条件） | `test_browser_explorer` 使用 Chromium + `tests/browser-assertions.js` 验证筛选、重置、hash、390px 与脚本错误；`test_explorer_controls_are_present_in_built_document` 检查 DOM。没有 Chromium 时浏览器测试跳过，必须另行在浏览器复核。 |
-| [#6](https://github.com/modeyang/modeSkills/issues/6) T3 | 公司 Exposure | 通过 | `test_company_exposures_and_evidence_in_graph`、`test_invalid_evidence_and_reconciliation` 验证 direct/adjacent、证据、越界与双写；demo 视觉节点含多家公司，运动节点为空。 |
+| [#6](https://github.com/modeyang/modeSkills/issues/6) T3 | 公司 Exposure | 通过 | `test_build_and_validate`（公司/证据断言）、`test_invalid_evidence_and_reconciliation` 验证 direct/adjacent、证据、越界与双写；demo 视觉节点含多家公司，运动节点为空。 |
 | [#7](https://github.com/modeyang/modeSkills/issues/7) T4 | 校验与覆盖 | 通过 | `test_invalid_config_and_edges_do_not_write`、`test_coverage_warns_when_successful_build_has_missing_mapping`、`test_coverage_distinguishes_invalid_references_and_assignments`、`test_validate_errors_identify_objects`。覆盖报告将缺口、未解析、陈旧与无效证据分开。 |
 | [#8](https://github.com/modeyang/modeSkills/issues/8) T5 | 第二行业 | 通过 | `tests/test_second_ontology.py` 验证两套配置独立构建、仅改配置扩展和无效输入失败；`examples/demo-energy`；最小步骤在 [references/method.md](references/method.md)。 |
 | [#9](https://github.com/modeyang/modeSkills/issues/9) T6 | 通用 adapter | 通过 | [references/adapters.md](references/adapters.md) 与 `tests/fixtures/knowledge-base`；`tests/test_generic_adapter.py` 验证临时知识库构建、coverage、重复构建一致和路径错误。 |

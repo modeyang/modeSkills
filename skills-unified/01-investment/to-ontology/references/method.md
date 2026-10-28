@@ -125,6 +125,6 @@ facets:
    uv run --with pyyaml python -m ontology.cli build "$TMPDIR/my-industry"
    ```
 
-   构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可 `--out` 指定单文件。不同本体使用不同输出路径。
+   构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
 参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据。

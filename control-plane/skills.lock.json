@@ -1,5 +1,5 @@
 {
-  "hash": "ca2824fc918e0a7dad993e27853630cfe4b0b7fd5233e77c8fd53669542e0e2c",
+  "hash": "5e71be11d16f823283ff289549aa9fb98b8d604f41773531a625b693e40c1c06",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "project/modeskills": {
-      "hash": "8938b74c570082bff534aa36fafbeef8a86450085459c27247f20184822af8c6",
+      "hash": "5760e7c534379e9de49df39fba5cfcdf79a10c9746b6a30af400437a998c6d3b",
       "selected_count": 6,
       "skills": [
         {
@@ -52,57 +52,57 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "1315adcfcf16d2df0b2d9eb50b381420685a2c381e8e97cda83f61aff5d43164",
+          "hash": "5e0034fd48aadfa728cba7c4858089861c80a1cfbc2590416192eebf0d6f0fb9",
           "id": "mode/to-ontology",
           "install_name": "to-ontology",
           "path": "skills-unified/01-investment/to-ontology",
           "token_estimate": 581,
-          "tree_sha256": "1315adcfcf16d2df0b2d9eb50b381420685a2c381e8e97cda83f61aff5d43164"
+          "tree_sha256": "5e0034fd48aadfa728cba7c4858089861c80a1cfbc2590416192eebf0d6f0fb9"
         },
         {
           "active_core": false,
           "core": false,
-          "hash": "dc6022d2e018bfda8e6db4dd2b9025246798a18b14f19b3d86183c3f06fbe66e",
+          "hash": "4f26b0642f022625f09575bc68ab5aed11dc9dd36b23790c258a85f5b25d60e8",
           "id": "mode/mx-finsearch",
           "install_name": "MX_FinSearch",
           "path": "skills-unified/01-investment/MX_FinSearch",
           "token_estimate": 573,
-          "tree_sha256": "dc6022d2e018bfda8e6db4dd2b9025246798a18b14f19b3d86183c3f06fbe66e"
+          "tree_sha256": "4f26b0642f022625f09575bc68ab5aed11dc9dd36b23790c258a85f5b25d60e8"
         },
         {
           "active_core": false,
           "core": false,
-          "hash": "3b6946b7d63e6f962245601b8219c98c22db630131c672cbc4aa44d17b40dbc5",
+          "hash": "8a95e25107ba2a1eadea4c0e1cfb6088af73504c010b4210ba3b34764ec64be4",
           "id": "mode/mx-macrodata",
           "install_name": "MX_MacroData",
           "path": "skills-unified/01-investment/MX_MacroData",
           "token_estimate": 921,
-          "tree_sha256": "3b6946b7d63e6f962245601b8219c98c22db630131c672cbc4aa44d17b40dbc5"
+          "tree_sha256": "8a95e25107ba2a1eadea4c0e1cfb6088af73504c010b4210ba3b34764ec64be4"
         },
         {
           "active_core": false,
           "core": false,
-          "hash": "2457b290d660a0b54b41ca8cfb1c1d9ad0ee84c6cd870e9c595c755e9ae478f8",
+          "hash": "4f04ab971d83ff3665c066195879cb35dfdfcf7f975a2f5ca38ddf69881cd237",
           "id": "mode/mx-stockpick",
           "install_name": "MX_StockPick",
           "path": "skills-unified/01-investment/MX_StockPick",
           "token_estimate": 603,
-          "tree_sha256": "2457b290d660a0b54b41ca8cfb1c1d9ad0ee84c6cd870e9c595c755e9ae478f8"
+          "tree_sha256": "4f04ab971d83ff3665c066195879cb35dfdfcf7f975a2f5ca38ddf69881cd237"
         },
         {
           "active_core": false,
           "core": false,
-          "hash": "6e8e395ac48d6cdec67d8b4ec25537643e76177e83a1a869c15fa7c533b3a6ea",
+          "hash": "c1495c14a22f7551b2838bc11afe88a051afd277e99a46fcafab554d23a70c7a",
           "id": "mode/a-share-stock-dossier",
           "install_name": "a-share-stock-dossier",
           "path": "skills-unified/01-investment/a-share-stock-dossier",
           "token_estimate": 1099,
-          "tree_sha256": "6e8e395ac48d6cdec67d8b4ec25537643e76177e83a1a869c15fa7c533b3a6ea"
+          "tree_sha256": "c1495c14a22f7551b2838bc11afe88a051afd277e99a46fcafab554d23a70c7a"
         }
       ],
       "total_tokens": 3822
     }
   },
-  "registry_hash": "c6ebf8f37337aacb324f21b496417423d55516b9801122aaf2fd340244691076",
+  "registry_hash": "a8002d70a14e002ab1848b229649f51cfb0de007b784d9c2361294e98d4e9eed",
   "version": 1
 }
