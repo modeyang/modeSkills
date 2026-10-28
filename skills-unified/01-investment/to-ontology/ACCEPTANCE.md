@@ -45,7 +45,7 @@ git diff --check
 独立代码审查发现 1 个 P0、2 个 P1，已修复并复验：
 
 - **P0 锁文件不可复现**：harness 的树哈希曾包含 gitignored 运行时文件，且 registry hash 序列化绝对路径。现只哈希 git 可见文件（tracked + untracked non-ignored，排除 runtime 目录），registry hash 使用相对路径。`git archive` 干净导出中 `lock check` 与 38 项 harness 测试通过。
-- **P1 任意卡片字段泄漏宿主路径**：公司卡 frontmatter 现在递归拒绝 `/Users/`、`/home/`、盘符等宿主绝对路径，不再只检查 evidence。
+- **P1 任意卡片字段泄漏宿主路径**：公司卡 frontmatter 现在递归拒绝用户主目录前缀、盘符等宿主绝对路径，不再只检查 evidence。
 - **P1 `legacy: true` 绕过校验**：只有 adapter 生成的 legacy 记录可跳过字段校验；用户手写 `legacy: true` 会正常报错，不再出现 validate 通过、build 抛 traceback。
 - **补充回归**：节点 ID 的 segment 必须与节点 ID 第二段一致；`init --name` 会同步重写 root 与节点前缀；`--out` 必须在 ontology 目录内；T3 恢复独立公司/证据断言测试。
 
