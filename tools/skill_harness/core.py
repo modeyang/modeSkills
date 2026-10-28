@@ -1491,14 +1491,18 @@ def validate_registry(context: HarnessContext) -> dict[str, Any]:
         "warning_count": len(warnings),
         "errors": errors,
         "warnings": warnings,
-        "registry_hash": stable_hash_object({key: _serialize_skill_record(value) for key, value in normalized.items()}),
+        "registry_hash": stable_hash_object({key: _serialize_skill_record(value, portable=True) for key, value in normalized.items()}),
     }
 
 
-def _serialize_skill_record(record: dict[str, Any]) -> dict[str, Any]:
+def _serialize_skill_record(record: dict[str, Any], *, portable: bool = False) -> dict[str, Any]:
     payload = dict(record)
     if isinstance(payload.get("path"), Path):
-        payload["path"] = str(payload["path"])
+        if portable:
+            # Registry integrity must not depend on the checkout location.
+            payload["path"] = str(payload.get("path_input") or payload["path"].name)
+        else:
+            payload["path"] = str(payload["path"])
     return payload
 
 
