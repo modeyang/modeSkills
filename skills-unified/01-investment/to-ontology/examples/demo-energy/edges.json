@@ -1,0 +1,1 @@
+{"edges":[{"from":"energy.capture.solar","to":"energy.store.battery","relation":"feeds","confidence":"medium","facets":["medium:electric"]},{"from":"energy.dispatch.manager","to":"energy.store.battery","relation":"uses","confidence":"medium","facets":["scale:site"]}]}
