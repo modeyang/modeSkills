@@ -84,6 +84,9 @@ def main():
         return 1
     if args.command == 'build':
         out = args.out or data['paths']['output'] / 'index.html'
+        if not out.resolve().is_relative_to(Path(args.ontology_dir).resolve()):
+            print('build: --out must be inside the ontology directory', file=sys.stderr)
+            return 2
         try:
             content = render(data, out, manifest)
             out.parent.mkdir(parents=True, exist_ok=True)

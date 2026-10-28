@@ -37,7 +37,7 @@ class CliTest(unittest.TestCase):
 
     def test_build_and_validate(self):
         self.assertEqual(self.run_cli('validate', self.demo).returncode, 0)
-        out = self.base / 'graph.html'
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out, shim=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
@@ -50,7 +50,7 @@ class CliTest(unittest.TestCase):
         self.assertIn('合成', text)
 
     def test_explorer_controls_are_present_in_built_document(self):
-        out = self.base / 'graph.html'
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -78,13 +78,13 @@ class CliTest(unittest.TestCase):
             chrome = str(mac_chrome) if mac_chrome.exists() else None
         if not chrome:
             self.skipTest('Chromium unavailable; run browser assertions in a browser')
-        out = self.base / 'graph.html'
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         assertions = (ROOT / 'tests/browser-assertions.js').read_text()
         text = out.read_text().replace('<head>', "<head><script>window.testErrors=[];window.addEventListener('error',e=>testErrors.push(e.message));window.addEventListener('unhandledrejection',e=>testErrors.push(String(e.reason)))</script>")
         out.write_text(text.replace('</body>', f'<script>{assertions}</script></body>'))
-        wrapper = self.base / 'wrapper.html'
+        wrapper = self.demo / 'dist/wrapper.html'
         wrapper.write_text('<!doctype html><iframe width=390 height=900 src="graph.html#node=demo.sense.vision"></iframe>'
                            '<script>setTimeout(() => document.body.dataset.testResult = '
                            "document.querySelector('iframe').contentDocument.body.dataset.testResult || 'TIMEOUT', 2000)</script>")
@@ -98,7 +98,7 @@ class CliTest(unittest.TestCase):
 
     def test_safe_json(self):
         self.config(lambda d: d['nodes'][0].update(name='</script>\u2028\u2029'))
-        out = self.base / 'graph.html'
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
@@ -120,7 +120,7 @@ class CliTest(unittest.TestCase):
                 shutil.rmtree(self.demo)
                 shutil.copytree(DEMO, self.demo)
                 self.config(edit)
-                out = self.base / 'invalid.html'
+                out = self.demo / 'dist/invalid.html'
                 result = self.run_cli('build', self.demo, '--out', out)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(expected, result.stderr)
@@ -134,8 +134,14 @@ class CliTest(unittest.TestCase):
         self.assertIn('unknown', result.stderr)
         self.assertIn('demo.missing.node', result.stderr)
 
-    def test_company_exposures_and_evidence_in_graph(self):
-        out = self.base / 'graph.html'
+    def test_build_rejects_output_outside_ontology_directory(self):
+        out = self.base / 'outside.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('inside the ontology directory', result.stderr)
+        self.assertFalse(out.exists())
+
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
@@ -158,7 +164,7 @@ class CliTest(unittest.TestCase):
         for replacement in ('../outside.md', '/tmp/outside.md', 'extracted/missing.md'):
             with self.subTest(evidence=replacement):
                 card.write_text(original.replace('extracted/demo-alpha-vision.md', replacement))
-                out = self.base / 'invalid.html'
+                out = self.demo / 'dist/invalid.html'
                 result = self.run_cli('build', self.demo, '--out', out)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('示例感知科技', result.stderr)
@@ -191,7 +197,7 @@ class CliTest(unittest.TestCase):
                                          'missingAssignments', 'invalidEvidence',
                                          'unmigratedCards', 'errors'})
         self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
-        out = self.base / 'graph.html'
+        out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('demo.compute.controller', out.read_text().split('id="coverage-warning"')[1].split('</', 1)[0])
@@ -214,7 +220,8 @@ class CliTest(unittest.TestCase):
                            ('invalidEvidence', '../missing.md')]:
             self.assertIn(value, str(manifest[key]))
         self.assertTrue(manifest['errors'])
-        out = self.base / 'existing.html'
+        out = self.demo / 'dist/existing.html'
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text('previous output')
         self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
         self.assertEqual(out.read_text(), 'previous output')
