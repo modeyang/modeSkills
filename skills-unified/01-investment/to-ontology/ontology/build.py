@@ -1,6 +1,7 @@
 """Render a single offline graph document."""
 import html
 import json
+from pathlib import Path
 
 
 def render(data):
@@ -21,16 +22,17 @@ def render(data):
         for j, node in enumerate(n for n in nodes if n['segment'] == segment['id']):
             positions[node['id']] = (x + w / 2, 85 + j * 110)
     lines = []
-    for edge in edges:
+    for index, edge in enumerate(edges):
         x1, y1 = positions[edge['from']]
         x2, y2 = positions[edge['to']]
-        lines.append(f'<path class="edge" d="M {x1:.1f} {y1:.1f} L {x2:.1f} {y2:.1f}"><title>{escape(edge["from"])} → {escape(edge["to"])}: {escape(edge["relation"])}</title></path>')
+        lines.append(f'<path class="edge" data-edge="{index}" d="M {x1:.1f} {y1:.1f} L {x2:.1f} {y2:.1f}"><title>{escape(edge["from"])} → {escape(edge["to"])}: {escape(edge["relation"])}</title></path>')
     cards = []
     for node in nodes:
         x, y = positions[node['id']]
-        cards.append(f'<g tabindex="0" role="img" aria-label="{escape(node["name"], quote=True)}"><title>{escape(node["summary"])}</title><rect class="node" x="{x-90:.1f}" y="{y-25:.1f}" width="180" height="50" rx="8"/><text class="node-label" x="{x:.1f}" y="{y+5:.1f}" text-anchor="middle">{escape(node["name"])}</text></g>')
+        cards.append(f'<g tabindex="0" role="button" data-node="{escape(node["id"], quote=True)}" aria-pressed="false" aria-label="{escape(node["name"], quote=True)}"><title>{escape(node["summary"])}</title><rect class="node" x="{x-90:.1f}" y="{y-25:.1f}" width="180" height="50" rx="8"/><text class="node-label" x="{x:.1f}" y="{y+5:.1f}" text-anchor="middle">{escape(node["name"])}</text></g>')
+    script = (Path(__file__).resolve().parents[1] / 'assets/explorer.js').read_text(encoding='utf-8')
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(config['title'])}</title>
-<style>body{{font:16px system-ui,sans-serif;color:#172b3a;margin:1.5rem}}.graph{{overflow-x:auto}}svg{{display:block;min-width:800px;width:100%;height:auto}}.lane{{fill:#f2f6f8;stroke:#c4d1d8}}.lane-label{{font-weight:bold;fill:#172b3a}}.edge{{fill:none;stroke:#577381;stroke-width:2}}.node{{fill:white;stroke:#285268;stroke-width:2}}.node-label{{fill:#172b3a}}g:focus .node{{stroke:#b44100;stroke-width:4}}</style></head>
-<body><h1>{escape(config['title'])}</h1><p>{escape(config['subtitle'])}</p><p>静态结构图；市场数据缺失。仅供参考，不构成投资建议。</p><div class="graph" aria-label="产业结构图"><svg viewBox="0 0 {width} {height}" role="img" aria-label="环节、节点和关系">{''.join(lanes)}{''.join(lines)}{''.join(cards)}</svg></div>
-<script type="application/json" id="GRAPH_DATA">{payload}</script></body></html>'''
+<style>body{{font:16px system-ui,sans-serif;color:#172b3a;margin:1.5rem;overflow-wrap:anywhere}}.graph{{overflow-x:auto;max-width:100%}}svg{{display:block;min-width:800px;width:100%;height:auto}}button,input{{font:inherit}}button{{margin:.2rem;cursor:pointer}}button[aria-pressed="true"]{{background:#285268;color:white}}.controls{{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}}.details{{max-width:100%;overflow-wrap:anywhere}}.lane{{fill:#f2f6f8;stroke:#c4d1d8}}.lane-label{{font-weight:bold;fill:#172b3a}}.edge{{fill:none;stroke:#577381;stroke-width:2}}.node{{fill:white;stroke:#285268;stroke-width:2}}.node-label{{fill:#172b3a}}g:focus .node{{stroke:#b44100;stroke-width:4}}</style></head>
+<body><h1>{escape(config['title'])}</h1><p>{escape(config['subtitle'])}</p><p>静态结构图；市场数据缺失。仅供参考，不构成投资建议。</p><label for="search">搜索节点</label> <input id="search" type="search" placeholder="节点 ID 或名称"><div class="controls"><span>环节</span><div id="segment-filters" aria-label="环节筛选"></div><span>关系</span><div id="relation-filters" aria-label="关系筛选"></div></div><div class="controls"><button id="zoom-in" type="button">放大</button><button id="zoom-out" type="button">缩小</button><button id="reset" type="button">重置</button></div><p id="empty-state" hidden>没有匹配的节点，请调整筛选条件。</p><div class="graph" aria-label="产业结构图"><svg id="graph-svg" viewBox="0 0 {width} {height}" role="group" aria-label="环节、节点和关系">{''.join(lanes)}{''.join(lines)}{''.join(cards)}</svg></div>
+<section id="details" class="details" aria-live="polite">选择节点查看详情。</section><script type="application/json" id="GRAPH_DATA">{payload}</script><script>{script}</script></body></html>'''

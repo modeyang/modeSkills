@@ -1,4 +1,5 @@
 import json
+from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,53 @@ class CliTest(unittest.TestCase):
         self.assertNotRegex(text, r'<script[^>]+src=|<link[^>]+href=|https?://')
         self.assertNotIn(str(self.base), text)
         self.assertIn('合成', text)
+
+    def test_explorer_controls_are_present_in_built_document(self):
+        out = self.base / 'graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        class Elements(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.elements = []
+
+            def handle_starttag(self, tag, attrs):
+                self.elements.append((tag, dict(attrs)))
+
+        dom = Elements()
+        dom.feed(out.read_text())
+        ids = {attrs.get('id') for _, attrs in dom.elements}
+        self.assertTrue({'search', 'segment-filters', 'relation-filters',
+                         'empty-state', 'details', 'reset', 'zoom-in', 'zoom-out'} <= ids)
+        nodes = [attrs for tag, attrs in dom.elements if tag == 'g' and 'data-node' in attrs]
+        self.assertEqual(len(nodes), 3)
+        self.assertTrue(all(n.get('role') == 'button' and n.get('tabindex') == '0' for n in nodes))
+
+    def test_browser_explorer(self):
+        chrome = shutil.which('chromium') or shutil.which('google-chrome')
+        if not chrome:
+            mac_chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+            chrome = str(mac_chrome) if mac_chrome.exists() else None
+        if not chrome:
+            self.skipTest('Chromium unavailable; run browser assertions in a browser')
+        out = self.base / 'graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        assertions = (ROOT / 'tests/browser-assertions.js').read_text()
+        text = out.read_text().replace('<head>', "<head><script>window.testErrors=[];window.addEventListener('error',e=>testErrors.push(e.message));window.addEventListener('unhandledrejection',e=>testErrors.push(String(e.reason)))</script>")
+        out.write_text(text.replace('</body>', f'<script>{assertions}</script></body>'))
+        wrapper = self.base / 'wrapper.html'
+        wrapper.write_text('<!doctype html><iframe width=390 height=900 src="graph.html#node=demo.sense.vision"></iframe>'
+                           '<script>setTimeout(() => document.body.dataset.testResult = '
+                           "document.querySelector('iframe').contentDocument.body.dataset.testResult || 'TIMEOUT', 2000)</script>")
+        result = subprocess.run([chrome, '--headless', '--disable-gpu', '--no-sandbox',
+                                 '--hide-scrollbars', '--allow-file-access-from-files', '--window-size=390,900',
+                                 '--virtual-time-budget=3000', '--dump-dom',
+                                 wrapper.as_uri()],
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('data-test-result="PASS"', result.stdout)
 
     def test_safe_json(self):
         self.config(lambda d: d['nodes'][0].update(name='</script>\u2028\u2029'))
