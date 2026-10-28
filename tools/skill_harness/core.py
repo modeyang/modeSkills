@@ -55,8 +55,10 @@ IGNORED_DIR_NAMES = {
     ".omx",
     ".venv",
     "__pycache__",
+    "dist",
     "node_modules",
     "user-data",
+    "workspace",
 }
 SKILL_EVENT_PATH_RE = re.compile(r"(?P<path>[^\s\"']*SKILL\.md)")
 SKILL_ID_RE = re.compile(r"^(?:mode|external)/[a-z0-9][a-z0-9._-]*$")
@@ -898,6 +900,9 @@ def _iter_source_files(skill_dir: Path) -> list[Path]:
     selected: list[Path] = []
     for file_path in sorted(files):
         if file_path.name.startswith(".") or not file_path.is_file():
+            continue
+        relative_parts = file_path.relative_to(skill_dir).parts[:-1]
+        if any(part in IGNORED_DIR_NAMES or part.startswith(".") for part in relative_parts):
             continue
         if file_path.suffix.lower() not in SOURCE_EXTENSIONS and file_path.name not in {"SKILL.md", "skill.json"}:
             continue
