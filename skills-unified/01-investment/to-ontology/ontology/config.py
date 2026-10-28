@@ -23,14 +23,14 @@ def load(directory):
             errors.append(f'{key}: required string')
     if not isinstance(config.get('id'), str) or not SLUG.fullmatch(config['id']):
         errors.append('id: expected slug')
-    if config.get('adapter') != 'generic':
-        errors.append('adapter: expected generic')
+    if config.get('adapter') not in ('generic', 'investrag'):
+        errors.append('adapter: expected generic or investrag')
     root = config.get('root', config.get('id', '').split('-')[0] if isinstance(config.get('id'), str) else '')
     if not isinstance(root, str) or not re.fullmatch(r'[a-z][a-z0-9]*', root):
         errors.append('root: invalid')
         root = ''
-    from .adapters import GenericAdapter
-    adapter = GenericAdapter(directory, config.get('paths'), errors)
+    from .adapters import make_adapter
+    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors)
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)

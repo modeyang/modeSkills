@@ -11,7 +11,7 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 
 第二套合成示例位于 `examples/demo-energy`；参见 [新增行业的最小步骤](ADD-INDUSTRY.md)。
 
-接入其他知识库的路径、字段和错误处理见 [通用 adapter 契约](ADAPTER.md)。
+接入其他知识库的路径、字段和错误处理见 [adapter 契约](ADAPTER.md)；`adapter: investrag` 可复用既有 INVESTRAG 目录与 legacy chain 字段。
 
 从模板创建新的合成本体：
 

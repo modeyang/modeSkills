@@ -1,4 +1,6 @@
-# Generic knowledge-base adapter contract
+# Knowledge-base adapter contract
+
+`adapter:` selects the layout: `generic` for the self-contained layout below, `investrag` for an existing INVESTRAG knowledge base. Both adapters share one entry: the CLI loads the configuration, the adapter resolves paths and records, and `validate`, `build`, and `coverage` consume the same result.
 
 `adapter: generic` reads a standalone knowledge base rooted at the directory passed to the CLI. The root contains `ontology.yaml`; `schema_version: 1`, `id`, `root`, `title`, `subtitle`, `segments`, `facets`, and `nodes` define the graph. See the synthetic fixture in `tests/fixtures/knowledge-base` for an executable example with a layout independent of the demos. No repository-specific directories or scripts are required.
 
@@ -17,7 +19,31 @@ All configured paths must be nonempty relative paths without `..` or backslashes
 
 A company card declares `company_id`, `name`, `ticker`, and `exposures`. Each exposure declares a unique `business_id` within its company, `node`, `role` (`direct` or `adjacent`), `facets`, `commercial` (null, `研发`, `验证`, `试产`, or `在售`), `revenue_disclosed`, a quoted ISO `as_of` date, `verification_status` (`unverified`, `verified`, `disputed`, `outdated`), and `evidence`. Node and facet references must exist in the configuration. Optional legacy `chain_nodes` and `chain_adjacent` must agree with exposures.
 
-The Python interface is `GenericAdapter(directory, paths, errors)`: `paths` holds the safely resolved configured locations; `edges(errors)` returns edge records; `companies(nodes, facets, errors)` returns company records. Errors accumulate as readable messages in the supplied list. Configuration validation, graph rendering, and coverage use those records; coverage categories and their semantics are unchanged. This is a local filesystem adapter, with no network or automatic source extraction.
+The Python interface is `GenericAdapter(directory, paths, errors)`: `paths` holds the safely resolved configured locations; `edges(errors)` returns edge records; `companies(nodes, facets, errors)` returns company records. Errors accumulate as readable messages in the supplied list. Configuration validation, graph rendering, and coverage use those records. This is a local filesystem adapter, with no network or automatic source extraction.
+
+## INVESTRAG adapter
+
+`adapter: investrag` reads an existing INVESTRAG knowledge base rooted at the directory passed to the CLI. `paths` takes the generic keys plus two required directories:
+
+| Field | INVESTRAG location |
+| --- | --- |
+| `sources` | `01_sources/raw` |
+| `source_index` | `01_sources/source_index` |
+| `extracted` | `01_sources/extracted` |
+| `companies` | `02_knowledge/companies` |
+| `concepts` | `02_knowledge/concepts` |
+| `concept` | one concept or ontology Markdown page (documentation only; not parsed) |
+| `edges` | generated edges JSON |
+| `output` | build output directory |
+
+Company cards may sit directly in the companies directory or one level deep (`02_knowledge/companies/<code>_<name>/<code>_<name>.md`). Field mapping: `code` fills `ticker` when `ticker` is absent; `company_id` defaults to the card filename stem; `chain_exposures` is accepted as the business-level list and must equal `exposures` when both are present. `chain_nodes` means direct and `chain_adjacent` means adjacent; when both legacy fields and `exposures` exist, they must name the same nodes per role, otherwise validation fails and names the card and node. `chain_grade` is optional; each key must be a known node already declared by that card, and each value a nonempty grade list.
+
+Legacy-only cards (no `exposures`/`chain_exposures`) stay read-only: their `chain_nodes`/`chain_adjacent` become direct/adjacent records with no evidence, and `coverage` lists their `company_id` under `unmigratedCards`. Cards with neither business exposures nor legacy chain fields are validation errors, so no company disappears silently.
+
+Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, and `errors`.
+
+A synthetic INVESTRAG-layout fixture lives in `tests/fixtures/investrag-kb`; it contains no real company, research, position, or personal data.
+
 
 From the skill directory, try the fixture (copy it first to keep generated output out of the source tree):
 

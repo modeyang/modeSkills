@@ -1,0 +1,5 @@
+{"edges": [
+  {"from": "ssb.mat.powder", "to": "ssb.mat.sulfide", "relation": "processed_into", "confidence": "medium", "facets": ["route:sulfide"]},
+  {"from": "ssb.mat.sulfide", "to": "ssb.cell.stack", "relation": "feeds", "confidence": "medium", "facets": []},
+  {"from": "ssb.equip.sinter", "to": "ssb.cell.stack", "relation": "feeds", "confidence": "low", "facets": []}
+]}
