@@ -1,0 +1,25 @@
+schema_version: 1
+id: demo-energy
+root: energy
+title: 合成示例：储能系统
+subtitle: 结构关系可视化 · 合成数据
+adapter: generic
+segments:
+  - {id: capture, label: 能量获取, short: 获取}
+  - {id: store, label: 能量储存, short: 储存}
+  - {id: dispatch, label: 能量调度, short: 调度}
+facets:
+  - {id: 'medium:electric', label: 电能}
+  - {id: 'medium:heat', label: 热能}
+  - {id: 'scale:site', label: 场站级}
+nodes:
+  - {id: energy.capture.solar, name: 光能采集, segment: capture, summary: 合成的能量输入, bottleneck: 输入波动, facets: ['medium:electric']}
+  - {id: energy.store.battery, name: 电池储存, segment: store, summary: 合成的电能储存, bottleneck: 循环寿命, facets: ['medium:electric', 'scale:site']}
+  - {id: energy.dispatch.manager, name: 调度管理, segment: dispatch, summary: 合成的能量调度, bottleneck: 响应速度, facets: ['scale:site']}
+paths:
+  sources: sources
+  extracted: extracted
+  companies: companies
+  output: dist
+  concept: concept.md
+  edges: edges.json
