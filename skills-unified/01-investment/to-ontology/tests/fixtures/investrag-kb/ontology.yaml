@@ -1,0 +1,27 @@
+schema_version: 1
+id: demo-ssb
+root: ssb
+title: 合成示例：固态电池材料与设备
+subtitle: 合成数据 · INVESTRAG adapter
+adapter: investrag
+segments:
+  - {id: mat, label: 材料, short: 材料}
+  - {id: equip, label: 设备, short: 设备}
+  - {id: cell, label: 电芯, short: 电芯}
+facets:
+  - {id: route:sulfide, label: 硫化物路线}
+  - {id: route:oxide, label: 氧化物路线}
+nodes:
+  - {id: ssb.mat.powder, name: 正极粉末, segment: mat, summary: 合成示例正极粉末, bottleneck: 粒度一致性, facets: [route:sulfide]}
+  - {id: ssb.mat.sulfide, name: 硫化物电解质, segment: mat, summary: 合成示例硫化物电解质, bottleneck: 空气稳定性, facets: [route:sulfide]}
+  - {id: ssb.equip.sinter, name: 烧结设备, segment: equip, summary: 合成示例烧结设备, bottleneck: 温区均匀性, facets: []}
+  - {id: ssb.cell.stack, name: 电芯叠片, segment: cell, summary: 合成示例叠片工序, bottleneck: 界面阻抗, facets: [route:oxide]}
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_合成固态电池本体.md
+  edges: 02_knowledge/_generated/edges.json
+  output: dist

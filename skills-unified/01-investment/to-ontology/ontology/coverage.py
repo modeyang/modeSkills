@@ -3,12 +3,15 @@
 
 def coverage(data, errors):
     result = {key: [] for key in ('unmappedNodes', 'unresolved', 'staleAssignments',
-                                  'missingAssignments', 'invalidEvidence', 'errors')}
+                                  'missingAssignments', 'invalidEvidence', 'unmigratedCards',
+                                  'errors')}
     result['errors'] = errors
     result['unresolved'] = [error for error in errors if 'unknown node' in error]
     result['invalidEvidence'] = [error for error in errors if '.evidence:' in error]
     if not data:
         return result
+    result['unmigratedCards'] = [company.get('company_id') for company in data['companies']
+                                 if company.get('legacy_only')]
     mapped = set()
     for company in data['companies']:
         exposures = company.get('exposures')

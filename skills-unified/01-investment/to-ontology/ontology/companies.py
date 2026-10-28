@@ -1,4 +1,4 @@
-"""Read and validate generic company cards and business exposures."""
+"""Read and validate company cards and business exposures."""
 from datetime import date
 from pathlib import Path, PureWindowsPath
 
@@ -7,13 +7,14 @@ import yaml
 from .config import check_facets
 
 
-def load_companies(directory, path, nodes, facets, errors):
+def load_companies(directory, path, nodes, facets, errors, cards=None,
+                   allow_legacy=False, normalize=None):
     companies = []
     ids = set()
     if not path.is_dir():
         errors.append('paths.companies: directory missing')
         return companies
-    for card in sorted(path.glob('*.md')):
+    for card in cards if cards is not None else sorted(path.glob('*.md')):
         if not card.resolve().is_relative_to(directory.resolve()):
             errors.append(f'{card.name}: company card escapes ontology directory')
             continue
@@ -28,6 +29,8 @@ def load_companies(directory, path, nodes, facets, errors):
         except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
             errors.append(f'{card.name}: {exc}')
             continue
+        if normalize:
+            normalize(company, card, errors)
         label = f'{card.name} ({company.get("name", "company")})'
         for field in ('company_id', 'name', 'ticker'):
             if not isinstance(company.get(field), str) or not company[field].strip():
@@ -38,11 +41,16 @@ def load_companies(directory, path, nodes, facets, errors):
                 errors.append(f'{label}.company_id: duplicate {ident}')
             ids.add(ident)
         exposures = company.get('exposures')
+        if exposures is None and allow_legacy and ('chain_nodes' in company or 'chain_adjacent' in company):
+            exposures = legacy_exposures(company, label, errors)
+            company['legacy_only'] = True
         if not isinstance(exposures, list):
-            errors.append(f'{label}.exposures: expected list')
+            errors.append(f'{label}.exposures: expected list'
+                          + ('; add business exposures or legacy chain fields' if allow_legacy else ''))
             exposures = []
         business_ids = set()
-        assignments = {'direct': set(), 'adjacent': set()}
+        assigned = {'direct': set(), 'adjacent': set()}
+        declared = set()
         for i, exposure in enumerate(exposures):
             if not isinstance(exposure, dict):
                 errors.append(f'{label}.exposures[{i}]: expected mapping')
@@ -56,12 +64,16 @@ def load_companies(directory, path, nodes, facets, errors):
                 business_ids.add(business_id)
             if not isinstance(node, str) or node not in nodes:
                 errors.append(f'{context}.node: unknown node')
+            if isinstance(node, str):
+                declared.add(node)
             role = exposure.get('role')
             if role not in ('direct', 'adjacent'):
                 errors.append(f'{context}.role: expected direct or adjacent')
             elif isinstance(node, str):
-                assignments[role].add(node)
+                assigned[role].add(node)
             check_facets(exposure, context, facets, errors)
+            if exposure.get('legacy'):
+                continue
             if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
                 errors.append(f'{context}.commercial: invalid')
             if not isinstance(exposure.get('revenue_disclosed'), str) or not exposure['revenue_disclosed'].strip():
@@ -85,13 +97,52 @@ def load_companies(directory, path, nodes, facets, errors):
                     or not (directory / value).resolve().is_relative_to(directory.resolve())
                     or not (directory / value).is_file()):
                     errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
-        for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
-            if field in company:
-                values = company[field]
-                if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
-                    errors.append(f'{label}.{field}: expected node list')
-                else:
-                    for node in sorted(set(values) ^ assignments[role]):
-                        errors.append(f'{label} node {node}: {field} disagrees with exposures')
+        if not company.get('legacy_only'):
+            for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
+                if field in company:
+                    values = company[field]
+                    if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+                        errors.append(f'{label}.{field}: expected node list')
+                    else:
+                        for node in sorted(set(values) ^ assigned[role]):
+                            errors.append(f'{label} node {node}: {field} disagrees with exposures')
+        validate_chain_grade(company, label, nodes, declared, errors)
+        company['exposures'] = exposures
         companies.append(company)
     return companies
+
+
+def legacy_exposures(company, label, errors):
+    """Read-only view of legacy chain fields; coverage reports the card as unmigrated."""
+    records = []
+    company_id = company.get('company_id', 'legacy')
+    for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
+        values = company.get(field)
+        if values is None:
+            continue
+        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+            errors.append(f'{label}.{field}: expected node list')
+            continue
+        for node in values:
+            records.append({'business_id': f'{company_id}:{node}', 'node': node, 'role': role,
+                            'facets': [], 'commercial': None, 'revenue_disclosed': '未知',
+                            'as_of': None, 'verification_status': 'unverified',
+                            'evidence': [], 'legacy': True})
+    return records
+
+
+def validate_chain_grade(company, label, nodes, declared, errors):
+    grades = company.get('chain_grade')
+    if grades is None:
+        return
+    if not isinstance(grades, dict):
+        errors.append(f'{label}.chain_grade: expected mapping of node ids to grade lists')
+        return
+    for node, values in grades.items():
+        context = f'{label} node {node}'
+        if not isinstance(node, str) or node not in nodes:
+            errors.append(f'{context}.chain_grade: unknown node')
+        elif node not in declared:
+            errors.append(f'{context}.chain_grade: not declared in chain_nodes, chain_adjacent, or exposures')
+        if not isinstance(values, list) or not values or any(not isinstance(v, str) or not v.strip() for v in values):
+            errors.append(f'{context}.chain_grade: expected nonempty grade list')

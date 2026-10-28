@@ -188,7 +188,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = json.loads(result.stdout)
         self.assertEqual(set(manifest), {'unmappedNodes', 'unresolved', 'staleAssignments',
-                                         'missingAssignments', 'invalidEvidence', 'errors'})
+                                         'missingAssignments', 'invalidEvidence',
+                                         'unmigratedCards', 'errors'})
         self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
         out = self.base / 'graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
