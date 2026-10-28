@@ -44,14 +44,13 @@ Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`,
 
 A synthetic INVESTRAG-layout fixture lives in `tests/fixtures/investrag-kb`; it contains no real company, research, position, or personal data.
 
-
-From the skill directory, try the fixture (copy it first to keep generated output out of the source tree):
+From the skill directory, try a fixture (copy it first to keep generated output out of the source tree):
 
 ```sh
-cp -R tests/fixtures/knowledge-base /tmp/ontology-kb
-uv run --with pyyaml python -m ontology.cli validate /tmp/ontology-kb
-uv run --with pyyaml python -m ontology.cli coverage /tmp/ontology-kb --json
-uv run --with pyyaml python -m ontology.cli build /tmp/ontology-kb
+cp -R tests/fixtures/knowledge-base "$TMPDIR/ontology-kb"
+uv run --with pyyaml python -m ontology.cli validate "$TMPDIR/ontology-kb"
+uv run --with pyyaml python -m ontology.cli coverage "$TMPDIR/ontology-kb" --json
+uv run --with pyyaml python -m ontology.cli build "$TMPDIR/ontology-kb"
 ```
 
 If a path error occurs, create the named file/directory or correct its `paths` entry. If an evidence error names a card and path, restore the evidence file or update the exposure; paths outside the root are rejected, including escaping symlinks. Validation errors prevent a build from writing output.

@@ -31,7 +31,7 @@ class InvestragAdapterTest(unittest.TestCase):
                               text=True, capture_output=True)
 
     def build(self):
-        out = self.base / 'graph.html'
+        out = self.kb / 'dist/graph.html'
         result = self.cli('build', self.kb, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
@@ -104,7 +104,7 @@ class InvestragAdapterTest(unittest.TestCase):
         manifest = json.loads(report.stdout)
         self.assertIn('ssb.mat.sulfide', str(manifest['staleAssignments']))
         self.assertIn('ssb.mat.powder', str(manifest['missingAssignments']))
-        out = self.base / 'graph.html'
+        out = self.kb / 'dist/graph.html'
         self.assertEqual(self.cli('build', self.kb, '--out', out).returncode, 1)
         self.assertFalse(out.exists())
 
