@@ -15,24 +15,6 @@
   },
   "entries": [
     {
-      "id": "mode/mx-findata",
-      "kind": "skill",
-      "load_policy": "on_demand",
-      "metadata": {
-        "category": "01-investment",
-        "display_name": "MX_FinData",
-        "skill_name": "MX_FinData"
-      },
-      "metadata_hash": "sha256:0deea274a06c174fbea74ce5b9ecf5cf0ca77cc61ac5dc84d3eb10da7e1ef567",
-      "source": {
-        "path": "skills-unified/01-investment/MX_FinData/SKILL.md",
-        "type": "local"
-      },
-      "status": "active",
-      "trust": "first_party",
-      "version": "0.0.0+local"
-    },
-    {
       "id": "mode/mx-finsearch",
       "kind": "skill",
       "load_policy": "on_demand",
@@ -195,22 +177,31 @@
       "version": "0.0.0+local"
     },
     {
-      "id": "mode/bilibili-parser",
+      "id": "mode/to-ontology",
       "kind": "skill",
       "load_policy": "on_demand",
       "metadata": {
-        "category": "02-content-extraction",
-        "display_name": "bilibili-parser",
-        "skill_name": "bilibili-parser"
+        "category": "01-investment",
+        "display_name": "to-ontology",
+        "skill_name": "to-ontology"
       },
-      "metadata_hash": "sha256:5a4ec2bbc0b9ceb3c326626c87c2a38409460f2e80c973a493c8440c36cf8635",
+      "metadata_hash": "sha256:612536c91e4425c55627244986bbacafc8a1461dce8f6f0a931d371be8165e67",
       "source": {
-        "path": "skills-unified/02-content-extraction/bilibili-parser/SKILL.md",
+        "path": "skills-unified/01-investment/to-ontology",
         "type": "local"
       },
       "status": "active",
       "trust": "first_party",
-      "version": "0.0.0+local"
+      "version": "0.1.0",
+      "description": "产业链本体图谱：构建、扩展或审核产业本体，生成或更新离线图谱。",
+      "license": "MIT",
+      "tags": ["investment", "industry-ontology", "visualization"],
+      "external_commands": [
+        "python3 -m ontology.cli init <target-dir> --name <slug> --title <title>",
+        "python3 -m ontology.cli validate <ontology-dir>",
+        "python3 -m ontology.cli build <ontology-dir>",
+        "python3 -m ontology.cli coverage <ontology-dir>"
+      ]
     },
     {
       "id": "mode/douyin-monitor",
