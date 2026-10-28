@@ -84,7 +84,7 @@ def load_companies(directory, path, nodes, facets, errors):
                     or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
                     or not (directory / value).resolve().is_relative_to(directory.resolve())
                     or not (directory / value).is_file()):
-                    errors.append(f'{context}.evidence: invalid or missing {value}')
+                    errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
         for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
             if field in company:
                 values = company[field]
