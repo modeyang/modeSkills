@@ -5,7 +5,7 @@
     "agent/default"
   ],
   "include_skills": [
-    "mode/mx-findata",
+    "mode/to-ontology",
     "mode/mx-finsearch",
     "mode/mx-macrodata",
     "mode/mx-stockpick",
