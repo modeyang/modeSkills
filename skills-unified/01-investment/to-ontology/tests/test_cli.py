@@ -134,6 +134,49 @@ class CliTest(unittest.TestCase):
         self.assertIn('unknown', result.stderr)
         self.assertIn('demo.missing.node', result.stderr)
 
+    def test_company_exposures_and_evidence_in_graph(self):
+        out = self.base / 'graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = out.read_text()
+        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        companies = graph['companies']
+        self.assertEqual({c['name'] for c in companies}, {'示例感知科技', '示例系统公司'})
+        exposures = [e for c in companies for e in c['exposures']]
+        self.assertEqual({e['role'] for e in exposures}, {'direct', 'adjacent'})
+        self.assertGreaterEqual(sum(e['node'] == 'demo.sense.vision' for e in exposures), 2)
+        self.assertFalse(any(e['node'] == 'demo.act.motion' for e in exposures))
+        self.assertTrue(all(e['node'] in {n['id'] for n in graph['nodes']} for e in exposures))
+        for exposure in exposures:
+            for link in exposure['evidence']:
+                self.assertTrue((out.parent / link).is_file(), link)
+        self.assertIn('extracted/demo-alpha-vision.md', text)
+
+    def test_invalid_evidence_and_reconciliation(self):
+        card = self.demo / 'companies/alpha.md'
+        original = card.read_text()
+        for replacement in ('../outside.md', '/tmp/outside.md', 'extracted/missing.md'):
+            with self.subTest(evidence=replacement):
+                card.write_text(original.replace('extracted/demo-alpha-vision.md', replacement))
+                out = self.base / 'invalid.html'
+                result = self.run_cli('build', self.demo, '--out', out)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('示例感知科技', result.stderr)
+                self.assertIn('evidence', result.stderr)
+                self.assertFalse(out.exists())
+        outside = self.base / 'outside.md'
+        outside.write_text('outside')
+        (self.demo / 'extracted/escape.md').symlink_to(outside)
+        card.write_text(original.replace('extracted/demo-alpha-vision.md', 'extracted/escape.md'))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('evidence', result.stderr)
+        card.write_text(original.replace('chain_nodes: [demo.sense.vision]', 'chain_nodes: [demo.compute.controller]'))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for value in ('示例感知科技', 'demo.sense.vision', 'chain_nodes'):
+            self.assertIn(value, result.stderr)
+
     def test_usage_and_missing_input(self):
         self.assertEqual(self.run_cli('--help').returncode, 0)
         self.assertEqual(self.run_cli('build').returncode, 2)

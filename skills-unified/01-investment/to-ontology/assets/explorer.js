@@ -44,6 +44,20 @@
     add('下游', graph.edges.filter(edge => edge.from === node.id).map(edge => `${label(edge.to)} (${edge.relation})`).join('、'));
     add('卡点', node.bottleneck);
     add('Facet', node.facets.map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、'));
+    const exposures = graph.companies.flatMap(company => company.exposures.filter(exposure => exposure.node === node.id).map(exposure => ({company, exposure})));
+    if (!exposures.length) { add('公司覆盖缺口', '暂无公司业务映射'); return; }
+    const heading = document.createElement('h3'); heading.textContent = '公司业务'; panel.append(heading);
+    exposures.forEach(({company, exposure}) => {
+      const p = document.createElement('p');
+      const badge = document.createElement('span');
+      badge.className = `badge ${exposure.role}`;
+      badge.textContent = exposure.role === 'direct' ? '直接业务' : '相邻业务';
+      p.append(badge, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of} · ${exposure.verification_status} `));
+      exposure.evidence.forEach((path, i) => {
+        const link = document.createElement('a'); link.href = path; link.textContent = `证据 ${i + 1}`; p.append(link, ' ');
+      });
+      panel.append(p);
+    });
   }
   function render() {
     const query = $('search').value.trim().toLocaleLowerCase();
