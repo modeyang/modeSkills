@@ -24,7 +24,7 @@ def main():
     if args.command == 'build':
         out = args.out or data['paths']['output'] / 'index.html'
         try:
-            content = render(data)
+            content = render(data, out)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(content, encoding='utf-8')
         except OSError as exc:

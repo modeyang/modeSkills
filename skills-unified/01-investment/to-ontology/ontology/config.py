@@ -102,7 +102,9 @@ def load(directory):
         if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in ('high', 'medium', 'low'):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
-    return {'config': config, 'edges': edges, 'paths': safe_paths}, errors
+    from .companies import load_companies
+    companies = load_companies(directory, safe_paths['companies'], collections['nodes'], collections['facets'], errors) if 'companies' in safe_paths else []
+    return {'config': config, 'edges': edges, 'paths': safe_paths, 'companies': companies, 'directory': directory}, errors
 
 
 def check_facets(item, label, known, errors):
