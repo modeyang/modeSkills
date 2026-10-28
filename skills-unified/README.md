@@ -35,6 +35,7 @@
 | [stock-txapi](./01-investment/stock-txapi) | 腾讯股票API封装 - 提供实时行情、K线、资金流向、龙虎榜等数据 |
 | [stock_analysis_skill](./01-investment/stock_analysis_skill) | 暂无描述 |
 | [technical-analysis](./01-investment/technical-analysis) | Calculates technical indicators (MACD, RSI, Bollinger Bands, etc.) from market data. Invoke when user wants to analyze price trends, find trading signals, or perform technical analysis on stock data. |
+| [to-ontology](./01-investment/to-ontology/README.md) | 产业链本体图谱：构建、扩展、审核本体并生成离线图谱；静态结构，不含行情或投资建议。 |
 | [trade](./01-investment/trade) | 记录交易操作。当用户说"买了"、"卖了"、"加仓"、"减仓"、"清仓"、"今天没操作"、"记录交易"时使用此skill。 |
 | [xtdata](./01-investment/xtdata) | 专门用于 XtQuant 平台行情数据获取、历史数据下载和基础信息查询的技能。 |
 | [xtquant](./01-investment/xtquant) | 迅投 XtQuant Python SDK 交易技能，用于 A 股/期货的程序化交易、资产查询与订单管理。 |

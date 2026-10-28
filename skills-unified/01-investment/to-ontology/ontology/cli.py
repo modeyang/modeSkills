@@ -1,0 +1,124 @@
+"""CLI for validating and building an offline ontology graph."""
+import argparse
+import json
+import os
+import tempfile
+from pathlib import Path
+import sys
+
+import yaml
+
+from .build import render
+from .config import SLUG, load
+from .coverage import coverage
+
+
+def scaffold(target, name, title, force):
+    if not SLUG.fullmatch(name) or not title.strip():
+        print('init: name must be a slug and title must not be empty', file=sys.stderr)
+        return 2
+    templates = Path(__file__).resolve().parents[1] / 'assets' / 'templates'
+    files = {'ontology.yaml': 'ontology.yaml', 'concept.md': 'concept.md',
+             'edges.json': 'edges.json', 'company.md': 'companies/example.md',
+             'sources/source-index.md': 'sources/source-index.md',
+             'extracted/demo-alpha-vision.md': 'extracted/demo-alpha-vision.md'}
+    try:
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError('target must be a directory, not a symlink')
+        if target.exists() and any(target.iterdir()) and not force:
+            raise ValueError('target is non-empty; use --force to merge without overwriting')
+        for relative in (*files.values(), 'dist'):
+            path = target / relative
+            while path != target:
+                if path.is_symlink():
+                    raise ValueError(f'symlink in target: {path}')
+                path = path.parent
+        config = yaml.safe_load((templates / 'ontology.yaml').read_text(encoding='utf-8'))
+        root = name.split('-', 1)[0]
+        config.update(id=name, title=title, root=root)
+        config = _reroot(config, root)
+        for source, relative in files.items():
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            content = (yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+                       if source == 'ontology.yaml' else
+                       (templates / source).read_text(encoding='utf-8').replace('demo.', root + '.'))
+            try:
+                with path.open('x', encoding='utf-8') as output:
+                    output.write(content)
+            except FileExistsError:
+                if not force or not path.is_file():
+                    raise
+        (target / 'dist').mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f'init: {exc}', file=sys.stderr)
+        return 2
+    print(f'Initialized {target}')
+    return 0
+
+
+def _reroot(value, root):
+    if isinstance(value, dict):
+        return {key: _reroot(child, root) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_reroot(child, root) for child in value]
+    if isinstance(value, str):
+        return value.replace('demo.', root + '.')
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Build an offline ontology graph')
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('validate', 'build', 'coverage'):
+        command = commands.add_parser(name)
+        command.add_argument('ontology_dir', type=Path)
+        if name == 'coverage':
+            command.add_argument('--json', action='store_true')
+        if name == 'build':
+            command.add_argument('--out', type=Path)
+    init = commands.add_parser('init', help='scaffold a synthetic ontology')
+    init.add_argument('target', type=Path)
+    init.add_argument('--name', required=True, help='ontology slug')
+    init.add_argument('--title', required=True)
+    init.add_argument('--force', action='store_true', help='merge without overwriting existing files')
+    args = parser.parse_args()
+    if args.command == 'init':
+        return scaffold(args.target, args.name, args.title, args.force)
+    data, errors = load(args.ontology_dir)
+    manifest = coverage(data, errors)
+    if args.command == 'coverage':
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 1 if errors else 0
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    if args.command == 'build':
+        out = args.out or data['paths']['output'] / 'index.html'
+        if not out.resolve().is_relative_to(Path(args.ontology_dir).resolve()):
+            print('build: --out must be inside the ontology directory', file=sys.stderr)
+            return 2
+        try:
+            content = render(data, out, manifest)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=out.parent, delete=False) as f:
+                    temporary = f.name
+                    f.write(content)
+                os.replace(temporary, out)
+            finally:
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
+        except OSError as exc:
+            print(f'build: {exc}', file=sys.stderr)
+            return 2
+        print(f'Built {out}')
+    else:
+        print('Valid ontology')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

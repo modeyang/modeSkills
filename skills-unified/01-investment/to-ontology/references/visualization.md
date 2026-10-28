@@ -1,0 +1,64 @@
+# 可视化参考：离线图谱产物契约
+
+`build` 产出一个自包含 HTML。本文件写清产物必须满足什么、为什么，以及验收时怎么查。方法部分见 [method.md](method.md)。
+
+## 产物形态
+
+- 一个文件，默认 `<paths.output>/index.html`，可用 `build --out <file>` 改路径；输出必须位于本体目录内，避免证据链接暴露宿主目录。
+- `file://` 直接可打开：无外部 `<script src>`、`<link href>`、字体、CDN，全部内联。
+- 图谱数据内嵌在 `<script type="application/json" id="GRAPH_DATA">` 中，渲染脚本读它，不额外请求。
+- 同一份输入重复构建，图数据语义一致（可 diff payload）。
+
+## 图面结构
+
+| 元素 | 实现要求 |
+| --- | --- |
+| 环节 | 每个 `segment` 一条泳道（`rect.lane` + 标签） |
+| 节点 | 每个节点一个 `<g tabindex="0" role="button" data-node>`，`aria-label` 为节点名 |
+| 关系 | `<path class="edge">`，`<title>` 说明 `from → to: relation` |
+| 公司徽标 | 直接业务与相邻业务不同徽标（`badge direct` / `badge adjacent`），不合并成一行 |
+| 缺口 | 未映射节点或未解析引用出现在顶部覆盖警告（`role="alert"`） |
+| 详情面板 | 节点 ID、定义、上游、下游、卡点、facet、挂载公司与证据链接 |
+
+静态结构图不含行情；页面固定写明「静态结构图；市场数据缺失」与非投资建议声明。
+
+## 交互
+
+- 搜索：匹配节点 ID 与名称，实时过滤；无结果时显示空态提示。
+- 环节筛选与关系筛选可组合；「全部」复位到无筛选。
+- 点击或 Enter/Space 选中节点；选中态用 `aria-pressed` 表达，并有可见焦点样式。
+- 缩放 0.5×–2×，重置按钮同时复位搜索、筛选、缩放与选中。
+- URL hash 保存选中节点（`#node=<id>`）；刷新、前进、后退后状态一致。
+
+Facet 目前只在详情面板逐项展示（用于多维比较），没有独立的 facet 筛选控件；需要按 facet 过滤时先在 `segments` 或节点命名上表达，或按 [method.md](method.md) 第 6 节约定新增控件。
+
+## 安全
+
+- 证据链接只能是本体目录内的相对路径；`..`、反斜杠、绝对路径、逃逸 symlink 在校验期拒绝。
+- 输出中不出现宿主机绝对路径（用户名、临时目录、仓库绝对路径）。
+- JSON 内嵌前转义 `<`、`\u2028`、`\u2029`，避免提前闭合脚本或断行注入。
+- 证据链接按输出文件位置计算相对路径，因此图谱与证据文件要一起移动；输出目录放在本体内部（默认 `paths.output`），否则相对的向上跳转会把本机目录名写进产物。
+
+## 响应式与可访问性
+
+- 390px 视口不出现横向溢出（图区可横向滚动，页面本身不滚动出界）。
+- 正文 16px 起、对比度合规、`lang="zh-CN"`、标题层级正确。
+- 键盘可达：筛选按钮、节点、缩放与重置都能用键盘操作。
+- 详情面板 `aria-live="polite"`，选中变化可被读屏感知。
+
+## 本地验收命令
+
+```sh
+# 构建两套示例
+uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
+uv run --with pyyaml python -m ontology.cli build examples/demo-energy
+
+# 无外部资源、无绝对路径
+grep -nE '<script[^>]+src=|<link[^>]+href=|https?://' examples/*/dist/index.html
+grep -nE '/Us[e]rs/|/ho[m]e/|/tm[p]/' examples/*/dist/index.html
+
+# 覆盖缺口
+uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --json
+```
+
+浏览器级断言（筛选、重置、hash 恢复、零脚本错误、390px 视口）由 `tests/browser-assertions.js` 在 Chromium 中执行；无 Chromium 时该用例自动跳过，用 `scripts/acceptance.py` 做静态替代检查。
