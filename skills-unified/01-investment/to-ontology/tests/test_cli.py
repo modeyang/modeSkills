@@ -177,6 +177,71 @@ class CliTest(unittest.TestCase):
         for value in ('示例感知科技', 'demo.sense.vision', 'chain_nodes'):
             self.assertIn(value, result.stderr)
 
+    def test_coverage_warns_when_successful_build_has_missing_mapping(self):
+        card = self.demo / 'companies/alpha.md'
+        parts = card.read_text().split('---', 2)
+        company = yaml.safe_load(parts[1])
+        company['chain_adjacent'] = []
+        company['exposures'] = [e for e in company['exposures'] if e['node'] != 'demo.compute.controller']
+        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+        result = self.run_cli('coverage', self.demo, '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads(result.stdout)
+        self.assertEqual(set(manifest), {'unmappedNodes', 'unresolved', 'staleAssignments',
+                                         'missingAssignments', 'invalidEvidence', 'errors'})
+        self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
+        out = self.base / 'graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('demo.compute.controller', out.read_text().split('id="coverage-warning"')[1].split('</', 1)[0])
+
+    def test_coverage_distinguishes_invalid_references_and_assignments(self):
+        card = self.demo / 'companies/alpha.md'
+        text = card.read_text().replace('chain_nodes: [demo.sense.vision]', 'chain_nodes: [demo.act.motion]')
+        text = text.replace('extracted/demo-alpha-vision.md', '../missing.md')
+        card.write_text(text)
+        edges = self.demo / 'edges.json'
+        data = json.loads(edges.read_text())
+        data['edges'][0]['to'] = 'demo.missing.node'
+        edges.write_text(json.dumps(data))
+        result = self.run_cli('coverage', self.demo, '--json')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        manifest = json.loads(result.stdout)
+        for key, value in [('unresolved', 'demo.missing.node'),
+                           ('staleAssignments', 'demo.act.motion'),
+                           ('missingAssignments', 'demo.sense.vision'),
+                           ('invalidEvidence', '../missing.md')]:
+            self.assertIn(value, str(manifest[key]))
+        self.assertTrue(manifest['errors'])
+        out = self.base / 'existing.html'
+        out.write_text('previous output')
+        self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
+        self.assertEqual(out.read_text(), 'previous output')
+
+    def test_validate_errors_identify_objects(self):
+        for edit, expected in [
+            (lambda d: d['nodes'].append(d['nodes'][0]), 'demo.sense.vision'),
+            (lambda d: d['paths'].pop('companies'), 'paths.companies'),
+            (lambda d: d['paths'].update(companies='../escape'), 'paths.companies'),
+        ]:
+            with self.subTest(expected=expected):
+                shutil.rmtree(self.demo)
+                shutil.copytree(DEMO, self.demo)
+                self.config(edit)
+                result = self.run_cli('validate', self.demo)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr)
+        shutil.rmtree(self.demo)
+        shutil.copytree(DEMO, self.demo)
+        edges = self.demo / 'edges.json'
+        data = json.loads(edges.read_text())
+        data['edges'][0]['relation'] = 'bad-relation'
+        edges.write_text(json.dumps(data))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('edges[0]', result.stderr)
+        self.assertIn('bad-relation', result.stderr)
+
     def test_usage_and_missing_input(self):
         self.assertEqual(self.run_cli('--help').returncode, 0)
         self.assertEqual(self.run_cli('build').returncode, 2)
