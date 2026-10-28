@@ -49,6 +49,22 @@ class CliTest(unittest.TestCase):
         self.assertNotIn(str(self.base), text)
         self.assertIn('合成', text)
 
+    def test_company_exposures_and_evidence_in_graph(self):
+        out = self.demo / 'dist/graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = out.read_text()
+        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        companies = graph['companies']
+        self.assertEqual({c['name'] for c in companies}, {'示例感知科技', '示例系统公司'})
+        exposures = [e for c in companies for e in c['exposures']]
+        self.assertEqual({e['role'] for e in exposures}, {'direct', 'adjacent'})
+        self.assertGreaterEqual(sum(e['node'] == 'demo.sense.vision' for e in exposures), 2)
+        self.assertFalse(any(e['node'] == 'demo.act.motion' for e in exposures))
+        for exposure in exposures:
+            for link in exposure['evidence']:
+                self.assertTrue((out.parent / link).is_file(), link)
+
     def test_explorer_controls_are_present_in_built_document(self):
         out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
