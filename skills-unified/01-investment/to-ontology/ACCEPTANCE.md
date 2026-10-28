@@ -12,8 +12,8 @@
 | [#9](https://github.com/modeyang/modeSkills/issues/9) T6 | 通用 adapter | 通过 | [references/adapters.md](references/adapters.md) 与 `tests/fixtures/knowledge-base`；`tests/test_generic_adapter.py` 验证临时知识库构建、coverage、重复构建一致和路径错误。 |
 | [#10](https://github.com/modeyang/modeSkills/issues/10) T7 | INVESTRAG adapter | 通过 | `tests/test_investrag_adapter.py` 覆盖 legacy-only、双写一致与冲突、direct/adjacent、证据及共享 CLI；fixture 为合成数据。 |
 | [#11](https://github.com/modeyang/modeSkills/issues/11) T8 | `init` | 通过 | `test_init_empty_then_validate_and_build`、`test_init_refusal_and_safe_force_repeat`、`test_init_rejects_invalid_slug_and_symlink_escape`；模板含合成来源、证据与免责声明。 |
-| [#12](https://github.com/modeyang/modeSkills/issues/12) T9 | 注册与安装计划 | 待最终检查 | `tests/skill_harness/test_to_ontology_registration.py` 检查 registry、lock、deploy plan 与缺失注册；根目录运行 `registry validate`、`lock check` 与 harness 全套测试。 |
-| [#13](https://github.com/modeyang/modeSkills/issues/13) T10 | 发布包、CI | 待最终检查 | [QUICKSTART.md](QUICKSTART.md)、[LIMITATIONS.md](LIMITATIONS.md)、[DATA-NOTICE.md](DATA-NOTICE.md)、四份 `references/`、本表、CI；`scripts/acceptance.py` 校验文档、两 demo、coverage、HTML 安全与免责声明。 |
+| [#12](https://github.com/modeyang/modeSkills/issues/12) T9 | 注册与安装计划 | 通过 | `tests/skill_harness/test_to_ontology_registration.py` 检查 registry、lock、deploy plan 与缺失注册；本次运行：harness 38 测试全绿，`registry validate` ok、`lock check` diff_count 0（lockfile 在本轮重新生成）。 |
+| [#13](https://github.com/modeyang/modeSkills/issues/13) T10 | 发布包、CI | 通过 | [QUICKSTART.md](QUICKSTART.md)、[LIMITATIONS.md](LIMITATIONS.md)、[DATA-NOTICE.md](DATA-NOTICE.md)、四份 `references/`、本表、`.github/workflows/to-ontology-ci.yml`；`scripts/acceptance.py` 0 failure（文档齐全、两 demo validate/coverage/build、HTML 无外部资源/无宿主路径/安全转义/免责声明）；技能 27 测试全绿；Markdown 源码扫描无宿主路径。 |
 
 ## 本轮可重复验证
 
