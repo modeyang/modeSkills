@@ -1,6 +1,4 @@
 """Load and validate a generic ontology configuration and edge list."""
-import json
-from pathlib import Path, PureWindowsPath
 import re
 
 import yaml
@@ -31,20 +29,8 @@ def load(directory):
     if not isinstance(root, str) or not re.fullmatch(r'[a-z][a-z0-9]*', root):
         errors.append('root: invalid')
         root = ''
-    paths = config.get('paths')
-    if not isinstance(paths, dict):
-        paths = {}
-    safe_paths = {}
-    for key in ('sources', 'extracted', 'companies', 'output', 'concept', 'edges'):
-        value = paths.get(key)
-        if not isinstance(value, str) or not value or Path(value).is_absolute() or PureWindowsPath(value).is_absolute() or '..' in Path(value.replace('\\', '/')).parts:
-            errors.append(f'paths.{key}: required safe relative path')
-        else:
-            path = directory / value
-            if not path.resolve().is_relative_to(directory.resolve()):
-                errors.append(f'paths.{key}: path escapes ontology directory')
-            else:
-                safe_paths[key] = path
+    from .adapters import GenericAdapter
+    adapter = GenericAdapter(directory, config.get('paths'), errors)
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)
@@ -77,18 +63,7 @@ def load(directory):
         if not isinstance(item.get('segment'), str) or item['segment'] not in collections['segments']:
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
-    edges = []
-    if 'concept' in safe_paths and not safe_paths['concept'].is_file():
-        errors.append('paths.concept: file missing')
-    if 'edges' in safe_paths:
-        try:
-            data = json.loads(safe_paths['edges'].read_text(encoding='utf-8'))
-            if not isinstance(data, dict) or not isinstance(data.get('edges'), list):
-                errors.append('edges.json: expected edges list')
-            else:
-                edges = data['edges']
-        except (OSError, UnicodeError, ValueError) as exc:
-            errors.append(f'edges.json: {exc}')
+    edges = adapter.edges(errors)
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'
         if not isinstance(edge, dict):
@@ -102,9 +77,8 @@ def load(directory):
         if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in ('high', 'medium', 'low'):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
-    from .companies import load_companies
-    companies = load_companies(directory, safe_paths['companies'], collections['nodes'], collections['facets'], errors) if 'companies' in safe_paths else []
-    return {'config': config, 'edges': edges, 'paths': safe_paths, 'companies': companies, 'directory': directory}, errors
+    companies = adapter.companies(collections['nodes'], collections['facets'], errors)
+    return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
 
 
 def check_facets(item, label, known, errors):

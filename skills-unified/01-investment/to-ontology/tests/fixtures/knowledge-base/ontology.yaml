@@ -1,0 +1,20 @@
+schema_version: 1
+id: fixture-water
+root: water
+title: Synthetic water system
+subtitle: Synthetic data
+adapter: generic
+segments:
+  - {id: input, label: Input, short: In}
+  - {id: output, label: Output, short: Out}
+facets: []
+nodes:
+  - {id: water.input.filter, name: Filter, segment: input, summary: Filters water, bottleneck: Capacity, facets: []}
+  - {id: water.output.tank, name: Tank, segment: output, summary: Stores water, bottleneck: Volume, facets: []}
+paths:
+  sources: records/original
+  extracted: records/notes
+  companies: entities/firms
+  concept: model/definition.md
+  edges: model/links.json
+  output: artifacts
