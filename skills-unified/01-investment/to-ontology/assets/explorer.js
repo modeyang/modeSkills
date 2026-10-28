@@ -1,0 +1,94 @@
+(() => {
+  const graph = JSON.parse(document.getElementById('GRAPH_DATA').textContent);
+  const $ = id => document.getElementById(id);
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const cards = [...document.querySelectorAll('[data-node]')];
+  const paths = [...document.querySelectorAll('[data-edge]')];
+  let segment = '', relation = '', selected = '', zoom = 1;
+  const label = id => nodes.get(id)?.name || id;
+
+  function filters(container, items, get, set) {
+    const add = (value, text) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = text;
+      button.dataset.value = value;
+      button.addEventListener('click', () => { set(value); render(); });
+      container.append(button);
+    };
+    add('', '全部');
+    items.forEach(item => add(item.id, item.label));
+    return () => [...container.children].forEach(button => button.setAttribute('aria-pressed', String(button.dataset.value === get())));
+  }
+  const segmentButtons = filters($('segment-filters'), graph.segments, () => segment, value => segment = value);
+  const relationButtons = filters($('relation-filters'), [...new Set(graph.edges.map(edge => edge.relation))].map(id => ({id, label: id})), () => relation, value => relation = value);
+
+  function details() {
+    const panel = $('details');
+    panel.replaceChildren();
+    const node = nodes.get(selected);
+    if (!node) { panel.textContent = '选择节点查看详情。'; return; }
+    const title = document.createElement('h2');
+    title.textContent = node.name;
+    panel.append(title);
+    const add = (name, value) => {
+      const p = document.createElement('p');
+      const strong = document.createElement('strong');
+      strong.textContent = name + '：';
+      p.append(strong, document.createTextNode(value || '无'));
+      panel.append(p);
+    };
+    add('节点 ID', node.id);
+    add('定义', node.summary);
+    add('上游', graph.edges.filter(edge => edge.to === node.id).map(edge => `${label(edge.from)} (${edge.relation})`).join('、'));
+    add('下游', graph.edges.filter(edge => edge.from === node.id).map(edge => `${label(edge.to)} (${edge.relation})`).join('、'));
+    add('卡点', node.bottleneck);
+    add('Facet', node.facets.map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、'));
+  }
+  function render() {
+    const query = $('search').value.trim().toLocaleLowerCase();
+    const matchingEdges = graph.edges.filter(edge => !relation || edge.relation === relation);
+    const visible = new Set(graph.nodes.filter(node =>
+      (!segment || node.segment === segment) &&
+      (!query || node.id.toLocaleLowerCase().includes(query) || node.name.toLocaleLowerCase().includes(query)) &&
+      (!relation || matchingEdges.some(edge => edge.from === node.id || edge.to === node.id))
+    ).map(node => node.id));
+    cards.forEach(card => {
+      card.hidden = !visible.has(card.dataset.node);
+      card.style.display = card.hidden ? 'none' : '';
+      card.setAttribute('aria-pressed', String(card.dataset.node === selected));
+    });
+    paths.forEach((path, i) => { const edge = graph.edges[i]; path.style.display = matchingEdges.includes(edge) && visible.has(edge.from) && visible.has(edge.to) ? '' : 'none'; });
+    $('empty-state').hidden = visible.size !== 0;
+    segmentButtons(); relationButtons(); details();
+    $('graph-svg').style.width = `${zoom * 100}%`;
+    $('graph-svg').style.minWidth = `${zoom * 800}px`;
+  }
+  function select(id) {
+    selected = nodes.has(id) ? id : '';
+    const hash = selected ? `#node=${encodeURIComponent(selected)}` : '';
+    if (location.hash !== hash) {
+      if (hash) location.hash = hash;
+      else history.pushState(null, '', location.pathname + location.search);
+    }
+    render();
+  }
+  function restore() {
+    const id = new URLSearchParams(location.hash.slice(1)).get('node');
+    selected = nodes.has(id) ? id : '';
+    render();
+  }
+  cards.forEach(card => {
+    card.addEventListener('click', () => select(card.dataset.node));
+    card.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(card.dataset.node); }
+    });
+  });
+  $('search').addEventListener('input', render);
+  $('zoom-in').addEventListener('click', () => { zoom = Math.min(2, zoom + 0.25); render(); });
+  $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.5, zoom - 0.25); render(); });
+  $('reset').addEventListener('click', () => { $('search').value = ''; segment = ''; relation = ''; zoom = 1; select(''); });
+  window.addEventListener('hashchange', restore);
+  window.addEventListener('popstate', restore);
+  restore();
+})();
