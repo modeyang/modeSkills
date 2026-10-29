@@ -134,3 +134,18 @@ skill-name/
 - Credit data sources: "恒生聚源数据库" (HSJY)
 - Disclaimer: "仅供理论学习和理论练习使用，不构成投资建议"
 - Never provide direct investment recommendations
+
+## Agent skills
+
+### Issue tracker
+GitHub Issues and Pull Requests managed via `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Skill lifecycle workflow
+All skills follow the 6-stage lifecycle (`lifecycle::proposed` ➔ `lifecycle::specified` ➔ `lifecycle::in-progress` ➔ `lifecycle::verified` ➔ `lifecycle::active` ➔ `lifecycle::deprecated`). See `docs/agents/skill-lifecycle.md`.
+
+### Triage labels
+Lifecycle, triage roles, category, type, and priority label taxonomy. See `docs/agents/triage-labels.md`.
+
+### Domain docs & ADRs
+Repository architecture conventions and decision records. See `docs/agents/domain.md`.
+

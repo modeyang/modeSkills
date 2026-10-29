@@ -1,0 +1,80 @@
+name: "💡 Skill Proposal / RFC"
+description: "Propose a new Skill or major capability enhancement (Lifecycle Stage: Proposed)"
+title: "[Proposal]: <skill-name> - <one-line summary>"
+labels: ["lifecycle::proposed", "type::skill", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for proposing a new Skill for **modeSkills**!
+        Every Skill in this repository goes through a structured lifecycle: **Proposal → Spec → In-Development → Verified → Active**.
+        Please provide the context and motivation below.
+  - type: input
+    id: skill_id
+    attributes:
+      label: Skill Identifier
+      description: Short kebab-case name (e.g. `setup-glab-env`, `douyin-monitor`, `stock-screener`).
+      placeholder: my-new-skill
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Target Category
+      description: Which category under `skills-unified/` does this skill belong to?
+      options:
+        - 01-investment
+        - 02-content-extraction
+        - 03-agent-framework
+        - 04-content-creation
+        - 05-mcp-tools
+        - 06-utilities
+        - 07-security
+    validations:
+      required: true
+  - type: dropdown
+    id: invocation_mode
+    attributes:
+      label: Invocation Mode
+      description: How will agents invoke this skill?
+      options:
+        - "Model-invoked (Agent discovers and runs autonomously via description)"
+        - "User-invoked (Explicit slash command / human command only, disable-model-invocation: true)"
+        - "Hybrid / Tool-backed"
+    validations:
+      required: true
+  - type: textarea
+    id: problem_statement
+    attributes:
+      label: Problem Statement & Motivation
+      description: What exact problem does this skill solve? Why does it need to exist?
+      placeholder: "Developers and agents working in internal enterprise GitLab environments currently lack a unified one-click setup..."
+    validations:
+      required: true
+  - type: textarea
+    id: core_capabilities
+    attributes:
+      label: Key Capabilities & Target Workflow
+      description: List the core operations, CLI tools, or external services this skill interacts with.
+      placeholder: "- Automated glab CLI detection and authentication check\n- Scaffold docs/agents/issue-tracker.md\n- Sync remote GitLab labels"
+    validations:
+      required: true
+  - type: input
+    id: token_budget
+    attributes:
+      label: Estimated Token Budget
+      description: Approximate prompt metadata token impact (must stay < 1,000 tokens for clean harness integration).
+      placeholder: "~500 tokens"
+    validations:
+      required: false
+  - type: checkboxes
+    id: target_harnesses
+    attributes:
+      label: Target Agent Harnesses
+      description: Which agent environments will this skill be deployed to?
+      options:
+        - label: "~/.agents/skills (Claude Code / Codex universal)"
+          required: false
+        - label: "~/.pi/agent/skills (Pi coding agent harness)"
+        - label: "OpenClaw / Clawd"
+        - label: "Internal Project Worktree / Custom"
