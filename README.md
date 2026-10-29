@@ -51,6 +51,8 @@ python3 scripts/skill_harness.py deploy plan --target codex-project
 
 ## 📚 Skills 列表
 
+GitLab 工程环境配置见 [setup-glab-env](skills-unified/06-utilities/setup-glab-env/README.md)。
+
 有关所有可用 Skills 的详细列表和说明，请查看 [skills-unified/README.md](./skills-unified/README.md)。
 
 ## 🛠️ 开发与贡献

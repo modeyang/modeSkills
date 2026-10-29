@@ -125,6 +125,7 @@
 | [obsidian-manager](./06-utilities/obsidian-manager) | Manage Obsidian vault operations including note creation, organization, and maintenance. Use when working with the Obsidian vault at /Users/yanggenxing/Documents/Obsidian Vault. |
 | [obsidian-markdown](./06-utilities/obsidian-markdown) | Create and edit Obsidian Flavored Markdown with wikilinks, embeds, callouts, properties, and other Obsidian-specific syntax. Use when working with .md files in Obsidian, or when the user mentions wikilinks, callouts, frontmatter, tags, embeds, or Obsidian notes. |
 | [qmd](./06-utilities/qmd) | Local hybrid search for markdown notes and docs. Use when searching notes, finding related content, or retrieving documents from indexed collections. |
+| [setup-glab-env](./06-utilities/setup-glab-env) | 为 GitLab 项目配置 Issue、MR、标签与工程规范。 |
 | [skill-add](./06-utilities/skill-add) | 暂无描述 |
 | [skill-creator](./06-utilities/skill-creator) | Guide for creating effective skills. This skill should be used when users want to create a new skill (or update an existing skill) that extends Claude's capabilities with specialized knowledge, workflows, or tool integrations. |
 | [skill-manager](./06-utilities/skill-manager) | A Claude Code skill that allows you to search, browse, and install skills from a database of 31,767+ community skills with intelligent folder-level downloads. Supports SVN export, Git sparse checkout, and HTTP fallback methods for complete skill folder installation. |
