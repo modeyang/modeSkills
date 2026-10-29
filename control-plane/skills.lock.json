@@ -1,5 +1,5 @@
 {
-  "hash": "935c8227775ed55a9eb57497faf7cb8588402b3236c5243cd98a551345d45d5c",
+  "hash": "d84ea4f042832b26903646b7f57d01da53f016db18cfdd1f99db0fa891ec864e",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -34,6 +34,33 @@
         }
       ],
       "total_tokens": 45
+    },
+    "agent/global": {
+      "hash": "b815a3d051e1322819e896ba9c11e13e7fe401d4a6124d3700a710ee4094cf14",
+      "selected_count": 2,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 45,
+          "tree_sha256": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41",
+          "id": "mode/setup-glab-env",
+          "install_name": "setup-glab-env",
+          "path": "skills-unified/06-utilities/setup-glab-env",
+          "token_estimate": 350,
+          "tree_sha256": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41"
+        }
+      ],
+      "total_tokens": 395
     },
     "project/modeskills": {
       "hash": "0b6a0451e65d08e8742279efc55057fa9caa77d5576d4e203c66596d0781837c",
