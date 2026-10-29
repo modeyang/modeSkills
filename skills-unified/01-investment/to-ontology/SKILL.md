@@ -56,6 +56,14 @@ uv run --with pyyaml python -m ontology.cli build my-ontology
 
 `validate` 与 `coverage` 非零退出表示需先修来源；`build` 先校验，失败不写半成品。
 
+INVESTRAG 适配器（九张现有图谱）在 `investrag/`，需显式设置仓库根目录：
+
+```sh
+INVESTRAG_ROOT=/path/to/INVESTRAG python3 investrag/build_ontology_view.py --ontology thermal
+```
+
+图谱引擎与板块注册表只改技能内文件；INVESTRAG 仓库入口仅做根目录适配。
+
 ## 参考
 
 - [QUICKSTART.md](QUICKSTART.md)：15 分钟跑通演示

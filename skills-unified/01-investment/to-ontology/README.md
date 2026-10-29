@@ -53,6 +53,17 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 
 不做取数、不做事实生成、不含行情与交易建议。缺证据时的正确输出是「缺口」，不是补全。详见 [LIMITATIONS.md](LIMITATIONS.md)。
 
+## INVESTRAG 适配器
+
+INVESTRAG 的九张产业链图谱由本技能的 `investrag/` 适配器构建。知识数据仍位于 INVESTRAG 仓库，图谱引擎、模板与板块注册表只维护这里；仓库内的入口只负责设置根目录。
+
+```sh
+INVESTRAG_ROOT=/path/to/INVESTRAG \
+  python3 .agents/skills/to-ontology/investrag/build_ontology_view.py --ontology thermal
+```
+
+`INVESTRAG_ROOT` 必须指向含 `02_knowledge/` 与 `deliverables/dashboards/knowledge/` 的仓库根目录。依赖安装、离线 HTML 与测试约定与通用引擎一致。
+
 ## 开发与测试
 
 ```sh
