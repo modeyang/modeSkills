@@ -32,4 +32,4 @@ jobs:
         run: python -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
 
       - name: Validate Project Profile Token Budget
-        run: python scripts/skill_harness.py profile show --profile project/modeskills
+        run: python scripts/skill_harness.py profile resolve project/modeskills
