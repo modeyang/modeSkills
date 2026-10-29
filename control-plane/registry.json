@@ -366,6 +366,24 @@
       "status": "active",
       "trust": "first_party",
       "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/setup-glab-env",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "06-utilities",
+        "display_name": "setup-glab-env",
+        "skill_name": "setup-glab-env"
+      },
+      "metadata_hash": "sha256:e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41",
+      "source": {
+        "path": "skills-unified/06-utilities/setup-glab-env/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
     }
   ],
   "schema_version": "1.0.0"

@@ -1,0 +1,21 @@
+name: setup-glab-env-ci
+
+on:
+  push:
+    paths:
+      - 'skills-unified/06-utilities/setup-glab-env/**'
+      - '.github/workflows/setup-glab-env-ci.yml'
+  pull_request:
+    paths:
+      - 'skills-unified/06-utilities/setup-glab-env/**'
+      - '.github/workflows/setup-glab-env-ci.yml'
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s skills-unified/06-utilities/setup-glab-env/tests -v
