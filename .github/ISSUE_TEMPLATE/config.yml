@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "Skill Lifecycle Architecture Documentation"
+    url: "https://github.com/modeyang/modeSkills/blob/main/docs/agents/skill-lifecycle.md"
+    about: "Read the full 6-stage lifecycle guide for creating, verifying, and releasing skills in modeSkills."

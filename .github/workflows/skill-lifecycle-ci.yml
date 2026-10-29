@@ -1,0 +1,35 @@
+name: skill-lifecycle-ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  validate-and-audit:
+    name: "Skill Lifecycle & Harness Integrity"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: python -m pip install 'pyyaml>=6'
+
+      - name: Validate Control-Plane Registry
+        run: python scripts/skill_harness.py registry validate
+
+      - name: Check Lockfile Drift
+        run: python scripts/skill_harness.py lock check
+
+      - name: Run Harness Unit Tests
+        run: python -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
+
+      - name: Validate Project Profile Token Budget
+        run: python scripts/skill_harness.py profile resolve project/modeskills

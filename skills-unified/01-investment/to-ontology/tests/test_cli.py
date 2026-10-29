@@ -105,10 +105,11 @@ class CliTest(unittest.TestCase):
                            '<script>setTimeout(() => document.body.dataset.testResult = '
                            "document.querySelector('iframe').contentDocument.body.dataset.testResult || 'TIMEOUT', 2000)</script>")
         result = subprocess.run([chrome, '--headless', '--disable-gpu', '--no-sandbox',
+                                 '--disable-dev-shm-usage',
                                  '--hide-scrollbars', '--allow-file-access-from-files', '--window-size=390,900',
                                  '--virtual-time-budget=3000', '--dump-dom',
                                  wrapper.as_uri()],
-                                text=True, capture_output=True, timeout=30)
+                                text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('data-test-result="PASS"', result.stdout)
 

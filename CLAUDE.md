@@ -102,3 +102,14 @@ cd skill-directory && python scripts/script_name.py
 | "写一篇公众号文章" | huashu-wechat-creation |
 | "写一篇SEO友好的专业文章" | geo-article-writer |
 | "生成学习闪卡" | flashcard-generator |
+
+## Skill Lifecycle & GitHub Development Workflow
+
+This repository uses a structured 6-stage lifecycle for all Skills:
+`Proposal` ➔ `Specification` ➔ `In-Development` ➔ `Verification & Lock` ➔ `Active` ➔ `Deprecation`.
+
+- **Issue Tracker**: GitHub Issues & PRs via `gh` CLI (`docs/agents/issue-tracker.md`).
+- **Lifecycle SOP**: End-to-end development rules (`docs/agents/skill-lifecycle.md`).
+- **Triage & Labels**: Status and role mapping (`docs/agents/triage-labels.md`).
+- **Domain Docs**: Architecture Decision Records (`docs/agents/domain.md`).
+

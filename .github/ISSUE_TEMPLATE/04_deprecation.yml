@@ -1,0 +1,33 @@
+name: "📦 Skill Deprecation / Retirement"
+description: "Propose deprecating or removing an obsolete or superseded Skill (Lifecycle Stage: Deprecated)"
+title: "[Deprecation]: <skill-name> - <reason for retirement>"
+labels: ["lifecycle::deprecated", "type::skill", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Propose the deprecation or retirement of a skill.
+        Decommissioning follows a safe quarantine and uninstall procedure to prevent broken agent environments.
+  - type: input
+    id: skill_to_deprecate
+    attributes:
+      label: Skill Identifier to Deprecate
+      placeholder: "e.g. mode/legacy-skill"
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Deprecation Rationale
+      description: Why should this skill be retired? Is there a successor or replacement?
+      placeholder: "Superseded by ... or upstream service discontinued ..."
+    validations:
+      required: true
+  - type: textarea
+    id: migration_plan
+    attributes:
+      label: Migration & Cleanup Plan
+      description: How should existing callers/agents transition?
+      placeholder: "Callers should switch to ... Uninstall plan: remove symlinks from ~/.agents/skills..."
+    validations:
+      required: true

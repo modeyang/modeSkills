@@ -1,0 +1,73 @@
+name: "📐 Skill Specification"
+description: "Formal design specification and tracer-bullet task graph for implementation (Lifecycle Stage: Specified)"
+title: "[Spec]: <skill-name> - <specification title>"
+labels: ["lifecycle::specified", "type::skill", "ready-for-agent"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A **Skill Specification** translates an approved Proposal into an exact, verifiable implementation plan.
+        Once approved, an autonomous agent (or developer) grabs the tracer-bullet tasks and transitions the skill to `lifecycle::in-progress`.
+  - type: input
+    id: skill_id
+    attributes:
+      label: Skill ID & Relative Path
+      description: Target directory under `skills-unified/<category>/<skill-id>`.
+      placeholder: "skills-unified/06-utilities/setup-glab-env"
+    validations:
+      required: true
+  - type: textarea
+    id: interface_spec
+    attributes:
+      label: Interface Definition & SKILL.md Frontmatter
+      description: Provide the exact frontmatter and high-level command syntax.
+      value: |
+        ```yaml
+        ---
+        disable-model-invocation: true # or omit for model-invoked
+        name: <skill-name>
+        description: "<Precise, trigger-word-oriented description for agents>"
+        ---
+        ```
+    validations:
+      required: true
+  - type: textarea
+    id: architectural_design
+    attributes:
+      label: Architectural Design & Core Flow
+      description: Detail the process stages, CLI/API contracts, failure recovery, and safety boundaries.
+      placeholder: "1. Probe environment...\n2. Present options...\n3. Scaffolding artifacts...\n4. Verification..."
+    validations:
+      required: true
+  - type: textarea
+    id: control_plane_impact
+    attributes:
+      label: Control-Plane Registration Plan
+      description: How this skill is registered in `control-plane/registry.json` and profiles.
+      value: |
+        - **Registry ID**: `mode/<skill-id>`
+        - **Profiles**: `project/modeskills`, `agent/base`, etc.
+        - **Dependencies**: list python packages, external CLIs, or none
+    validations:
+      required: true
+  - type: textarea
+    id: task_graph
+    attributes:
+      label: Tracer-Bullet Task Graph (Vertical Slices)
+      description: |
+        List independent implementation tasks with blocking dependencies.
+        Example:
+        - [ ] T1: Foundation & Schemas
+        - [ ] T2: CLI / Script implementation (blocked by T1)
+        - [ ] T3: Registry entry & Lock update (blocked by T2)
+        - [ ] T4: Acceptance tests & Verification (blocked by T3)
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria & Test Plan
+      description: What commands and automated checks prove this skill is complete?
+      placeholder: "- python3 scripts/skill_harness.py registry validate\n- python3 scripts/skill_harness.py lock check\n- Unit tests pass: pytest tests/..."
+    validations:
+      required: true

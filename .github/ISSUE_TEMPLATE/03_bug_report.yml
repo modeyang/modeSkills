@@ -1,0 +1,39 @@
+name: "🐛 Bug Report"
+description: "Report a bug, regression, prompt drift, or harness issue in an existing Skill"
+title: "[Bug]: <skill-name> - <brief summary>"
+labels: ["type::bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report an issue with an existing Skill, harness CLI, or deployment plan.
+  - type: input
+    id: affected_skill
+    attributes:
+      label: Affected Skill / Component
+      placeholder: "e.g. skills-unified/01-investment/to-ontology or scripts/skill_harness.py"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: Reproduction Steps
+      description: What commands or agent prompts trigger the bug?
+      placeholder: |
+        1. Run `python3 scripts/skill_harness.py ...`
+        2. Agent prompts with `...`
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      placeholder: "Expected: ...\nActual: ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs_or_evidence
+    attributes:
+      label: Relevant Logs or Stack Trace
+      render: shell
