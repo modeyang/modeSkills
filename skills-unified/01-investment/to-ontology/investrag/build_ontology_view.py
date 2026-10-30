@@ -397,6 +397,43 @@ ONTOLOGIES: dict[str, dict] = {
             "summary": "交互查看磷化铟原料、衬底、外延、光芯片与光模块节点，区分直接业务和相邻关系。",
         },
     },
+    "space": {
+        "concept": "02_knowledge/concepts/concept_商业航天产业链本体.md",
+        "output": "space-ontology-graph.html",
+        "edge_kind": "space-ontology-edges",
+        "company_source": "company_cards",
+        "title": "商业航天产业链本体",
+        "subtitle": "结构关系可视化 · 直接业务与相邻关系分层 · 不含行情与订单快照",
+        "graph_aria": "商业航天从箭体、发动机、发射回收、卫星、地面到应用的节点关系图",
+        "search_placeholder": "搜索公司、部件或节点 ID…",
+        "segments": [
+            {"id": "veh", "label": "箭体", "short": "箭体"},
+            {"id": "prop", "label": "动力", "short": "动力"},
+            {"id": "gse", "label": "发射与回收", "short": "发射"},
+            {"id": "sat", "label": "卫星", "short": "卫星"},
+            {"id": "gnd", "label": "地面", "short": "地面"},
+            {"id": "app", "label": "应用", "short": "应用"},
+        ],
+        "grades": [
+            {"id": "reuse:expendable", "label": "一次性", "short": "一次性"},
+            {"id": "reuse:recoverable", "label": "可回收", "short": "可回收"},
+            {"id": "orbit:leo", "label": "低轨", "short": "低轨"},
+            {"id": "orbit:geo", "label": "高轨", "short": "高轨"},
+        ],
+        "candidate_subjects": ["商业航天", "卫星", "火箭"],
+        "grade_term": "路线",
+        "grade_hint": "回收路线与轨道是两个正交维度，不排序；未标记表示该节点不按这两个维度区分，或证据不足",
+        "relation_labels": {
+            "feeds": "供给", "processed_into": "加工产出",
+            "uses": "使用", "competes_with": "竞争", "substitute_for": "替代",
+        },
+        "index_meta": {
+            "title": "商业航天产业链本体交互图谱", "type": "产业链研究",
+            "asset": ["产业链多标的"], "sectors": ["军工·商业航天"],
+            "tags": ["商业航天", "可回收火箭", "卫星", "ontology", "交互图谱"],
+            "summary": "交互查看商业航天箭体、动力、发射回收、卫星、地面与应用节点，区分直接业务和相邻关系。",
+        },
+    },
 }
 
 
@@ -957,6 +994,44 @@ def build_data(config: dict) -> dict:
     }
 
 
+def candidate_companies(config: dict) -> list[dict]:
+    """Cards that name this ontology's subject but never declare a chain node.
+
+    A declared chain field is the only thing the graph renders. Cards that merely
+    put the subject in ``industry`` are invisible, which is how a node ends up
+    looking empty while the knowledge base already has the company. Matching is
+    restricted to ``industry`` because ``tags`` and body text mention a subject
+    far more often than they describe the business.
+    """
+    subjects = [s for s in config.get("candidate_subjects", []) if isinstance(s, str) and s.strip()]
+    if not subjects:
+        return []
+    found = []
+    for card in sorted(COMPANIES.glob("*.md")):
+        if not COMPANY_FILE.fullmatch(card.name):
+            continue
+        try:
+            text = card.read_text(encoding="utf-8")
+            fm = extract_frontmatter(text, strict=True)
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        industry = fm.get("industry")
+        if not isinstance(industry, str) or not any(subject in industry for subject in subjects):
+            continue
+        declared = []
+        for field in ("chain_nodes", "chain_adjacent", "chain_exposures"):
+            values = fm.get(field) or []
+            if isinstance(values, str):
+                values = [values]
+            if isinstance(values, list):
+                declared.extend(str(v) for v in values)
+        if declared:
+            continue
+        info = company_info(f"companies/{card.name}", text=text, fm=fm)
+        found.append({"path": info["path"], "name": info["name"], "industry": industry})
+    return found
+
+
 def coverage_manifest() -> dict:
     """Read-only coverage and snapshot drift for every configured ontology."""
     result = {}
@@ -981,6 +1056,7 @@ def coverage_manifest() -> dict:
                 "missingAssignments": sorted(canonical - current),
                 "staleAssignments": sorted(current - canonical),
                 "unresolved": data["unresolved"], "cardErrors": card_errors,
+                "unassignedCandidates": candidate_companies(config),
                 "orphanEdges": data["orphanEdges"],
                 "invalidEvidence": sorted({(c["path"], ref["label"]) for n in nodes
                     for bucket in ("directCompanies", "adjacentCompanies") for c in n[bucket]
@@ -1116,6 +1192,11 @@ def build(slug: str) -> int:
     print(f"[{slug}] Nodes: {data['stats']['nodes']}; edges: {data['stats']['edges']}; "
           f"direct: {data['stats']['directAssignments']}; adjacent: {data['stats']['adjacentAssignments']}")
     print(f"[{slug}] Orphan edges: {len(data['orphanEdges'])}; unresolved company links: {len(data['unresolved'])}")
+    pending = candidate_companies(config)
+    if pending:
+        print(f"[{slug}] {len(pending)} company cards name this subject in industry but declare no chain node:")
+        for item in pending:
+            print(f"[{slug}]   {item['name']} ({item['path']}): {item['industry']}")
     print(f"[{slug}] Output: {DASHBOARDS / config['output']}")
     return 0
 
