@@ -149,3 +149,16 @@ Lifecycle, triage roles, category, type, and priority label taxonomy. See `docs/
 ### Domain docs & ADRs
 Repository architecture conventions and decision records. See `docs/agents/domain.md`.
 
+## Cursor Cloud specific instructions
+
+- System Python is 3.12, with PyYAML 6.0.1 from the `python3-yaml` package. `uv` and `node`/`npm` are on `/usr/local/bin`. Skill virtualenvs are created with `uv sync --frozen` in each `skills-unified/**` directory that has a `uv.lock`. `adata` pins Python 3.13 via `.python-version`; `uv` installs that interpreter. Run a skill from its directory with `uv run`.
+- Harness checks from the repository root (same commands as `.github/workflows/skill-harness.yml` and `.github/workflows/skill-lifecycle-ci.yml`):
+  - `python3 deploy_skills.py` is a dry-run plan and does not write deployments.
+  - `python3 scripts/skill_harness.py registry validate`
+  - `python3 scripts/skill_harness.py lock check`
+  - `python3 scripts/skill_harness.py profile resolve project/modeskills`
+  - `python3 -m unittest discover -s tests/skill_harness -p 'test_*.py' -v`
+- The Skill Governance Workbench is started on boot and listens only on `http://127.0.0.1:8787`. Readiness is `GET /api/v1/health`. The server rejects any host other than loopback.
+- `skills-unified/01-investment/to-ontology/tests/test_cli.py` `test_browser_explorer` launches `google-chrome --headless --dump-dom`. Chrome in this image prints the DOM and then does not exit, so that test hits its 60-second timeout. The other ontology tests, including `python3 scripts/acceptance.py`, pass without a browser. CI skips this test when Chrome is absent.
+- `python3 deploy_skills.py --apply` is the only compatibility command that writes skill installs. Do not run it while checking the environment.
+
