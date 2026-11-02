@@ -29,7 +29,7 @@ DOC_EXPECTATIONS = {
         "WAF",
     ),
     SKILL: (
-        "version: 3.0.0",
+        "version: 3.1.0",
         "--backend json",
         "127.0.0.1",
         "DOUYIN_PARSER_DIR",
