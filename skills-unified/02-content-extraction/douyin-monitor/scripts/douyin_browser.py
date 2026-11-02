@@ -116,6 +116,15 @@ class BskBrowserChannel:
         self.capture_attempts = capture_attempts
         self.retry_wait_seconds = retry_wait_seconds
         self.command_timeout_seconds = command_timeout_seconds
+        # 2026-11-01：浏览器扩展升级后（daemon 0.4.0 / protocol 1.7 对上扩展 1.3），
+        # navigate 到 about:blank 会打断扩展的 content-script 连接，此后所有 navigate
+        # 一律返回 "Could not establish connection. Receiving end does not exist."，
+        # 页面不加载 → aweme/post 永不发起 → 20/20 博主全报 capture_failed。
+        # 实测不跳 blank（仅靠 URL 上的 _ts 破缓存）9~14s 即捕获到 200 的 aweme/post，
+        # 故默认关闭；扩展修复后可置 DOUYIN_BLANK_RESET=1 恢复旧行为。
+        self.blank_reset_enabled = os.environ.get("DOUYIN_BLANK_RESET", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
         self.session_id: str | None = None
 
     # ------------------------------------------------------------------ process
@@ -219,6 +228,19 @@ class BskBrowserChannel:
             self._run(["session", "stop", session_id], timeout=30)
         except MonitorError:
             # 会话回收失败不应掩盖主流程结果。
+            pass
+
+    def _restart_session(self) -> None:
+        """Rebuild the bsk session after its tab got wedged.
+
+        扩展连接丢失时（``Could not establish connection``）该会话的标签页会永久
+        失去 content script，之后的 navigate 全部静默失败、网络缓冲一直是 0 条；
+        换 ``_ts`` 或重试同一会话都无效，只能 stop 后重开。
+        """
+        self.close()
+        try:
+            self.start()
+        except MonitorError:
             pass
 
     # ------------------------------------------------------------------ capture
@@ -327,8 +349,8 @@ class BskBrowserChannel:
         """Open the blogger profile and return its signed ``aweme/post`` URLs.
 
         抖音主页的信号流有时不会重新发起 ``aweme/post``（缓存/限流），表现为捕获
-        为空。因此这里做有限次重试（每轮先跳 about:blank 丢弃 SPA 内存态，再用
-        带 ``_ts`` 的 URL 强制重新加载）。
+        为空。因此这里做有限次重试（每轮换 ``_ts`` 强制重新加载；失败后重建会话，
+        因为扩展连接丢失会让整条会话此后一直拿不到网络缓冲）。
 
         Raises :class:`MonitorError` when nothing usable was captured.
         """
@@ -341,13 +363,15 @@ class BskBrowserChannel:
             except MonitorError as exc:
                 last_error = exc
                 if attempt < total:
+                    self._restart_session()
                     time.sleep(self.retry_wait_seconds)
         assert last_error is not None
         raise last_error
 
     def _capture_once(self, sec_user_id: str) -> list[str]:
         cursor = self._baseline_cursor()
-        self._open_blank()
+        if self.blank_reset_enabled:
+            self._open_blank()
         self._navigate(sec_user_id)
 
         def drain() -> list[str]:
