@@ -313,7 +313,15 @@ class BskBrowserChannel:
         return urls
 
     def _open_blank(self) -> None:
-        """Drop the SPA's in-memory feed state so the next visit refetches."""
+        """Drop the SPA's in-memory feed state so the next visit refetches.
+
+        注意（2026-11-01/11-02 实测）：about:blank 导航会打断扩展 content-script
+        连接，导致其后 navigate 静默失败、网络缓冲恒空，表现为
+        ``no signed aweme/post request captured``。因此默认关闭 blank 跳转，
+        仅在 DOUYIN_BLANK_RESET=1 时回退旧行为。
+        """
+        if os.environ.get("DOUYIN_BLANK_RESET") != "1":
+            return
         try:
             self._run(
                 ["navigate", "about:blank", "--wait-until", "commit",
@@ -323,12 +331,21 @@ class BskBrowserChannel:
         except MonitorError:
             pass
 
+    def _restart_session(self) -> None:
+        """Recreate the bsk session for a clean SPA state.
+
+        2026-11-02 实测：同一会话内第二次导航同源页面时，抖音 SPA 不再发起
+        ``aweme/post``（内存态/缓存未随文档重载失效），捕获恒空；而 about:blank
+        又会打断扩展连接。因此每次捕获前重建会话（代价为秒级 session start）。
+        """
+        self.close()
+        self.start()
+
     def capture_signed_urls(self, sec_user_id: str, *, attempts: int | None = None) -> list[str]:
         """Open the blogger profile and return its signed ``aweme/post`` URLs.
 
         抖音主页的信号流有时不会重新发起 ``aweme/post``（缓存/限流），表现为捕获
-        为空。因此这里做有限次重试（每轮先跳 about:blank 丢弃 SPA 内存态，再用
-        带 ``_ts`` 的 URL 强制重新加载）。
+        为空。因此这里做有限次重试；重试前重建会话以丢弃 SPA 内存态。
 
         Raises :class:`MonitorError` when nothing usable was captured.
         """
@@ -342,13 +359,17 @@ class BskBrowserChannel:
                 last_error = exc
                 if attempt < total:
                     time.sleep(self.retry_wait_seconds)
+                    self._restart_session()
         assert last_error is not None
         raise last_error
 
     def _capture_once(self, sec_user_id: str) -> list[str]:
+        if getattr(self, "_navigated", False):
+            self._restart_session()
         cursor = self._baseline_cursor()
         self._open_blank()
         self._navigate(sec_user_id)
+        self._navigated = True
 
         def drain() -> list[str]:
             nonlocal cursor
