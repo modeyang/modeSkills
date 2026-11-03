@@ -12,6 +12,25 @@ INVESTRAG_PATH_KEYS = GENERIC_PATH_KEYS + ('source_index', 'concepts')
 INVESTRAG_DIRECTORIES = GENERIC_DIRECTORIES + ('source_index', 'concepts')
 
 
+def normalize_marks(raw):
+    marks = []
+    for part in re.split(r'[、,;/|\s]+', raw):
+        if not part or part in ('—', '-', '–'):
+            continue
+        span = re.fullmatch(r'M(\d+)(?::([A-Za-z]+))?[–\-~]M(\d+)(?::([A-Za-z]+))?', part)
+        if not span:
+            marks.append(part)
+            continue
+        start, start_tag, end, end_tag = span.groups()
+        if int(start) > int(end):
+            marks.append(part)
+            continue
+        for value in range(int(start), int(end) + 1):
+            tag = end_tag if value == int(end) else start_tag if value == int(start) else None
+            marks.append(f'M{value}' + (f':{tag}' if tag else ''))
+    return marks
+
+
 def resolve_paths(directory, paths, errors, required=GENERIC_PATH_KEYS,
                   directories=GENERIC_DIRECTORIES, files=GENERIC_FILES):
     """Resolve configured relative paths, appending actionable errors."""
@@ -73,6 +92,43 @@ class InvestragAdapter(GenericAdapter):
         files = GENERIC_FILES if edge_kind is None else ('concept',)
         self.paths = resolve_paths(directory, paths, errors, required,
                                    INVESTRAG_DIRECTORIES, files)
+
+    def nodes(self, facets, errors):
+        path = self.paths.get('concept')
+        if not path or not path.is_file():
+            return []
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeError) as exc:
+            errors.append(f'{path.name}: {exc}')
+            return []
+        nodes = []
+        header = None
+        for line in lines:
+            if not line.startswith('|'):
+                header = None
+                continue
+            cells = [re.sub(r'[*`]+', '', c.strip()).strip()
+                     for c in line.strip().strip('|').split('|')]
+            if cells and cells[0].lower() == 'id':
+                header = [cell.lower() for cell in cells]
+                continue
+            if not header or len(cells) != len(header):
+                continue
+            row = dict(zip(header, cells))
+            ident = row['id']
+            if not re.fullmatch(r'[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+', ident):
+                continue
+            marks = normalize_marks(row.get('代际') or row.get('标记', ''))
+            nodes.append({'id': ident, 'name': row.get('名称') or ident.rsplit('.', 1)[-1],
+                          'segment': ident.split('.')[1],
+                          'summary': row.get('术语来源') or '本体卡节点表',
+                          'bottleneck': row.get('卡点') or '未标注',
+                          'facets': [mark for mark in marks if mark in facets],
+                          'grades': marks, 'external': row.get('外部本体', ''),
+                          'upstreamText': row.get('上游') or row.get('输入', ''),
+                          'downstreamText': row.get('下游') or row.get('输出', '')})
+        return nodes
 
     def edges(self, errors):
         if self.edge_kind is None:

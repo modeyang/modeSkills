@@ -31,6 +31,9 @@ def load(directory):
         root = ''
     from .adapters import make_adapter
     adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'))
+    if config.get('adapter') == 'investrag' and 'nodes' not in config:
+        facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
+        config['nodes'] = adapter.nodes(facet_ids, errors)
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)
@@ -68,6 +71,7 @@ def load(directory):
         check_facets(item, ident, collections['facets'], errors)
     edges = adapter.edges(errors)
     from .companies import check_no_host_paths
+    check_no_host_paths(config.get('nodes'), 'nodes', errors)
     check_no_host_paths(edges, 'edges', errors)
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'

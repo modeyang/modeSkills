@@ -51,6 +51,60 @@ class InvestragAdapterTest(unittest.TestCase):
         edit(company)
         path.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True, sort_keys=False) + '---' + parts[2])
 
+    def test_build_reads_concept_node_tables(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""### 合成材料
+| ID | 名称 | 上游 | 下游 | 卡点 | 标记 |
+| --- | --- | --- | --- | --- | --- |
+| `ssb.mat.powder` | 正极粉末 | 原料 | 电芯 | 粒度 | route:sulfide |
+| `ssb.mat.sulfide` | 硫化物电解质 | 原料 | 电芯 | 稳定性 | route:sulfide |
+| `ssb.equip.sinter` | 烧结设备 | 工具 | 电芯 | 温度 | — |
+| `ssb.cell.stack` | 电芯叠片 | 材料 | 产品 | 阻抗 | route:oxide |
+""")
+        graph, _, _ = self.build()
+        nodes = {node['id']: node for node in graph['nodes']}
+        self.assertEqual(set(nodes), {'ssb.mat.powder', 'ssb.mat.sulfide',
+                                      'ssb.equip.sinter', 'ssb.cell.stack'})
+        self.assertEqual(nodes['ssb.mat.powder']['bottleneck'], '粒度')
+        self.assertEqual(nodes['ssb.mat.powder']['facets'], ['route:sulfide'])
+
+    def test_concept_table_expands_historical_grade_range(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""| ID | 名称 | 卡点 | 代际 |
+| --- | --- | --- | --- |
+| ssb.mat.powder | 正极粉末 | 粒度 | M8–M10:Q |
+| ssb.mat.sulfide | 电解质 | 稳定性 | — |
+| ssb.equip.sinter | 烧结 | 温度 | — |
+| ssb.cell.stack | 叠片 | 阻抗 | — |
+""")
+        graph, _, _ = self.build()
+        node = next(n for n in graph['nodes'] if n['id'] == 'ssb.mat.powder')
+        self.assertEqual(node['grades'], ['M8', 'M9', 'M10:Q'])
+
+    def test_concept_table_rejects_host_paths(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""| ID | 名称 | 术语来源 |
+| --- | --- | --- |
+| ssb.mat.powder | 粉末 | /Users/private/research.md |
+""")
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('summary', result.stderr)
+        self.assertFalse(out.exists())
+
     def test_build_reads_selected_embedded_concept_edges(self):
         config_path = self.kb / 'ontology.yaml'
         config = yaml.safe_load(config_path.read_text())
