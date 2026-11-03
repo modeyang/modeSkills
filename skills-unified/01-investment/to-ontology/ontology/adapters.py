@@ -190,6 +190,17 @@ class InvestragAdapter(GenericAdapter):
                 continue
             company = read_frontmatter(card, errors, root)
             if isinstance(company, dict):
+                for field in ('chain_nodes', 'chain_adjacent'):
+                    if field in company and (not isinstance(company[field], list) or any(
+                            not isinstance(node, str) or not node.strip() for node in company[field])):
+                        errors.append(f'{card.name}: {field}: expected list of node strings')
+                grades = company.get('chain_grade')
+                if grades is not None and (not isinstance(grades, dict) or any(
+                        not isinstance(node, str) or not node.strip()
+                        or not isinstance(values, list) or not values
+                        or any(not isinstance(value, str) or not value.strip() for value in values)
+                        for node, values in grades.items())):
+                    errors.append(f'{card.name}: chain_grade: expected mapping of node ids to nonempty grade lists')
                 for field in ('exposures', 'chain_exposures'):
                     if field not in company:
                         continue

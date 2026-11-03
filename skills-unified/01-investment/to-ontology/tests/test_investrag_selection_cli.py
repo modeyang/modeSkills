@@ -67,6 +67,30 @@ class CompanySelectionTest(unittest.TestCase):
                         self.assertIn(field, result.stderr)
                         self.assertEqual(out.read_text(), 'existing artifact')
 
+    def test_malformed_legacy_mappings_cannot_hide_a_card(self):
+        card = self.cards / 'malformed.md'
+        out = self.kb / 'dist/index.html'
+        out.parent.mkdir(exist_ok=True)
+        out.write_text('existing artifact', encoding='utf-8')
+        cases = {
+            'chain_nodes': [[{'node': 'ssb.mat.powder'}], 'ssb.mat.powder', None,
+                            ['other.foo.bar', {'node': 'ssb.mat.powder'}], ['']],
+            'chain_adjacent': [[{'node': 'ssb.mat.powder'}], 'ssb.mat.powder', None,
+                               ['other.foo.bar', {'node': 'ssb.mat.powder'}], ['']],
+            'chain_grade': [[{'node': 'ssb.mat.powder'}], {'ssb.mat.powder': 'G1'},
+                            {42: ['G1']}, {'other.foo.bar': []}],
+        }
+        for field, values in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    card.write_text('---\n' + yaml.safe_dump({'name': 'Synthetic', field: value}) + '---\n')
+                    for command in ('validate', 'build'):
+                        result = self.cli(command, self.kb)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(card.name, result.stderr)
+                        self.assertIn(field, result.stderr)
+                        self.assertEqual(out.read_text(), 'existing artifact')
+
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
