@@ -126,6 +126,31 @@ class CompanySelectionTest(unittest.TestCase):
         self.assertIn('invalid YAML', result.stderr)
         self.assertNotIn(private_path, result.stderr)
 
+    def test_multiple_businesses_keep_one_legacy_mapping_and_validate_each_evidence(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        duplicate = dict(data['exposures'][0], business_id='second-business')
+        data['exposures'].append(duplicate)
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        html = (self.kb / 'dist/index.html').read_text()
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', html, re.S)
+        assert match is not None
+        company = next(c for c in json.loads(match[1])['companies'] if c['name'] == data['name'])
+        businesses = [e for e in company['exposures'] if e['node'] == 'ssb.mat.powder']
+        self.assertEqual({e['business_id'] for e in businesses}, {'powder-business', 'second-business'})
+        self.assertEqual(data['chain_nodes'], ['ssb.mat.powder'])
+
+        duplicate['evidence'] = ['01_sources/extracted/missing.md']
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('second-business', result.stderr)
+        self.assertIn('evidence', result.stderr)
+        self.assertEqual((self.kb / 'dist/index.html').read_text(), html)
+
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
