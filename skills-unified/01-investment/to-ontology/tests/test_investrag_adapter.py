@@ -153,16 +153,21 @@ class InvestragAdapterTest(unittest.TestCase):
         config['heat_path_kind'] = 'synthetic-heat-paths'
         config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
         concept = self.kb / config['paths']['concept']
+        rejected = ['/Users/private/research.md', '../outside.md', r'C:\private\secret.md']
         concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
             '_kind': 'synthetic-heat-paths',
             'paths': [{'label': 'Unsafe synthetic path',
                        'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
-                       'evidence': ['../outside.md']}],
+                       'evidence': rejected}],
         }) + '\n```\n')
         out = self.kb / 'dist/graph.html'
         result = self.cli('build', self.kb, '--out', out)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('invalid or missing evidence', result.stderr)
+        self.assertIn(f'{concept.name}: heat_paths[0]: invalid or missing evidence', result.stderr)
+        for ref in rejected:
+            self.assertNotIn(ref, result.stderr)
+            self.assertNotIn(repr(ref), result.stderr)
+            self.assertNotIn(ref, result.stdout)
         self.assertFalse(out.exists())
 
     def test_embedded_edges_reject_host_paths_before_writing(self):

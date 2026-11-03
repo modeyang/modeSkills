@@ -246,7 +246,7 @@ class InvestragAdapter(GenericAdapter):
                         or '\\' in ref or '..' in relative.parts
                         or not target.resolve().is_relative_to(self.directory.resolve())
                         or not target.is_file()):
-                    errors.append(f'{label}: invalid or missing evidence {ref!r}')
+                    errors.append(f'{label}: invalid or missing evidence')
                 else:
                     safe_evidence.append(ref)
             paths.append({'id': item.get('id', str(index)), 'label': item['label'],
