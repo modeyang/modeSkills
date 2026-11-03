@@ -113,18 +113,18 @@ class CompanySelectionTest(unittest.TestCase):
 
     def test_yaml_errors_do_not_echo_private_source_lines(self):
         card = self.cards / 'broken.md'
-        secret = '/Users/private/research.md'
-        card.write_text(f'---\nname: [ssb.mat.powder, {secret}\n---\n')
+        private_path = '/Users/private/research.md'
+        card.write_text(f'---\nname: [ssb.mat.powder, {private_path}\n---\n')
         for command in ('validate', 'build', 'coverage'):
             result = self.cli(command, self.kb)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('invalid YAML', result.stdout + result.stderr)
-            self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertNotIn(private_path, result.stdout + result.stderr)
         card.unlink()
-        (self.kb / 'ontology.yaml').write_text(f'title: [{secret}\n')
+        (self.kb / 'ontology.yaml').write_text(f'title: [{private_path}\n')
         result = self.cli('validate', self.kb)
         self.assertIn('invalid YAML', result.stderr)
-        self.assertNotIn(secret, result.stderr)
+        self.assertNotIn(private_path, result.stderr)
 
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
@@ -212,6 +212,29 @@ class EdgeCompatibilityTest(CompanySelectionTest):
         assert match is not None
         graph = json.loads(match[1])
         self.assertEqual(graph['nodes'][0]['grades'], ['M8', 'M9', 'M10:Q'])
+
+    def test_company_mapping_table_does_not_replace_nodes(self):
+        self.config.pop('nodes')
+        self.save()
+        self.concept.write_text(
+            '| ID | 名称 | 术语来源 | 卡点 | 代际 |\n'
+            '| --- | --- | --- | --- | --- |\n'
+            '| ssb.mat.powder | 粉末 | 原料 | 成本 | M8 |\n'
+            '| ssb.mat.sulfide | 材料 | 原料 | 成本 | — |\n'
+            '| ssb.equip.sinter | 设备 | 工具 | 成本 | — |\n'
+            '| ssb.cell.stack | 电芯 | 产品 | 成本 | — |\n\n'
+            '| 节点 | 已有映射 | 新增候选 |\n'
+            '| --- | --- | --- |\n'
+            '| ssb.mat.powder | 企业 | 候选 |\n'
+            '| ssb.mat.unknown | 企业 | 候选 |\n' + self.block([]))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        assert match is not None
+        nodes = json.loads(match[1])['nodes']
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual((nodes[0]['name'], nodes[0]['summary'], nodes[0]['bottleneck'], nodes[0]['grades']),
+                         ('粉末', '原料', '成本', ['M8']))
 
 class ExternalConfigTest(CompanySelectionTest):
     def test_build_with_config_outside_knowledge_base(self):
