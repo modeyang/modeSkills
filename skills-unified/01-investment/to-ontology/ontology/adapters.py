@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath
 import yaml
 
 from .companies import load_companies
-from .config import yaml_error
+from .config import NODE_ID, yaml_error
 
 GENERIC_PATH_KEYS = ('sources', 'extracted', 'companies', 'concept', 'edges', 'output')
 GENERIC_DIRECTORIES = ('sources', 'extracted', 'companies')
@@ -145,7 +145,8 @@ class InvestragAdapter(GenericAdapter):
             nodes[ident] = {'id': ident, 'name': row.get('名称') or ident.rsplit('.', 1)[-1],
                           'segment': ident.split('.')[1],
                           'summary': row.get('术语来源') or row.get('说明') or '本体卡节点表',
-                          'bottleneck': row.get('卡点') or '未标注',
+                          'source': row.get('术语来源', '本体卡节点表'),
+                          'bottleneck': row.get('卡点', ''),
                           'facets': [mark for mark in marks if mark in facets],
                           'grades': marks, 'external': row.get('外部本体', ''),
                           'upstreamText': row.get('上游') or row.get('输入', ''),
@@ -243,7 +244,7 @@ class InvestragAdapter(GenericAdapter):
                 target = self.directory / relative
                 if (not isinstance(ref, str) or not ref or relative.is_absolute()
                         or PureWindowsPath(ref).drive or PureWindowsPath(ref).is_absolute()
-                        or '\\' in ref or '..' in relative.parts
+                        or '\0' in ref or '\\' in ref or '..' in relative.parts
                         or not target.resolve().is_relative_to(self.directory.resolve())
                         or not target.is_file()):
                     errors.append(f'{label}: invalid or missing evidence')
@@ -272,11 +273,11 @@ class InvestragAdapter(GenericAdapter):
             if isinstance(company, dict):
                 for field in ('chain_nodes', 'chain_adjacent'):
                     if field in company and (not isinstance(company[field], list) or any(
-                            not isinstance(node, str) or not node.strip() for node in company[field])):
+                            not isinstance(node, str) or not NODE_ID.fullmatch(node) for node in company[field])):
                         errors.append(f'{card.name}: {field}: expected list of node strings')
                 grades = company.get('chain_grade')
                 if grades is not None and (not isinstance(grades, dict) or any(
-                        not isinstance(node, str) or not node.strip()
+                        not isinstance(node, str) or not NODE_ID.fullmatch(node)
                         or not isinstance(values, list) or not values
                         or any(not isinstance(value, str) or not value.strip() for value in values)
                         for node, values in grades.items())):
@@ -289,7 +290,7 @@ class InvestragAdapter(GenericAdapter):
                         errors.append(f'{card.name}: {field}: expected list')
                     else:
                         for index, item in enumerate(value):
-                            if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not item['node'].strip():
+                            if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not NODE_ID.fullmatch(item['node']):
                                 errors.append(f'{card.name}: {field}[{index}]: expected mapping with a node string')
             if card_nodes(company, root):
                 selected.append(card)
@@ -306,13 +307,23 @@ class InvestragAdapter(GenericAdapter):
 def read_frontmatter(card, errors):
     parts = []
     try:
-        parts = card.read_text(encoding='utf-8').split('---', 2)
+        text = card.read_text(encoding='utf-8')
+        if not text.lstrip().startswith('---') and not (
+                re.match(r'(?:company_|\d{6}_)', card.stem, re.I)
+                or re.search(r'(?m)^\s*(?:company_id|ticker|code|chain_nodes|chain_adjacent|chain_grade|exposures|chain_exposures)\s*:', text)):
+            return None
+        parts = text.split('---', 2)
         if len(parts) != 3 or parts[0].strip():
             if len(parts) == 2 and not parts[0].strip():
                 errors.append(f'{card.name}: missing closing YAML frontmatter delimiter')
+            else:
+                errors.append(f'{card.name}: expected YAML frontmatter')
             return None
         company = yaml.safe_load(parts[1])
-        return company if isinstance(company, dict) else None
+        if not isinstance(company, dict):
+            errors.append(f'{card.name}: expected YAML frontmatter mapping')
+            return None
+        return company
     except yaml.YAMLError as exc:
         errors.append(f'{card.name}: {yaml_error(exc)}')
         return None

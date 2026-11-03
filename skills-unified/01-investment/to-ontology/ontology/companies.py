@@ -87,29 +87,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             check_facets(exposure, context, facets, errors)
             if legacy_only:
                 continue
-            if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
-                errors.append(f'{context}.commercial: invalid')
-            if not isinstance(exposure.get('revenue_disclosed'), str) or not exposure['revenue_disclosed'].strip():
-                errors.append(f'{context}.revenue_disclosed: required string')
-            try:
-                if not isinstance(exposure.get('as_of'), str):
-                    raise ValueError()
-                date.fromisoformat(exposure['as_of'])
-            except ValueError:
-                errors.append(f'{context}.as_of: expected ISO date string')
-            if exposure.get('verification_status') not in ('unverified', 'verified', 'disputed', 'outdated'):
-                errors.append(f'{context}.verification_status: invalid')
-            evidence = exposure.get('evidence')
-            if not isinstance(evidence, list) or not evidence:
-                errors.append(f'{context}.evidence: expected nonempty list')
-                continue
-            for value in evidence:
-                if (not isinstance(value, str) or not value or Path(value).is_absolute()
-                    or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
-                    or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
-                    or not (directory / value).resolve().is_relative_to(directory.resolve())
-                    or not (directory / value).is_file()):
-                    errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
+            validate_business_exposure(exposure, context, directory, errors)
         if not legacy_only:
             for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
                 if field in company:
@@ -123,6 +101,33 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
         company['exposures'] = exposures
         companies.append(company)
     return companies
+
+
+def validate_business_exposure(exposure, context, directory, errors, redact=False):
+    if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
+        errors.append(f'{context}.commercial: invalid')
+    if not isinstance(exposure.get('revenue_disclosed'), str) or not exposure['revenue_disclosed'].strip():
+        errors.append(f'{context}.revenue_disclosed: required string')
+    try:
+        if not isinstance(exposure.get('as_of'), str):
+            raise ValueError()
+        date.fromisoformat(exposure['as_of'])
+    except ValueError:
+        errors.append(f'{context}.as_of: expected ISO date string')
+    if exposure.get('verification_status') not in ('unverified', 'verified', 'disputed', 'outdated'):
+        errors.append(f'{context}.verification_status: invalid')
+    evidence = exposure.get('evidence')
+    if not isinstance(evidence, list) or not evidence:
+        errors.append(f'{context}.evidence: expected nonempty list')
+        return
+    for value in evidence:
+        if (not isinstance(value, str) or not value or Path(value).is_absolute()
+            or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
+            or '\0' in value or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
+            or not (directory / value).resolve().is_relative_to(directory.resolve())
+            or not (directory / value).is_file()):
+            detail = '' if redact or (isinstance(value, str) and '\0' in value) else f' {value!r}'
+            errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
 
 
 def legacy_exposures(company, label, errors):

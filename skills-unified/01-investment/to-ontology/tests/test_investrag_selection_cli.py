@@ -24,14 +24,13 @@ class CompanySelectionTest(unittest.TestCase):
                               cwd=ROOT, text=True, capture_output=True)
 
     def test_unrelated_cards_and_other_industries_do_not_break_build(self):
-        (self.cards / 'notes.md').write_text('not a company card', encoding='utf-8')
         (self.cards / 'unrelated.md').write_text('---\nname: unrelated\nchain_nodes: [other.foo.bar]\n---\n', encoding='utf-8')
         card = self.cards / '900001_示例材料.md'
         parts = card.read_text().split('---', 2)
         data = yaml.safe_load(parts[1])
         data['chain_nodes'].append('other.foo.bar')
         data['chain_grade']['other.foo.bar'] = ['other:grade']
-        data['exposures'].append({'node': 'other.foo.bar', 'role': 'direct'})
+        data['exposures'].append(dict(data['exposures'][0], node='other.foo.bar', business_id='other'))
         card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
         result = self.cli('build', self.kb)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -41,6 +40,81 @@ class CompanySelectionTest(unittest.TestCase):
         assert match is not None
         graph = json.loads(match[1])
         self.assertNotIn('other.foo.bar', json.dumps(graph))
+
+    def test_notes_and_company_cards_without_frontmatter(self):
+        note = self.cards / 'research-notes.md'
+        note.write_text('# Research notes\nOrdinary notes without frontmatter.\n')
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.kb / 'dist/index.html'
+        original = out.read_text()
+        for name, content in (('900099_Broken.md', '# missing frontmatter'),
+                              ('company_broken.md', '# missing frontmatter'),
+                              ('semantic.md', 'company_id: missing-frontmatter')):
+            card = self.cards / name
+            card.write_text(content)
+            result = self.cli('build', self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('expected YAML frontmatter', result.stderr)
+            self.assertEqual(out.read_text(), original)
+            card.write_text('---\nname: Unmapped\nchain_nodes: []\n---\n')
+        for frontmatter in ('[]', 'null', 'plain text'):
+            note.write_text(f'---\n{frontmatter}\n---\n')
+            result = self.cli('build', self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('expected YAML frontmatter mapping', result.stderr)
+
+    def test_other_industry_invalid_evidence_does_not_block_selected_graph(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        data['exposures'].append({'node': 'other.foo.bar', 'business_id': 'other',
+                                  'role': 'direct', 'evidence': ['missing.md']})
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        html = (self.kb / 'dist/index.html').read_text()
+        self.assertNotIn('other.foo.bar', html)
+        data['exposures'][0]['evidence'] = ['missing.md']
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('.evidence:', result.stdout + result.stderr)
+        self.assertEqual((self.kb / 'dist/index.html').read_text(), html)
+
+    def test_nul_evidence_is_redacted_and_does_not_traceback(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        secret = 'private-marker\x00secret.md'
+        data['exposures'][0]['evidence'] = [secret]
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            output = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('.evidence: invalid or missing', output)
+            self.assertNotIn('private-marker', output)
+            self.assertNotIn('Traceback', output)
+
+    def test_nul_heat_path_evidence_is_redacted(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'test-heat'
+        config_path.write_text(yaml.safe_dump(config))
+        concept = self.kb / config['paths']['concept']
+        block = {'_kind': 'test-heat', 'paths': [{'label': 'test',
+                 'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                 'evidence': ['private-marker\x00secret.md']}]}
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps(block) + '\n```\n')
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid or missing evidence', result.stderr)
+        self.assertNotIn('private-marker', result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stdout + result.stderr)
 
     def test_unclosed_relevant_frontmatter_fails_without_artifact(self):
         card = self.cards / '900002_示例设备.md'
@@ -237,6 +311,23 @@ class EdgeCompatibilityTest(CompanySelectionTest):
         assert match is not None
         graph = json.loads(match[1])
         self.assertEqual(graph['nodes'][0]['grades'], ['M8', 'M9', 'M10:Q'])
+
+    def test_legacy_node_source_and_empty_bottleneck_are_preserved(self):
+        self.config.pop('nodes')
+        self.save()
+        self.concept.write_text(
+            '| ID | 名称 | 说明 | 卡点 |\n| --- | --- | --- | --- |\n'
+            '| ssb.mat.powder | 粉末 | 说明文本 | |\n'
+            '| ssb.mat.sulfide | 材料 | 说明文本 | |\n'
+            '| ssb.equip.sinter | 设备 | 说明文本 | |\n'
+            '| ssb.cell.stack | 电芯 | 说明文本 | |\n' + self.block([]))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        assert match is not None
+        node = json.loads(match[1])['nodes'][0]
+        self.assertEqual((node['summary'], node['source'], node['bottleneck']),
+                         ('说明文本', '本体卡节点表', ''))
 
     def test_company_mapping_table_does_not_replace_nodes(self):
         self.config.pop('nodes')

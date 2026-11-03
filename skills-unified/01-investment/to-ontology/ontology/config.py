@@ -62,6 +62,7 @@ def load(directory, config_path=None):
     adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors,
                            config.get('edge_kind'), config.get('allow_missing_edges', False),
                            config.get('heat_path_kind'))
+    original_config = dict(config)
     if config.get('adapter') == 'investrag' and 'nodes' not in config:
         facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
         config['nodes'] = adapter.nodes(facet_ids, errors)
@@ -89,7 +90,9 @@ def load(directory, config_path=None):
                 errors.append(f'{label}: duplicate id {ident}')
             ids.add(ident)
             for field in (('label', 'short') if key == 'segments' else ('label',) if key == 'facets' else ('name', 'segment', 'summary', 'bottleneck')):
-                if not isinstance(item.get(field), str) or not item[field].strip():
+                if (not isinstance(item.get(field), str) or
+                        (not item[field].strip() and not (key == 'nodes' and field == 'bottleneck'
+                         and config.get('adapter') == 'investrag' and 'nodes' not in original_config))):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
