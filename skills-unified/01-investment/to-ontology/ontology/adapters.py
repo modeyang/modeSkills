@@ -153,10 +153,14 @@ class InvestragAdapter(GenericAdapter):
         try:
             text = path.read_text(encoding='utf-8')
             blocks = []
-            for candidate in re.findall(r'```json\s*\n(.*?)\n```', text, re.S):
+            for match in re.finditer(r'```json[^\S\n]*\n(.*?)(\n```|\Z)', text, re.S):
+                if not match.group(2):
+                    errors.append(f'{path.name}: unclosed JSON block while reading edges of kind {self.edge_kind!r}')
+                    continue
                 try:
-                    block = json.loads(candidate)
+                    block = json.loads(match.group(1))
                 except ValueError:
+                    errors.append(f'{path.name}: malformed JSON block while reading edges of kind {self.edge_kind!r}')
                     continue
                 if isinstance(block, dict) and block.get('_kind') == self.edge_kind:
                     blocks.append(block)
@@ -187,7 +191,9 @@ class InvestragAdapter(GenericAdapter):
             company = read_frontmatter(card, errors, root)
             if card_nodes(company, root):
                 selected.append(card)
-        normalize = lambda company, card, errors: normalize_investrag_card(company, card, errors, root)
+        def normalize(company, card, errors):
+            normalize_investrag_card(company, card, errors, root)
+
         companies = load_companies(self.directory, path, nodes, facets, errors, cards=selected,
                                    allow_legacy=True, normalize=normalize)
         return companies
@@ -198,6 +204,8 @@ def read_frontmatter(card, errors, root):
     try:
         parts = card.read_text(encoding='utf-8').split('---', 2)
         if len(parts) != 3 or parts[0].strip():
+            if len(parts) == 2 and not parts[0].strip():
+                errors.append(f'{card.name}: missing closing YAML frontmatter delimiter')
             return None
         company = yaml.safe_load(parts[1])
         return company if isinstance(company, dict) else None

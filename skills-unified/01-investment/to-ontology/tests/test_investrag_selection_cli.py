@@ -42,6 +42,15 @@ class CompanySelectionTest(unittest.TestCase):
         graph = json.loads(match[1])
         self.assertNotIn('other.foo.bar', json.dumps(graph))
 
+    def test_unclosed_relevant_frontmatter_fails_without_artifact(self):
+        card = self.cards / '900002_示例设备.md'
+        card.write_text('---\nname: 未完成卡片\n', encoding='utf-8')
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(card.name, result.stderr)
+        self.assertIn('missing closing YAML frontmatter delimiter', result.stderr)
+        self.assertFalse((self.kb / 'dist/index.html').exists())
+
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
@@ -81,6 +90,24 @@ class EdgeCompatibilityTest(CompanySelectionTest):
         self.save()
         result = self.cli('build', self.kb)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_optional_malformed_edge_block_fails_without_artifact(self):
+        self.config['allow_missing_edges'] = True
+        self.save()
+        self.concept.write_text(self.concept.read_text() + '\n```json\n{"edges": [}\n```\n')
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('malformed JSON block', result.stderr)
+        self.assertFalse((self.kb / 'dist/index.html').exists())
+
+    def test_optional_unclosed_json_block_fails_without_artifact(self):
+        self.config['allow_missing_edges'] = True
+        self.save()
+        self.concept.write_text(self.concept.read_text() + '\n```json\n{"_kind": "test-edges", "edges": []}')
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unclosed JSON block', result.stderr)
+        self.assertFalse((self.kb / 'dist/index.html').exists())
 
     def test_invalid_edge_kind_and_present_unsafe_edge_path(self):
         for value in ('', False, 0):
