@@ -428,6 +428,18 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('validate', self.demo)
         self.assertEqual(result.returncode, 1)
         self.assertIn('bom_share_pct', result.stderr)
+        for edit, expected in [
+            (lambda d: d['nodes'][0].update({'market_size': {'value': 0, 'unit': '亿元', 'as_of': 2025}}), 'market_size'),
+            (lambda d: d['nodes'][0].update({'market_size': {'value': 1, 'unit': '亿元', 'as_of': -1}}), 'market_size'),
+            (lambda d: d['nodes'][0].update({'capex_intensity': 'huge'}), 'capex_intensity'),
+        ]:
+            with self.subTest(expected=expected):
+                shutil.rmtree(self.demo)
+                shutil.copytree(DEMO, self.demo)
+                self.config(edit)
+                result = self.run_cli('validate', self.demo)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr)
         shutil.rmtree(self.demo)
         shutil.copytree(DEMO, self.demo)
         card = self.demo / 'companies/alpha.md'
@@ -438,6 +450,32 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('validate', self.demo)
         self.assertEqual(result.returncode, 1)
         self.assertIn('revenue_exposure_pct', result.stderr)
+
+    def test_null_optional_fields_mean_unknown(self):
+        card = self.demo / 'companies/alpha.md'
+        parts = card.read_text().split('---', 2)
+        company = yaml.safe_load(parts[1])
+        company['exposures'][0].update({'revenue_exposure_pct': None, 'supply_tier': None})
+        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+        self.assertEqual(self.run_cli('validate', self.demo).returncode, 0)
+        out = self.demo / 'dist/null.html'
+        self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 0)
+        text = out.read_text()
+        self.assertNotIn('null%', text)
+        manifest = json.loads(self.run_cli('coverage', self.demo, '--json').stdout)
+        self.assertIn(company['exposures'][0]['business_id'],
+                      [item['business'] for item in manifest['unquantifiedExposures']])
+
+    def test_legacy_only_cards_are_not_quantification_gaps(self):
+        kb = self.base / 'legacy-kb'
+        shutil.copytree(ROOT / 'tests/fixtures/investrag-kb', kb)
+        card = kb / '02_knowledge/companies'
+        (card / '900002_示例设备.md').write_text(
+            '---\ncompany_id: legacy-demo\nname: 旧卡公司\nticker: DEMO-L\n'
+            'chain_nodes: [ssb.equip.sinter]\n---\n', encoding='utf-8')
+        manifest = json.loads(self.run_cli('coverage', kb, '--json').stdout)
+        self.assertIn('legacy-demo', manifest['unmigratedCards'])
+        self.assertNotIn('legacy-demo', [item['company'] for item in manifest['unquantifiedExposures']])
 
     def test_validate_errors_identify_objects(self):
         for edit, expected in [

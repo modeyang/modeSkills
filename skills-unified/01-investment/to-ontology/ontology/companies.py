@@ -146,7 +146,9 @@ def check_quantitative_exposure(exposure, context, errors):
                 errors.append(f'{context}.{field}: expected 0-100 number or ascending [low, high]')
         elif not check_percentage(value):
             errors.append(f'{context}.{field}: expected 0-100 number or ascending [low, high]')
-    if 'supply_tier' in exposure and exposure['supply_tier'] not in SUPPLY_TIERS:
+    # Explicit null means "unknown" for every optional field, so omission and null behave alike.
+    tier = exposure.get('supply_tier')
+    if tier is not None and tier not in SUPPLY_TIERS:
         errors.append(f'{context}.supply_tier: expected tier_1, tier_2 or sub_contractor')
     anchors = exposure.get('customer_anchors')
     if anchors is not None and (not isinstance(anchors, list) or not anchors

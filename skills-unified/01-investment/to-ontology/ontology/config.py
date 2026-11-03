@@ -151,23 +151,25 @@ PRICING_POWER = ('cost_pass_through', 'absorbed', 'squeezed')
 
 def check_percentage(value):
     """Accept a 0-100 number, so unverified shares stay optional rather than guessed."""
-    return (type(value) in (int, float) and 0 <= value <= 100)
+    return type(value) in (int, float) and 0 <= value <= 100
 
 
 def check_economic_profile(node, label, errors):
     """Validate optional node economics; a missing share stays unknown, never zero."""
-    if 'bom_share_pct' in node and not check_percentage(node['bom_share_pct']):
-        errors.append(f'{label}.bom_share_pct: expected 0-100 number')
-    if 'cr3_cr5' in node and not check_percentage(node['cr3_cr5']):
-        errors.append(f'{label}.cr3_cr5: expected 0-100 number')
+    for field in ('bom_share_pct', 'cr3_cr5'):
+        if field in node and not check_percentage(node[field]):
+            errors.append(f'{label}.{field}: expected 0-100 number')
     if 'capex_intensity' in node and node['capex_intensity'] not in CAPEX_INTENSITY:
         errors.append(f'{label}.capex_intensity: expected high, medium or low')
     size = node.get('market_size')
-    if size is not None and (not isinstance(size, dict) or type(size.get('value')) not in (int, float)
-                             or size['value'] < 0
-                             or not isinstance(size.get('unit'), str) or not size['unit'].strip()
-                             or type(size.get('as_of')) is not int):
-        errors.append(f'{label}.market_size: expected value, unit and integer as_of year')
+    if size is None:
+        return
+    year = size.get('as_of') if isinstance(size, dict) else None
+    if (not isinstance(size, dict) or type(size.get('value')) not in (int, float)
+            or size['value'] <= 0 or type(size.get('value')) is bool
+            or not isinstance(size.get('unit'), str) or not size['unit'].strip()
+            or type(year) is not int or not 1900 <= year <= 2100):
+        errors.append(f'{label}.market_size: expected positive value, unit and as_of year within 1900-2100')
 
 
 def check_edge_economics(edge, label, errors):

@@ -21,6 +21,7 @@ def coverage(data, errors):
             continue
         for exposure in exposures:
             if isinstance(exposure, dict) and exposure.get('role') == 'direct' \
+                    and not exposure.get('legacy') \
                     and exposure.get('revenue_exposure_pct') is None:
                 result['unquantifiedExposures'].append(
                     {'company': company.get('company_id'), 'business': exposure.get('business_id'),

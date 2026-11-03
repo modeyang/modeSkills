@@ -68,9 +68,11 @@
     return element;
   }
   function relationLabel(relation) { return graph.relationLabels[relation] || relation; }
-  // Unverified sizes stay ranges: a single number would read as a disclosed figure.
-  function formatPct(value) {
-    return Array.isArray(value) ? `${value[0]}–${value[1]}%` : `${value}%`;
+  // A missing share must read as unknown; only a verified figure may stand alone.
+  function formatPct(value, verified) {
+    if (value === null || value === undefined) return '';
+    const text = Array.isArray(value) ? `${value[0]}–${value[1]}%` : `${value}%`;
+    return verified ? text : `约 ${text}（估算）`;
   }
   function nodeFacetIds(node) {
     return [...new Set([
@@ -96,13 +98,16 @@
       addText(panel, 'p', `${relationLabel(edge.relation)} · 置信度：${edge.confidence}`);
       addText(panel, 'p', `适用 Facet：${(edge.facets || []).map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、') || '未限定或证据不足'}`);
       const terms = [
-        edge.pricing_power ? `议价权：${{'cost_pass_through': '可顺价', 'absorbed': '自我消化', 'squeezed': '两头承压'}[edge.pricing_power] || edge.pricing_power}` : '',
-        edge.cost_sensitivity !== undefined ? `上游成本敏感度：${edge.cost_sensitivity}%` : ''
+        edge.pricing_power ? `成本传导：${{'cost_pass_through': '可顺价', 'absorbed': '自我消化', 'squeezed': '双向承压'}[edge.pricing_power] || edge.pricing_power}` : '',
+        edge.cost_sensitivity !== undefined ? `上游占成本比重：${edge.cost_sensitivity}%` : ''
       ].filter(Boolean);
-      if (terms.length) addText(panel, 'p', terms.join(' · '));
+      if (terms.length) addText(panel, 'p', `${terms.join(' · ')}（本体标注，未附单项证据）`);
       addText(panel, 'p', edge.relation === 'feeds'
         ? '候选产业传导关系；仍需事件、订单和收入证据验证，不能仅凭结构断言受益。'
         : '结构关系；不自动推出公司营收或投资结论。');
+      if (edge.pricing_power || edge.cost_sensitivity !== undefined) {
+        addText(panel, 'p', '结构关系不证明利润传导：成本可顺价与成本承压都是待验证假设，需要价格、订单和毛利率数据才能成立。');
+      }
       if (edge.source_refs?.length) {
         addText(panel, 'h3', '关系来源');
         edge.source_refs.forEach(ref => addText(panel, 'p', ref, 'source'));
@@ -116,12 +121,12 @@
     addText(panel, 'p', `定义：${node.summary}`);
     addText(panel, 'p', `卡点：${node.bottleneck || '本体未标注'}`);
     const economics = [
-      node.bom_share_pct !== undefined ? `BOM 成本占比：${node.bom_share_pct}%（未核实前仅作结构参考）` : '',
+      node.bom_share_pct !== undefined && node.bom_share_pct !== null ? `BOM 成本占比：${node.bom_share_pct}%` : '',
       node.market_size ? `市场规模：${node.market_size.value} ${node.market_size.unit}（${node.market_size.as_of}）` : '',
-      node.cr3_cr5 !== undefined ? `集中度 CR3/CR5：${node.cr3_cr5}%` : '',
-      node.capex_intensity ? `扩产壁垒：${{'high': '高', 'medium': '中', 'low': '低'}[node.capex_intensity] || node.capex_intensity}` : ''
+      node.cr3_cr5 !== undefined && node.cr3_cr5 !== null ? `集中度：CR3 或 CR5 为 ${node.cr3_cr5}%（看本体字段定义）` : '',
+      node.capex_intensity ? `资本开支强度：${{'high': '高', 'medium': '中', 'low': '低'}[node.capex_intensity] || node.capex_intensity}` : ''
     ].filter(Boolean);
-    addText(panel, 'p', `经济属性：${economics.join(' · ') || '未标注（缺口，不代表没有成本占比）'}`);
+    addText(panel, 'p', `经济属性（本体标注，未附单项证据）：${economics.join(' · ') || '未标注；这是缺口，不代表没有成本占比或市场规模'}`);
     addText(panel, 'p', `Facet：${nodeFacetIds(node).map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、') || '未标注（不代表适用所有路线）'}`);
     const upstream = graph.edges.filter(item => item.to === node.id)
       .map(item => `${labels.get(item.from) || item.from}（${relationLabel(item.relation)}）`).join('、');
@@ -143,13 +148,14 @@
       addText(item, 'strong', `${company.name}${company.ticker ? ` (${company.ticker})` : ''}`);
       addText(item, 'p', `${role} · ${exposure.business_id}`);
       addText(item, 'p', `商业化：${exposure.commercial || '未知'} · 营收披露：${exposure.revenue_disclosed || '未知'} · 核验：${exposure.verification_status || '未知'} · 截至：${exposure.as_of || '未知'}`, 'source');
+      const verified = exposure.verification_status === 'verified';
       const size = [
-        exposure.revenue_exposure_pct !== undefined ? `收入占比 ${formatPct(exposure.revenue_exposure_pct)}` : '',
-        exposure.profit_contribution_pct !== undefined ? `毛利贡献 ${formatPct(exposure.profit_contribution_pct)}` : '',
-        exposure.supply_tier ? `层级 ${{'tier_1': '一供', 'tier_2': '二供', 'sub_contractor': '代工'}[exposure.supply_tier] || exposure.supply_tier}` : '',
-        exposure.customer_anchors?.length ? `绑定 ${exposure.customer_anchors.join('、')}` : ''
+        formatPct(exposure.revenue_exposure_pct, verified) ? `收入占比 ${formatPct(exposure.revenue_exposure_pct, verified)}` : '',
+        formatPct(exposure.profit_contribution_pct, verified) ? `利润贡献 ${formatPct(exposure.profit_contribution_pct, verified)}` : '',
+        exposure.supply_tier ? `供应层级 ${{'tier_1': '一供', 'tier_2': '二供', 'sub_contractor': '代工'}[exposure.supply_tier] || exposure.supply_tier}` : '',
+        exposure.customer_anchors?.length ? `绑定客户 ${exposure.customer_anchors.join('、')}` : ''
       ].filter(Boolean);
-      addText(item, 'p', `业务规模：${size.join(' · ') || '未量化（缺口，不代表占比为零）'}`, 'source');
+      addText(item, 'p', `业务规模：${size.join(' · ') || '未量化；这是缺口，不代表占比为零'}`, 'source');
       addText(item, 'p', `Facet：${(exposure.facets || []).map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、') || '未标注'}`, 'source');
       if (exposure.evidence?.length) evidenceLinks(addText(item, 'p', '证据：'), exposure.evidence);
       panel.append(item);
