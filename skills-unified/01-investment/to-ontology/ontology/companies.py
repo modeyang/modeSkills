@@ -103,7 +103,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
     return companies
 
 
-def validate_business_exposure(exposure, context, directory, errors, redact=False):
+def validate_business_exposure(exposure, context, directory, errors):
     if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
         errors.append(f'{context}.commercial: invalid')
     if not isinstance(exposure.get('revenue_disclosed'), str) or not exposure['revenue_disclosed'].strip():
@@ -126,7 +126,7 @@ def validate_business_exposure(exposure, context, directory, errors, redact=Fals
             or '\0' in value or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
             or not (directory / value).resolve().is_relative_to(directory.resolve())
             or not (directory / value).is_file()):
-            detail = '' if redact or (isinstance(value, str) and '\0' in value) else f' {value!r}'
+            detail = '' if isinstance(value, str) and '\0' in value else f' {value!r}'
             errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
 
 

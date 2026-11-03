@@ -44,7 +44,8 @@ def resolve_paths(directory, paths, errors, required=GENERIC_PATH_KEYS,
         paths = {}
     for key in dict.fromkeys((*required, *paths)):
         value = paths.get(key)
-        if (not isinstance(value, str) or not value or Path(value).is_absolute()
+        if (not isinstance(value, str) or not value or '\0' in value
+                or Path(value).is_absolute()
                 or PureWindowsPath(value).drive or '\\' in value
                 or '..' in Path(value).parts):
             errors.append(f'paths.{key}: {value!r}; provide a safe relative path within the ontology directory')
@@ -308,9 +309,10 @@ def read_frontmatter(card, errors):
     parts = []
     try:
         text = card.read_text(encoding='utf-8')
+        body = re.sub(r'(?ms)^```.*?(?:^```|\Z)', '', text)
         if not text.lstrip().startswith('---') and not (
                 re.match(r'(?:company_|\d{6}_)', card.stem, re.I)
-                or re.search(r'(?m)^\s*(?:company_id|ticker|code|chain_nodes|chain_adjacent|chain_grade|exposures|chain_exposures)\s*:', text)):
+                or re.search(r'(?m)^\s*(?:company_id|ticker|code|chain_nodes|chain_adjacent|chain_grade|exposures|chain_exposures)\s*:', body)):
             return None
         parts = text.split('---', 2)
         if len(parts) != 3 or parts[0].strip():

@@ -116,6 +116,23 @@ class CompanySelectionTest(unittest.TestCase):
         self.assertNotIn('private-marker', result.stdout + result.stderr)
         self.assertNotIn('Traceback', result.stdout + result.stderr)
 
+    def test_nul_config_path_is_a_validation_error(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['paths']['companies'] = 'companies\x00secret'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('paths.companies', result.stderr)
+        self.assertNotIn('Traceback', result.stdout + result.stderr)
+
+    def test_fenced_company_example_in_a_note_is_not_a_card(self):
+        note = self.cards / 'research-notes.md'
+        note.write_text('# Notes\n```yaml\ncompany_id: 600000\nexposures: []\n```\n')
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unclosed_relevant_frontmatter_fails_without_artifact(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text('---\nname: 未完成卡片\n', encoding='utf-8')
