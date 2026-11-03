@@ -189,6 +189,17 @@ class InvestragAdapter(GenericAdapter):
                 errors.append(f'{card.name}: company card escapes ontology directory')
                 continue
             company = read_frontmatter(card, errors, root)
+            if isinstance(company, dict):
+                for field in ('exposures', 'chain_exposures'):
+                    if field not in company:
+                        continue
+                    value = company[field]
+                    if not isinstance(value, list):
+                        errors.append(f'{card.name}: {field}: expected list')
+                    else:
+                        for index, item in enumerate(value):
+                            if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not item['node'].strip():
+                                errors.append(f'{card.name}: {field}[{index}]: expected mapping with a node string')
             if card_nodes(company, root):
                 selected.append(card)
         def normalize(company, card, errors):

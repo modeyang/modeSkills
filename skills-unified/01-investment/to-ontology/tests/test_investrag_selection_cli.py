@@ -51,6 +51,22 @@ class CompanySelectionTest(unittest.TestCase):
         self.assertIn('missing closing YAML frontmatter delimiter', result.stderr)
         self.assertFalse((self.kb / 'dist/index.html').exists())
 
+    def test_malformed_exposure_cannot_hide_a_card(self):
+        card = self.cards / 'malformed.md'
+        out = self.kb / 'dist/index.html'
+        out.parent.mkdir(exist_ok=True)
+        out.write_text('existing artifact', encoding='utf-8')
+        for field in ('exposures', 'chain_exposures'):
+            for value in ({'node': 'ssb.mat.powder'}, [{'role': 'direct'}], ['ssb.mat.powder'], None):
+                with self.subTest(field=field, value=value):
+                    card.write_text('---\n' + yaml.safe_dump({'name': 'Synthetic', field: value}) + '---\n')
+                    for command in ('validate', 'build'):
+                        result = self.cli(command, self.kb)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(card.name, result.stderr)
+                        self.assertIn(field, result.stderr)
+                        self.assertEqual(out.read_text(), 'existing artifact')
+
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
@@ -188,6 +204,28 @@ class OptionalLegacyFieldsTest(CompanySelectionTest):
         self.assertEqual((exposure['facets'], exposure['commercial'], exposure['revenue_disclosed']), ([], None, '未知'))
 
 class RepeatedNodesTest(EdgeCompatibilityTest):
+    def test_embedded_host_paths_in_concept_cells_are_rejected(self):
+        self.config.pop('nodes')
+        self.save()
+        template = ('| ID | 名称 | 说明 |\n| --- | --- | --- |\n'
+                    '| ssb.mat.powder | 粉末 | {summary} |\n'
+                    '| ssb.mat.sulfide | 材料 | 原料 |\n'
+                    '| ssb.equip.sinter | 设备 | 工具 |\n'
+                    '| ssb.cell.stack | 电芯 | 产品 |\n') + self.block([])
+        for summary in ('see /Users/private/research.md', 'see ~/research.md',
+                        r'see C:\\private\\research.md'):
+            with self.subTest(summary=summary):
+                self.concept.write_text(template.replace('{summary}', summary))
+                result = self.cli('build', self.kb)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('host absolute path', result.stderr)
+                self.assertNotIn(summary, result.stderr)
+                self.assertFalse((self.kb / 'dist/index.html').exists())
+        self.concept.write_text(template.replace('{summary}', 'https://example.com/Users/docs and ssb.mat/powder'))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('https://example.com/Users/docs', (self.kb / 'dist/index.html').read_text())
+
     def test_later_concept_row_replaces_earlier_row(self):
         self.config.pop('nodes')
         self.save()

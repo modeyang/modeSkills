@@ -152,7 +152,7 @@ def validate_chain_grade(company, label, nodes, declared, errors):
             errors.append(f'{context}.chain_grade: expected nonempty grade list')
 
 
-HOST_PATH = re.compile(r'^(?:~[/\\]|/[A-Za-z]|[A-Za-z]:[\\/]|/Users/|/home/|/Volumes/|/private/|/tmp/)')
+HOST_PATH = re.compile(r'(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|/(?!/)[A-Za-z]|[A-Za-z]:[\\/])')
 
 
 def check_no_host_paths(value, label, errors, field=''):
@@ -163,5 +163,5 @@ def check_no_host_paths(value, label, errors, field=''):
     elif isinstance(value, list):
         for index, child in enumerate(value):
             check_no_host_paths(child, label, errors, f'{field}[{index}]')
-    elif isinstance(value, str) and HOST_PATH.match(value):
-        errors.append(f'{label}{field}: host absolute path is not allowed: {value!r}')
+    elif isinstance(value, str) and HOST_PATH.search(value):
+        errors.append(f'{label}{field}: host absolute path is not allowed')
