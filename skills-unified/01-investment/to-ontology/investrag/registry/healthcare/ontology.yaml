@@ -1,0 +1,87 @@
+schema_version: 1
+id: healthcare
+root: health
+title: 医药总览本体
+subtitle: 六分支结构 · 业务级记录筛选 · 不含行情与集采快照
+adapter: investrag
+edge_kind: healthcare-ontology-edges
+segments:
+- id: drug
+  label: 药品
+  short: 药品
+- id: cxo
+  label: 研发生产外包
+  short: 外包
+- id: dev
+  label: 器械与诊断
+  short: 器械
+- id: svc
+  label: 医疗服务
+  short: 服务
+- id: dist
+  label: 流通与零售
+  short: 流通
+- id: tool
+  label: 生命科学工具
+  short: 工具
+facets:
+- id: tech:small
+  label: 小分子
+  short: 小分子
+- id: tech:biologic
+  label: 抗体/生物药
+  short: 生物药
+- id: tech:adc
+  label: ADC
+  short: ADC
+- id: tech:peptide
+  label: 多肽
+  short: 多肽
+- id: mech:glp1
+  label: GLP-1 机制
+  short: GLP-1
+- id: buyer:hospital
+  label: 买方：医院
+  short: 医院
+- id: buyer:pharma
+  label: 买方：药企
+  short: 药企
+- id: ai:platform
+  label: AI 平台层
+  short: AI平台
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_医药总览本体.md
+  output: deliverables/dashboards/knowledge
+allow_missing_edges: true
+graph_aria: 医药总览：药品、研发生产外包、器械与诊断、医疗服务、流通零售、生命科学工具的节点关系图
+search_placeholder: 搜索分支、环节或节点 ID…
+grade_term: 标记
+grade_hint: tech/mech 是技术与机制，buyer 是买方；未标注表示未知，不等于适用全部
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+related:
+- aipharma
+index_meta:
+  title: 医药总览本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 医药
+  tags:
+  - 医药
+  - 医疗器械
+  - IVD
+  - CXO
+  - ontology
+  - 交互图谱
+  summary: 交互查看医药六大分支节点、业务级记录与公司归属，供板块轮动时定位可核验关联。

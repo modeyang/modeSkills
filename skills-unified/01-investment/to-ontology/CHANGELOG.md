@@ -2,6 +2,11 @@
 
 本技能遵循 [Semantic Versioning](https://semver.org/)。首版为 `0.1.0`，是开源发布包版本，接口仍可能小幅调整。
 
+## Unreleased — issue #28 in progress
+
+- `validate`, `coverage` and `build` accept `--config` for configurations outside the knowledge-base root; `build --adapter` verifies the configured adapter. Ten legacy registry configurations are included for migration.
+- INVESTRAG reads selected-industry company mappings, legacy edge defaults and optional embedded edges, node table headers `ID`/`节点`, and spaced historical ranges. Production company and rendering parity remain incomplete; the legacy builder remains the supported production path.
+
 ## 0.1.0 — 2026-10（首版开源发布）
 
 首个可独立安装、可复现的版本。覆盖 spec #3 的 T1–T10：

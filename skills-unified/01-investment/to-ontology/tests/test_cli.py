@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -178,7 +179,8 @@ class CliTest(unittest.TestCase):
     def test_invalid_evidence_and_reconciliation(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
-        for replacement in ('../outside.md', '/tmp/outside.md', 'extracted/missing.md'):
+        for replacement in ('../outside.md', '/tmp/outside.md', '/unusual', r'C:\private\secret',
+                            r'\\server\share\secret', 'extracted/missing.md'):
             with self.subTest(evidence=replacement):
                 card.write_text(original.replace('extracted/demo-alpha-vision.md', replacement))
                 out = self.demo / 'dist/invalid.html'
@@ -243,6 +245,101 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
         self.assertEqual(out.read_text(), 'previous output')
 
+    def test_build_rejects_embedded_host_paths_and_accepts_normal_content(self):
+        card = self.demo / 'companies/alpha.md'
+        original = card.read_text()
+        edges = self.demo / 'edges.json'
+        original_edges = edges.read_text()
+        out = self.demo / 'dist/graph.html'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text('previous output')
+
+        for target in ('company', 'node', 'edge'):
+            for value in ('See /123/private/file for details', r'See \\server\share\secret for details'):
+                with self.subTest(target=target, value=value):
+                    if target == 'company':
+                        parts = original.split('---', 2)
+                        company = yaml.safe_load(parts[1])
+                        company['note'] = value
+                        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+                    elif target == 'node':
+                        self.config(lambda d, note=value: d['nodes'][0].update(note=note))
+                    else:
+                        data = json.loads(original_edges)
+                        data['edges'][0]['note'] = value
+                        edges.write_text(json.dumps(data))
+                    result = self.run_cli('build', self.demo, '--out', out)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('host absolute path', result.stderr)
+                    self.assertEqual(out.read_text(), 'previous output')
+                    card.write_text(original)
+                    self.config(lambda d: d['nodes'][0].pop('note', None))
+                    edges.write_text(original_edges)
+
+        self.config(lambda d: d['nodes'][0].update(note='See https://example.com/123/private/file; 1/2 and demo.sense.vision'))
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('https://example.com/123/private/file', out.read_text())
+
+    def test_exported_config_rejects_paths_without_disclosing_them(self):
+        out = self.demo / 'dist/graph.html'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text('previous output')
+        original = (self.demo / 'ontology.yaml').read_text()
+        cases = [
+            ('title', lambda d, v: d.update(title=v)),
+            ('subtitle', lambda d, v: d.update(subtitle=v)),
+            ('segments', lambda d, v: d['segments'][0].update(label=v)),
+            ('facets', lambda d, v: d['facets'][0].update(extra={v: 'x'})),
+            ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
+        ]
+        for field, edit in cases:
+            for value in ('See /Users/private/secret', 'See /123/private/file', '查看 /用户/秘密',
+                          '路径：/用户/秘密', r'See C:\private\secret', r'查看\\server\share\secret'):
+                with self.subTest(field=field, value=value):
+                    (self.demo / 'ontology.yaml').write_text(original)
+                    self.config(lambda d: edit(d, value))
+                    for command in ('validate', 'build', 'coverage'):
+                        result = self.run_cli(command, self.demo)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn('host absolute path', result.stdout + result.stderr)
+                        self.assertNotIn(value, result.stdout + result.stderr)
+                        self.assertNotIn('secret', result.stdout + result.stderr)
+                    self.assertEqual(out.read_text(), 'previous output')
+
+    def test_slash_labels_work_across_commands(self):
+        for title in ('增长率（%）/年', 'AI /ML', '上游/下游', '比例 1/2'):
+            with self.subTest(title=title):
+                self.config(lambda data, value=title: data.update(title=value))
+                out = self.demo / 'dist/labels.html'
+                for command in ('validate', 'coverage', 'build'):
+                    args = ('--out', out) if command == 'build' else ()
+                    result = self.run_cli(command, self.demo, *args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                text = out.read_text()
+                self.assertIn(title, text)
+
+    def test_exported_config_accepts_urls_html_and_unicode(self):
+        title = '中文 <b>标题</b> https://example.com/用户/秘密?x=1/2'
+        registry = runpy.run_path(str(ROOT / 'investrag/build_ontology_view.py'))['ONTOLOGIES']
+        label = registry['endpoint_ai']['grades'][4]['label']
+        self.assertEqual(label, '量化/压缩模型')
+        def edit_config(data):
+            data.update(title=title, subtitle='上游/下游；比例 1/2；</script>')
+            data['facets'][0]['label'] = label
+        self.config(edit_config)
+        out = self.demo / 'dist/graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = out.read_text()
+        self.assertIn('&lt;b&gt;标题&lt;/b&gt;', text)
+        payload = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1]
+        graph = json.loads(payload)
+        self.assertEqual(graph['title'], title)
+        self.assertEqual(graph['subtitle'], '上游/下游；比例 1/2；</script>')
+        self.assertEqual(graph['facets'][0]['label'], label)
+        self.assertNotIn('<', payload)
+
     def test_host_paths_legacy_bypass_and_segment_mismatch_are_rejected(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
@@ -268,6 +365,7 @@ class CliTest(unittest.TestCase):
             (lambda d: d['nodes'].append(d['nodes'][0]), 'demo.sense.vision'),
             (lambda d: d['paths'].pop('companies'), 'paths.companies'),
             (lambda d: d['paths'].update(companies='../escape'), 'paths.companies'),
+            (lambda d: d['paths'].update(companies='/unusual'), 'paths.companies'),
         ]:
             with self.subTest(expected=expected):
                 shutil.rmtree(self.demo)

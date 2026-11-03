@@ -52,7 +52,7 @@
       const badge = document.createElement('span');
       badge.className = `badge ${exposure.role}`;
       badge.textContent = exposure.role === 'direct' ? '直接业务' : '相邻业务';
-      p.append(badge, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of} · ${exposure.verification_status} `));
+      p.append(badge, document.createTextNode(` ${company.name}${company.ticker ? ` (${company.ticker})` : ''} · ${exposure.business_id} · ${exposure.as_of} · ${exposure.verification_status} `));
       exposure.evidence.forEach((path, i) => {
         const link = document.createElement('a'); link.href = path; link.textContent = `证据 ${i + 1}`; p.append(link, ' ');
       });

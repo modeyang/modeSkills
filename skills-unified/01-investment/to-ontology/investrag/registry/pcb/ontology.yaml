@@ -1,0 +1,69 @@
+schema_version: 1
+id: pcb
+root: pcb
+title: PCB 产业链本体
+subtitle: 结构关系可视化 · 直接营收与相邻业务分层 · 不含实时行情快照
+adapter: investrag
+edge_kind: pcb-ontology-edges
+segments:
+- id: mat
+  label: 上游材料
+  short: 材料
+- id: proc
+  label: 加工工艺
+  short: 工艺
+- id: equip
+  label: 关键设备
+  short: 设备
+- id: fab
+  label: 中游制造
+  short: 制造
+- id: app
+  label: 终端应用
+  short: 应用
+facets:
+- id: M8
+  label: M8
+  short: M8
+- id: M9
+  label: M9
+  short: M9
+- id: M10:Q
+  label: M10 · M9+Q布
+  short: M10·Q
+- id: M10:PTFE
+  label: M10 · 改性PTFE
+  short: M10·PTFE
+- id: M10:HC
+  label: M10 · 含氟碳氢
+  short: M10·HC
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_PCB产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: PCB产业链从材料、工艺、设备、制造到应用的节点关系图
+search_placeholder: 搜索公司、产品或节点 ID…
+grade_term: 代际
+grade_hint: 空白的边/节点表示与代际无关或证据不足；选中某一代仅高亮该代，其余变暗
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: PCB产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 电子·PCB
+  tags:
+  - PCB
+  - ontology
+  - 交互图谱
+  summary: 交互查看PCB材料、工艺、设备、制造、应用节点与公司归属，区分直接业务和相邻关系。

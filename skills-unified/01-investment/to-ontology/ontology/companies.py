@@ -1,11 +1,11 @@
 """Read and validate company cards and business exposures."""
+import re
 from datetime import date
 from pathlib import Path, PureWindowsPath
-import re
 
 import yaml
 
-from .config import check_facets
+from .config import check_facets, yaml_error
 
 
 def load_companies(directory, path, nodes, facets, errors, cards=None,
@@ -27,14 +27,23 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             company = yaml.safe_load(parts[1])
             if not isinstance(company, dict):
                 raise ValueError('expected mapping')
-        except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
+        except yaml.YAMLError as exc:
+            errors.append(f'{card.name}: {yaml_error(exc)}')
+            continue
+        except (OSError, UnicodeError, ValueError) as exc:
             errors.append(f'{card.name}: {exc}')
             continue
         if normalize:
             normalize(company, card, errors)
-        label = f'{card.name} ({company.get("name", "company")})'
-        check_no_host_paths(company, label, errors)
-        for field in ('company_id', 'name', 'ticker'):
+        name_errors = []
+        check_no_host_paths(company.get('name'), 'company', name_errors)
+        label = f'{card.name} ({company.get("name", "company")})' if not name_errors else 'company'
+        path_errors = []
+        check_no_host_paths(company, label, path_errors)
+        if path_errors:
+            errors.extend(path_errors)
+            continue
+        for field in (('company_id', 'name') if allow_legacy else ('company_id', 'name', 'ticker')):
             if not isinstance(company.get(field), str) or not company[field].strip():
                 errors.append(f'{label}.{field}: required string')
         ident = company.get('company_id')
@@ -43,7 +52,9 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
                 errors.append(f'{label}.company_id: duplicate {ident}')
             ids.add(ident)
         exposures = company.get('exposures')
-        if exposures is None and allow_legacy and ('chain_nodes' in company or 'chain_adjacent' in company):
+        legacy_only = exposures is None and allow_legacy and ('chain_nodes' in company or 'chain_adjacent' in company)
+        company.pop('legacy_only', None)
+        if legacy_only:
             exposures = legacy_exposures(company, label, errors)
             company['legacy_only'] = True
         if not isinstance(exposures, list):
@@ -74,7 +85,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             elif isinstance(node, str):
                 assigned[role].add(node)
             check_facets(exposure, context, facets, errors)
-            if exposure.get('_legacy_generated'):
+            if legacy_only:
                 continue
             if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
                 errors.append(f'{context}.commercial: invalid')
@@ -99,7 +110,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
                     or not (directory / value).resolve().is_relative_to(directory.resolve())
                     or not (directory / value).is_file()):
                     errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
-        if not company.get('legacy_only'):
+        if not legacy_only:
             for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
                 if field in company:
                     values = company[field]
@@ -129,7 +140,7 @@ def legacy_exposures(company, label, errors):
             records.append({'business_id': f'{company_id}:{node}', 'node': node, 'role': role,
                             'facets': [], 'commercial': None, 'revenue_disclosed': '未知',
                             'as_of': None, 'verification_status': 'unverified',
-                            'evidence': [], 'legacy': True, '_legacy_generated': True})
+                            'evidence': [], 'legacy': True})
     return records
 
 
@@ -150,16 +161,25 @@ def validate_chain_grade(company, label, nodes, declared, errors):
             errors.append(f'{context}.chain_grade: expected nonempty grade list')
 
 
-HOST_PATH = re.compile(r'^(?:~[/\\]|/[A-Za-z]|[A-Za-z]:[\\/]|/Users/|/home/|/Volumes/|/private/|/tmp/)')
+# shortcut: free text cannot distinguish every path from a label; use explicit path fields for strict validation.
+HOST_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+|"
+    r"(?<!\w)/(?:Users|home|root|tmp|private|var|etc|opt|mnt|media|Volumes|usr|srv|dev|proc|sys)(?=/|$|[\s<>\"'])|"
+    r"(?<!\w)/[^/\s<>\"']+/[^/\s<>\"']+)"
+)
+URL_OR_CLOSING_TAG = re.compile(r"https?://[^\s<>\"']+|</[A-Za-z][A-Za-z0-9:-]*\s*>", re.IGNORECASE)
 
 
 def check_no_host_paths(value, label, errors, field=''):
-    """Reject host-absolute paths anywhere in a card, not just evidence."""
+    """Reject host paths without exposing their contents in diagnostics."""
     if isinstance(value, dict):
-        for key, child in value.items():
-            check_no_host_paths(child, label, errors, f'{field}.{key}' if field else str(key))
+        for index, (key, child) in enumerate(value.items()):
+            key_field = f'{field}[key {index}]'
+            check_no_host_paths(key, label, errors, key_field)
+            child_field = f'{field}.{key}' if isinstance(key, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) else key_field
+            check_no_host_paths(child, label, errors, child_field)
     elif isinstance(value, list):
         for index, child in enumerate(value):
             check_no_host_paths(child, label, errors, f'{field}[{index}]')
-    elif isinstance(value, str) and HOST_PATH.match(value):
-        errors.append(f'{label}{field}: host absolute path is not allowed: {value!r}')
+    elif isinstance(value, str) and HOST_PATH.search(URL_OR_CLOSING_TAG.sub('', value)):
+        errors.append(f'{label}{field}: host absolute path is not allowed')

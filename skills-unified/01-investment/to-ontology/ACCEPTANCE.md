@@ -15,6 +15,12 @@
 | [#12](https://github.com/modeyang/modeSkills/issues/12) T9 | 注册与安装计划 | 通过 | `tests/skill_harness/test_to_ontology_registration.py` 检查 registry、lock、deploy plan 与缺失注册；本次运行：harness 38 测试全绿，`registry validate` ok、`lock check` diff_count 0（lockfile 在本轮重新生成）。 |
 | [#13](https://github.com/modeyang/modeSkills/issues/13) T10 | 发布包、CI | 通过 | [QUICKSTART.md](QUICKSTART.md)、[LIMITATIONS.md](LIMITATIONS.md)、[DATA-NOTICE.md](DATA-NOTICE.md)、四份 `references/`、本表、`.github/workflows/to-ontology-ci.yml`；`scripts/acceptance.py` 0 failure（文档齐全、两 demo validate/coverage/build、HTML 无外部资源/无宿主路径/安全转义/免责声明）；技能 29 测试全绿；Markdown 源码扫描无宿主路径。 |
 
+## #28 迁移状态（未完成）
+
+`tests/test_investrag_selection_cli.py` 覆盖外置 `--config`、行业公司筛选、未闭合公司 frontmatter、旧边默认值、缺失及无效 JSON 边块、节点表表头、标记范围及路径校验。无行业标记的未闭合 frontmatter 也会报错，因为不能确认其归属；任何格式错误或未闭合的 JSON 代码块也会阻止构建。10 份配置已迁入 `investrag/registry/`。只读生产验证发现一张未闭合卡片使全部 10 个行业失败；此外 AI 制药、医疗及网络安全存在缺少核验状态的 exposure，机器人、医疗及网络安全存在未注册 facet，端侧 AI 存在宿主绝对路径。不能通过忽略错误来生成产物。
+
+对可解析卡片，按卡片、已知节点和 direct/adjacent 角色比较了 legacy 字段与 adapter exposure，10 个行业均未发现差集；未闭合卡片、未知节点、证据与完整 HTML/旧查看器行为不在此比较范围内。13 个行业构建、完整公司和交互行为对等、移除旧引擎均未通过验收；新页面未实现全部旧版热管理能力，保留旧引擎。生产数据未写入或纳入仓库。
+
 ## 本轮可重复验证
 
 从技能目录：

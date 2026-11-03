@@ -9,7 +9,7 @@ import sys
 import yaml
 
 from .build import render
-from .config import SLUG, load
+from .config import SLUG, load, yaml_error
 from .coverage import coverage
 
 
@@ -50,7 +50,10 @@ def scaffold(target, name, title, force):
                 if not force or not path.is_file():
                     raise
         (target / 'dist').mkdir(parents=True, exist_ok=True)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except yaml.YAMLError as exc:
+        print(f'init: {yaml_error(exc)}', file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
         print(f'init: {exc}', file=sys.stderr)
         return 2
     print(f'Initialized {target}')
@@ -73,10 +76,13 @@ def main():
     for name in ('validate', 'build', 'coverage'):
         command = commands.add_parser(name)
         command.add_argument('ontology_dir', type=Path)
+        command.add_argument('--config', type=Path, help='ontology configuration file (paths remain relative to ontology_dir)')
         if name == 'coverage':
             command.add_argument('--json', action='store_true')
         if name == 'build':
             command.add_argument('--out', type=Path)
+            command.add_argument('--adapter', choices=('generic', 'investrag'),
+                                 help='require the adapter declared in ontology.yaml')
     init = commands.add_parser('init', help='scaffold a synthetic ontology')
     init.add_argument('target', type=Path)
     init.add_argument('--name', required=True, help='ontology slug')
@@ -85,7 +91,9 @@ def main():
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
-    data, errors = load(args.ontology_dir)
+    data, errors = load(args.ontology_dir, args.config)
+    if args.command == 'build' and args.adapter and data and data['config'].get('adapter') != args.adapter:
+        errors.append(f'adapter: configuration does not match --adapter {args.adapter}')
     manifest = coverage(data, errors)
     if args.command == 'coverage':
         print(json.dumps(manifest, ensure_ascii=False, indent=2))

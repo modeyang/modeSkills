@@ -8,14 +8,27 @@ NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
-def load(directory):
+def yaml_error(exc):
+    mark = getattr(exc, 'problem_mark', None)
+    location = f' at line {mark.line + 1}, column {mark.column + 1}' if mark else ''
+    return f'invalid YAML{location}'
+
+
+def load(directory, config_path=None):
     errors = []
     try:
-        config = yaml.safe_load((directory / 'ontology.yaml').read_text(encoding='utf-8'))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        config = yaml.safe_load((config_path or directory / 'ontology.yaml').read_text(encoding='utf-8'))
+    except yaml.YAMLError as exc:
+        return None, [f'ontology.yaml: {yaml_error(exc)}']
+    except (OSError, UnicodeError) as exc:
         return None, [f'ontology.yaml: {exc}']
     if not isinstance(config, dict):
         return None, ['ontology.yaml: expected mapping']
+    from .companies import check_no_host_paths
+    for key in ('title', 'subtitle', 'segments', 'facets', 'nodes'):
+        check_no_host_paths(config.get(key), key, errors)
+    if errors:
+        return None, errors
     if type(config.get('schema_version')) is not int or config['schema_version'] != 1:
         errors.append('schema_version: expected 1')
     for key in ('id', 'title', 'subtitle', 'adapter'):
@@ -29,8 +42,22 @@ def load(directory):
     if not isinstance(root, str) or not re.fullmatch(r'[a-z][a-z0-9]*', root):
         errors.append('root: invalid')
         root = ''
+    if 'edge_kind' in config:
+        if not isinstance(config['edge_kind'], str) or not config['edge_kind'].strip():
+            errors.append('edge_kind: expected a nonempty string')
+        if config.get('adapter') != 'investrag':
+            errors.append('edge_kind: supported only by the investrag adapter')
+    if 'allow_missing_edges' in config and not isinstance(config['allow_missing_edges'], bool):
+        errors.append('allow_missing_edges: expected boolean')
     from .adapters import make_adapter
-    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors)
+    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'), config.get('allow_missing_edges', False))
+    if config.get('adapter') == 'investrag' and 'nodes' not in config:
+        facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
+        config['nodes'] = adapter.nodes(facet_ids, errors)
+        path_errors = []
+        check_no_host_paths(config['nodes'], 'nodes', path_errors)
+        if path_errors:
+            return None, path_errors
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)
@@ -67,6 +94,10 @@ def load(directory):
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
     edges = adapter.edges(errors)
+    path_errors = []
+    check_no_host_paths(edges, 'edges', path_errors)
+    if path_errors:
+        return None, path_errors
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'
         if not isinstance(edge, dict):
@@ -81,7 +112,8 @@ def load(directory):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
-    return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
+    return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies,
+            'directory': directory, 'unmapped_cards': getattr(adapter, 'unmapped_cards', [])}, errors
 
 
 def check_facets(item, label, known, errors):
