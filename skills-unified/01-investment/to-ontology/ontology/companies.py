@@ -32,8 +32,14 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             continue
         if normalize:
             normalize(company, card, errors)
-        label = f'{card.name} ({company.get("name", "company")})'
-        check_no_host_paths(company, label, errors)
+        name_errors = []
+        check_no_host_paths(company.get('name'), 'company', name_errors)
+        label = f'{card.name} ({company.get("name", "company")})' if not name_errors else 'company'
+        path_errors = []
+        check_no_host_paths(company, label, path_errors)
+        if path_errors:
+            errors.extend(path_errors)
+            continue
         for field in (('company_id', 'name') if allow_legacy else ('company_id', 'name', 'ticker')):
             if not isinstance(company.get(field), str) or not company[field].strip():
                 errors.append(f'{label}.{field}: required string')
@@ -152,16 +158,20 @@ def validate_chain_grade(company, label, nodes, declared, errors):
             errors.append(f'{context}.chain_grade: expected nonempty grade list')
 
 
-HOST_PATH = re.compile(r'(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|(?<!<)/(?!/)[A-Za-z0-9]|(?<=<)/(?![A-Za-z][A-Za-z0-9-]*>)[A-Za-z0-9]|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+)')
+HOST_PATH = re.compile(r"(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|/(?!/)[^\s<>\"']|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+)")
+URL_OR_CLOSING_TAG = re.compile(r"https?://[^\s<>\"']+|</[A-Za-z][A-Za-z0-9:-]*\s*>", re.IGNORECASE)
 
 
 def check_no_host_paths(value, label, errors, field=''):
-    """Reject host-absolute paths anywhere in a card, not just evidence."""
+    """Reject host paths without exposing their contents in diagnostics."""
     if isinstance(value, dict):
-        for key, child in value.items():
-            check_no_host_paths(child, label, errors, f'{field}.{key}' if field else str(key))
+        for index, (key, child) in enumerate(value.items()):
+            key_field = f'{field}[key {index}]'
+            check_no_host_paths(key, label, errors, key_field)
+            child_field = f'{field}.{key}' if isinstance(key, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) else key_field
+            check_no_host_paths(child, label, errors, child_field)
     elif isinstance(value, list):
         for index, child in enumerate(value):
             check_no_host_paths(child, label, errors, f'{field}[{index}]')
-    elif isinstance(value, str) and HOST_PATH.search(value):
+    elif isinstance(value, str) and HOST_PATH.search(URL_OR_CLOSING_TAG.sub('', value)):
         errors.append(f'{label}{field}: host absolute path is not allowed')

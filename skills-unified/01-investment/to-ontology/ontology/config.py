@@ -16,6 +16,11 @@ def load(directory, config_path=None):
         return None, [f'ontology.yaml: {exc}']
     if not isinstance(config, dict):
         return None, ['ontology.yaml: expected mapping']
+    from .companies import check_no_host_paths
+    for key in ('title', 'subtitle', 'segments', 'facets', 'nodes'):
+        check_no_host_paths(config.get(key), key, errors)
+    if errors:
+        return None, errors
     if type(config.get('schema_version')) is not int or config['schema_version'] != 1:
         errors.append('schema_version: expected 1')
     for key in ('id', 'title', 'subtitle', 'adapter'):
@@ -41,6 +46,10 @@ def load(directory, config_path=None):
     if config.get('adapter') == 'investrag' and 'nodes' not in config:
         facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
         config['nodes'] = adapter.nodes(facet_ids, errors)
+        path_errors = []
+        check_no_host_paths(config['nodes'], 'nodes', path_errors)
+        if path_errors:
+            return None, path_errors
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)
@@ -77,9 +86,10 @@ def load(directory, config_path=None):
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
     edges = adapter.edges(errors)
-    from .companies import check_no_host_paths
-    check_no_host_paths(config.get('nodes'), 'nodes', errors)
-    check_no_host_paths(edges, 'edges', errors)
+    path_errors = []
+    check_no_host_paths(edges, 'edges', path_errors)
+    if path_errors:
+        return None, path_errors
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'
         if not isinstance(edge, dict):

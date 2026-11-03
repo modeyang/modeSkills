@@ -279,6 +279,43 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('https://example.com/123/private/file', out.read_text())
 
+    def test_exported_config_rejects_paths_without_disclosing_them(self):
+        out = self.demo / 'dist/graph.html'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text('previous output')
+        original = (self.demo / 'ontology.yaml').read_text()
+        cases = [
+            ('title', lambda d, v: d.update(title=v)),
+            ('subtitle', lambda d, v: d.update(subtitle=v)),
+            ('segments', lambda d, v: d['segments'][0].update(label=v)),
+            ('facets', lambda d, v: d['facets'][0].update(extra={v: 'x'})),
+            ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
+        ]
+        for field, edit in cases:
+            for value in ('See /Users/private/secret', '查看 /用户/秘密', r'See C:\private\secret'):
+                with self.subTest(field=field, value=value):
+                    (self.demo / 'ontology.yaml').write_text(original)
+                    self.config(lambda d: edit(d, value))
+                    for command in ('validate', 'build', 'coverage'):
+                        result = self.run_cli(command, self.demo)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn('host absolute path', result.stdout + result.stderr)
+                        self.assertNotIn(value, result.stdout + result.stderr)
+                        self.assertNotIn('secret', result.stdout + result.stderr)
+                    self.assertEqual(out.read_text(), 'previous output')
+
+    def test_exported_config_accepts_urls_html_and_unicode(self):
+        title = '中文 <b>标题</b> https://example.com/用户/秘密?x=1/2'
+        self.config(lambda d: d.update(title=title, subtitle='比例 1/2；</script>'))
+        out = self.demo / 'dist/graph.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = out.read_text()
+        self.assertIn('&lt;b&gt;标题&lt;/b&gt;', text)
+        payload = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1]
+        self.assertEqual(json.loads(payload)['title'], title)
+        self.assertNotIn('<', payload)
+
     def test_host_paths_legacy_bypass_and_segment_mismatch_are_rejected(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
