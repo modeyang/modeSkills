@@ -1,5 +1,5 @@
 {
-  "hash": "0f1aac0b48e8a73193c3d60a08219c64ccf368344f2c8ee87a9a1c3107f10708",
+  "hash": "77d5a7c8eafe0cad153b150220e01dda2271f9b8ec29c63e593c83e52fc47e82",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -63,7 +63,7 @@
       "total_tokens": 395
     },
     "project/modeskills": {
-      "hash": "c0f55325d8f17e8af833dee614d808e03fe01d506ada620603c7fa57b83b2d1b",
+      "hash": "7217e13bd5b0e2c9dae8ed7d40cb2efab3a144ff12548b719c1d84c9223a8f16",
       "selected_count": 6,
       "skills": [
         {
@@ -79,12 +79,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "87397db42efab63ebdf8d38c40db7949d6037898e85f27e08b8e5a2d63dfbd61",
+          "hash": "4c8e6f0cc819360e0ee59bca4dbb8c73cfdd068da2a472d45fa79f1d564a3387",
           "id": "mode/to-ontology",
           "install_name": "to-ontology",
           "path": "skills-unified/01-investment/to-ontology",
           "token_estimate": 755,
-          "tree_sha256": "87397db42efab63ebdf8d38c40db7949d6037898e85f27e08b8e5a2d63dfbd61"
+          "tree_sha256": "4c8e6f0cc819360e0ee59bca4dbb8c73cfdd068da2a472d45fa79f1d564a3387"
         },
         {
           "active_core": false,
@@ -130,6 +130,6 @@
       "total_tokens": 3996
     }
   },
-  "registry_hash": "d41c9868641e0ce882f6e76f6cc9e42d9b845bbb4c92f3fc98daec53c9f924aa",
+  "registry_hash": "b9f5cfee8fb8fc67d86f40c43bd4b48252007e30193be948d0c9523b1627a0f4",
   "version": 1
 }
