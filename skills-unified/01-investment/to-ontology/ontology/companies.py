@@ -161,7 +161,12 @@ def validate_chain_grade(company, label, nodes, declared, errors):
             errors.append(f'{context}.chain_grade: expected nonempty grade list')
 
 
-HOST_PATH = re.compile(r"(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|(?<!\w)/(?!/)[^\s<>\"']|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+)")
+# shortcut: free text cannot distinguish every path from a label; use explicit path fields for strict validation.
+HOST_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+|"
+    r"(?<!\w)/(?:Users|home|root|tmp|private|var|etc|opt|mnt|media|Volumes|usr|srv|dev|proc|sys)(?=/|$|[\s<>\"'])|"
+    r"(?<!\w)/[^/\s<>\"']+/[^/\s<>\"']+)"
+)
 URL_OR_CLOSING_TAG = re.compile(r"https?://[^\s<>\"']+|</[A-Za-z][A-Za-z0-9:-]*\s*>", re.IGNORECASE)
 
 

@@ -179,7 +179,8 @@ class CliTest(unittest.TestCase):
     def test_invalid_evidence_and_reconciliation(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
-        for replacement in ('../outside.md', '/tmp/outside.md', 'extracted/missing.md'):
+        for replacement in ('../outside.md', '/tmp/outside.md', '/unusual', r'C:\private\secret',
+                            r'\\server\share\secret', 'extracted/missing.md'):
             with self.subTest(evidence=replacement):
                 card.write_text(original.replace('extracted/demo-alpha-vision.md', replacement))
                 out = self.demo / 'dist/invalid.html'
@@ -293,8 +294,8 @@ class CliTest(unittest.TestCase):
             ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
         ]
         for field, edit in cases:
-            for value in ('See /Users/private/secret', '查看 /用户/秘密', '路径：/用户/秘密',
-                          r'See C:\private\secret', r'查看\\server\share\secret'):
+            for value in ('See /Users/private/secret', 'See /123/private/file', '查看 /用户/秘密',
+                          '路径：/用户/秘密', r'See C:\private\secret', r'查看\\server\share\secret'):
                 with self.subTest(field=field, value=value):
                     (self.demo / 'ontology.yaml').write_text(original)
                     self.config(lambda d: edit(d, value))
@@ -305,6 +306,18 @@ class CliTest(unittest.TestCase):
                         self.assertNotIn(value, result.stdout + result.stderr)
                         self.assertNotIn('secret', result.stdout + result.stderr)
                     self.assertEqual(out.read_text(), 'previous output')
+
+    def test_slash_labels_work_across_commands(self):
+        for title in ('增长率（%）/年', 'AI /ML', '上游/下游', '比例 1/2'):
+            with self.subTest(title=title):
+                self.config(lambda data, value=title: data.update(title=value))
+                out = self.demo / 'dist/labels.html'
+                for command in ('validate', 'coverage', 'build'):
+                    args = ('--out', out) if command == 'build' else ()
+                    result = self.run_cli(command, self.demo, *args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                text = out.read_text()
+                self.assertIn(title, text)
 
     def test_exported_config_accepts_urls_html_and_unicode(self):
         title = '中文 <b>标题</b> https://example.com/用户/秘密?x=1/2'
@@ -352,6 +365,7 @@ class CliTest(unittest.TestCase):
             (lambda d: d['nodes'].append(d['nodes'][0]), 'demo.sense.vision'),
             (lambda d: d['paths'].pop('companies'), 'paths.companies'),
             (lambda d: d['paths'].update(companies='../escape'), 'paths.companies'),
+            (lambda d: d['paths'].update(companies='/unusual'), 'paths.companies'),
         ]:
             with self.subTest(expected=expected):
                 shutil.rmtree(self.demo)
