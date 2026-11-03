@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -292,7 +293,8 @@ class CliTest(unittest.TestCase):
             ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
         ]
         for field, edit in cases:
-            for value in ('See /Users/private/secret', '查看 /用户/秘密', r'See C:\private\secret'):
+            for value in ('See /Users/private/secret', '查看 /用户/秘密', '路径：/用户/秘密',
+                          r'See C:\private\secret', r'查看\\server\share\secret'):
                 with self.subTest(field=field, value=value):
                     (self.demo / 'ontology.yaml').write_text(original)
                     self.config(lambda d: edit(d, value))
@@ -306,14 +308,23 @@ class CliTest(unittest.TestCase):
 
     def test_exported_config_accepts_urls_html_and_unicode(self):
         title = '中文 <b>标题</b> https://example.com/用户/秘密?x=1/2'
-        self.config(lambda d: d.update(title=title, subtitle='比例 1/2；</script>'))
+        registry = runpy.run_path(str(ROOT / 'investrag/build_ontology_view.py'))['ONTOLOGIES']
+        label = registry['endpoint_ai']['grades'][4]['label']
+        self.assertEqual(label, '量化/压缩模型')
+        def edit_config(data):
+            data.update(title=title, subtitle='上游/下游；比例 1/2；</script>')
+            data['facets'][0]['label'] = label
+        self.config(edit_config)
         out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
         self.assertIn('&lt;b&gt;标题&lt;/b&gt;', text)
         payload = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1]
-        self.assertEqual(json.loads(payload)['title'], title)
+        graph = json.loads(payload)
+        self.assertEqual(graph['title'], title)
+        self.assertEqual(graph['subtitle'], '上游/下游；比例 1/2；</script>')
+        self.assertEqual(graph['facets'][0]['label'], label)
         self.assertNotIn('<', payload)
 
     def test_host_paths_legacy_bypass_and_segment_mismatch_are_rejected(self):
