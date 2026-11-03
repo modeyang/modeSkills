@@ -68,6 +68,9 @@ class GenericAdapter:
         self.directory = directory
         self.paths = resolve_paths(directory, paths, errors)
 
+    def nodes(self, facets, errors):
+        return []
+
     def edges(self, errors):
         path = self.paths.get('edges')
         if not path or not path.is_file():
@@ -86,13 +89,18 @@ class GenericAdapter:
         path = self.paths.get('companies')
         return load_companies(self.directory, path, nodes, facets, errors) if path and path.is_dir() else []
 
+    def heat_paths(self, node_ids, facet_ids, errors):
+        return []
+
 
 class InvestragAdapter(GenericAdapter):
     """Read INVESTRAG knowledge-base layout, including legacy chain fields."""
 
-    def __init__(self, directory, paths, errors, edge_kind=None, allow_missing_edges=False):
+    def __init__(self, directory, paths, errors, edge_kind=None, allow_missing_edges=False,
+                 heat_path_kind=None):
         self.directory = directory
         self.edge_kind = edge_kind
+        self.heat_path_kind = heat_path_kind
         self.allow_missing_edges = allow_missing_edges
         embedded = isinstance(edge_kind, str) and bool(edge_kind.strip())
         required = INVESTRAG_PATH_KEYS if not embedded else tuple(k for k in INVESTRAG_PATH_KEYS if k != 'edges')
@@ -179,6 +187,72 @@ class InvestragAdapter(GenericAdapter):
         except (OSError, UnicodeError) as exc:
             errors.append(f'{path.name}: {exc}')
             return []
+
+    def heat_paths(self, node_ids, facet_ids, errors):
+        kind = self.heat_path_kind
+        if not kind:
+            return []
+        path = self.paths.get('concept')
+        if not path or not path.is_file():
+            return []
+        try:
+            text = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeError) as exc:
+            errors.append(f'{path.name}: {exc}')
+            return []
+        blocks = []
+        for match in re.finditer(r'```json[^\S\n]*\n(.*?)(\n```|\Z)', text, re.S):
+            if not match.group(2):
+                errors.append(f'{path.name}: unclosed JSON block while reading heat paths of kind {kind!r}')
+                continue
+            try:
+                block = json.loads(match.group(1))
+            except ValueError:
+                errors.append(f'{path.name}: malformed JSON block while reading heat paths of kind {kind!r}')
+                continue
+            if isinstance(block, dict) and block.get('_kind') == kind:
+                blocks.append(block)
+        if len(blocks) != 1 or not isinstance(blocks[0].get('paths'), list):
+            errors.append(f'{path.name}: expected one valid heat path block of kind {kind!r}')
+            return []
+        paths = []
+        for index, item in enumerate(blocks[0]['paths']):
+            label = f'{path.name}: heat_paths[{index}]'
+            if not isinstance(item, dict):
+                errors.append(f'{label}: expected mapping')
+                continue
+            nodes = item.get('nodes')
+            if (not isinstance(item.get('label'), str) or not item['label'].strip()
+                    or not isinstance(nodes, list) or len(nodes) < 2
+                    or any(not isinstance(node, str) or node not in node_ids for node in nodes)):
+                errors.append(f'{label}: expected label and at least two known nodes')
+                continue
+            route, phase = item.get('route'), item.get('phase')
+            if any(mark is not None and (not isinstance(mark, str) or mark not in facet_ids)
+                   for mark in (route, phase)):
+                errors.append(f'{label}: route and phase must be known facets')
+                continue
+            conditional = item.get('conditional', '')
+            evidence = item.get('evidence', [])
+            if not isinstance(conditional, str) or not isinstance(evidence, list):
+                errors.append(f'{label}: conditional must be a string and evidence a list')
+                continue
+            safe_evidence = []
+            for ref in evidence:
+                relative = Path(ref) if isinstance(ref, str) else Path('/')
+                target = self.directory / relative
+                if (not isinstance(ref, str) or not ref or relative.is_absolute()
+                        or PureWindowsPath(ref).drive or PureWindowsPath(ref).is_absolute()
+                        or '\\' in ref or '..' in relative.parts
+                        or not target.resolve().is_relative_to(self.directory.resolve())
+                        or not target.is_file()):
+                    errors.append(f'{label}: invalid or missing evidence {ref!r}')
+                else:
+                    safe_evidence.append(ref)
+            paths.append({'id': item.get('id', str(index)), 'label': item['label'],
+                          'nodes': nodes, 'route': route, 'phase': phase,
+                          'conditional': conditional, 'evidence': safe_evidence})
+        return paths
 
     def companies(self, nodes, facets, errors):
         path = self.paths.get('companies')
@@ -306,7 +380,9 @@ def normalize_investrag_card(company, card, errors, root=''):
         company.setdefault('exposures', company['chain_exposures'])
 
 
-def make_adapter(directory, name, paths, errors, edge_kind=None, allow_missing_edges=False):
+def make_adapter(directory, name, paths, errors, edge_kind=None, allow_missing_edges=False,
+                 heat_path_kind=None):
     if name == 'investrag':
-        return InvestragAdapter(directory, paths, errors, edge_kind, allow_missing_edges)
+        return InvestragAdapter(directory, paths, errors, edge_kind, allow_missing_edges,
+                                heat_path_kind)
     return GenericAdapter(directory, paths, errors)

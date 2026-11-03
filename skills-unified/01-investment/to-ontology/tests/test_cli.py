@@ -82,11 +82,14 @@ class CliTest(unittest.TestCase):
         dom = Elements()
         dom.feed(out.read_text())
         ids = {attrs.get('id') for _, attrs in dom.elements}
-        self.assertTrue({'search', 'segment-filters', 'relation-filters',
-                         'empty-state', 'details', 'reset', 'zoom-in', 'zoom-out'} <= ids)
+        self.assertTrue({'search', 'segment-filters', 'relation-filters', 'facet-filters',
+                         'heat-path-panel', 'empty-state', 'details', 'reset',
+                         'zoom-in', 'zoom-out'} <= ids)
         nodes = [attrs for tag, attrs in dom.elements if tag == 'g' and 'data-node' in attrs]
         self.assertEqual(len(nodes), 3)
         self.assertTrue(all(n.get('role') == 'button' and n.get('tabindex') == '0' for n in nodes))
+        edges = [attrs for tag, attrs in dom.elements if tag == 'path' and 'data-edge' in attrs]
+        self.assertTrue(all(e.get('role') == 'button' and e.get('tabindex') == '0' for e in edges))
 
     def test_browser_explorer(self):
         chrome = shutil.which('chromium') or shutil.which('google-chrome')
@@ -292,6 +295,7 @@ class CliTest(unittest.TestCase):
             ('segments', lambda d, v: d['segments'][0].update(label=v)),
             ('facets', lambda d, v: d['facets'][0].update(extra={v: 'x'})),
             ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
+            ('relation_labels', lambda d, v: d.update(relation_labels={'feeds': v})),
         ]
         for field, edit in cases:
             for value in ('See /Users/private/secret', 'See /123/private/file', '查看 /用户/秘密',
