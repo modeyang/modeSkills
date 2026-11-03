@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from .companies import load_companies, validate_business_exposure
+from .companies import load_companies
 from .config import NODE_ID, yaml_error
 
 GENERIC_PATH_KEYS = ('sources', 'extracted', 'companies', 'concept', 'edges', 'output')
@@ -244,7 +244,7 @@ class InvestragAdapter(GenericAdapter):
                 target = self.directory / relative
                 if (not isinstance(ref, str) or not ref or relative.is_absolute()
                         or PureWindowsPath(ref).drive or PureWindowsPath(ref).is_absolute()
-                        or '\\' in ref or '..' in relative.parts
+                        or '\0' in ref or '\\' in ref or '..' in relative.parts
                         or not target.resolve().is_relative_to(self.directory.resolve())
                         or not target.is_file()):
                     errors.append(f'{label}: invalid or missing evidence')
@@ -292,21 +292,6 @@ class InvestragAdapter(GenericAdapter):
                         for index, item in enumerate(value):
                             if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not NODE_ID.fullmatch(item['node']):
                                 errors.append(f'{card.name}: {field}[{index}]: expected mapping with a node string')
-                            elif not item['node'].startswith(root):
-                                context = f'{card.name}: {field}[{index}]'
-                                if not isinstance(item.get('business_id'), str) or not item['business_id'].strip():
-                                    errors.append(f'{context}.business_id: required string')
-                                if item.get('role') not in ('direct', 'adjacent'):
-                                    errors.append(f'{context}.role: expected direct or adjacent')
-                                item_facets = item.get('facets', [])
-                                if not isinstance(item_facets, list) or any(not isinstance(f, str) or not f.strip() for f in item_facets):
-                                    errors.append(f'{context}.facets: expected list of facet strings')
-                                normalized = dict(item)
-                                normalized.setdefault('commercial', None)
-                                normalized.setdefault('revenue_disclosed', '未知')
-                                if isinstance(normalized.get('as_of'), (date, datetime)):
-                                    normalized['as_of'] = normalized['as_of'].isoformat()
-                                validate_business_exposure(normalized, context, self.directory, errors, redact=True)
             if card_nodes(company, root):
                 selected.append(card)
             elif isinstance(company, dict) and not card_nodes(company, ''):
@@ -322,7 +307,12 @@ class InvestragAdapter(GenericAdapter):
 def read_frontmatter(card, errors):
     parts = []
     try:
-        parts = card.read_text(encoding='utf-8').split('---', 2)
+        text = card.read_text(encoding='utf-8')
+        if not text.lstrip().startswith('---') and not (
+                re.match(r'(?:company_|\d{6}_)', card.stem, re.I)
+                or re.search(r'(?m)^\s*(?:company_id|ticker|code|chain_nodes|chain_adjacent|chain_grade|exposures|chain_exposures)\s*:', text)):
+            return None
+        parts = text.split('---', 2)
         if len(parts) != 3 or parts[0].strip():
             if len(parts) == 2 and not parts[0].strip():
                 errors.append(f'{card.name}: missing closing YAML frontmatter delimiter')

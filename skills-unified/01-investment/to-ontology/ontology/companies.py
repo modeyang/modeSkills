@@ -123,10 +123,10 @@ def validate_business_exposure(exposure, context, directory, errors, redact=Fals
     for value in evidence:
         if (not isinstance(value, str) or not value or Path(value).is_absolute()
             or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
-            or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
+            or '\0' in value or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
             or not (directory / value).resolve().is_relative_to(directory.resolve())
             or not (directory / value).is_file()):
-            detail = '' if redact else f' {value!r}'
+            detail = '' if redact or (isinstance(value, str) and '\0' in value) else f' {value!r}'
             errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
 
 

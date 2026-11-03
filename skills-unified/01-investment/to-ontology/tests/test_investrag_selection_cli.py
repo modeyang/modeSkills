@@ -41,32 +41,80 @@ class CompanySelectionTest(unittest.TestCase):
         graph = json.loads(match[1])
         self.assertNotIn('other.foo.bar', json.dumps(graph))
 
-    def test_nonmapping_frontmatter_and_other_industry_invalid_evidence_fail_closed(self):
-        card = self.cards / 'broken.md'
+    def test_notes_and_company_cards_without_frontmatter(self):
+        note = self.cards / 'research-notes.md'
+        note.write_text('# Research notes\nOrdinary notes without frontmatter.\n')
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertEqual(result.returncode, 0, result.stderr)
         out = self.kb / 'dist/index.html'
-        out.parent.mkdir(exist_ok=True)
-        out.write_text('existing artifact')
-        card.write_text('missing frontmatter')
-        result = self.cli('build', self.kb)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('expected YAML frontmatter', result.stderr)
-        self.assertEqual(out.read_text(), 'existing artifact')
+        original = out.read_text()
+        for name, content in (('900099_Broken.md', '# missing frontmatter'),
+                              ('company_broken.md', '# missing frontmatter'),
+                              ('semantic.md', 'company_id: missing-frontmatter')):
+            card = self.cards / name
+            card.write_text(content)
+            result = self.cli('build', self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('expected YAML frontmatter', result.stderr)
+            self.assertEqual(out.read_text(), original)
+            card.write_text('---\nname: Unmapped\nchain_nodes: []\n---\n')
         for frontmatter in ('[]', 'null', 'plain text'):
-            card.write_text(f'---\n{frontmatter}\n---\n')
+            note.write_text(f'---\n{frontmatter}\n---\n')
             result = self.cli('build', self.kb)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('expected YAML frontmatter mapping', result.stderr)
-            self.assertEqual(out.read_text(), 'existing artifact')
-        exposure = {'node': 'other.foo.bar', 'business_id': 'business', 'role': 'direct',
-                    'as_of': '2026-01-01', 'verification_status': 'verified',
-                    'evidence': ['missing.md']}
-        for field in ('exposures', 'chain_exposures'):
-            card.write_text('---\n' + yaml.safe_dump({field: [exposure]}) + '---\n')
-            for command in ('validate', 'coverage', 'build'):
-                result = self.cli(command, self.kb)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('.evidence:', result.stdout + result.stderr)
-                self.assertEqual(out.read_text(), 'existing artifact')
+
+    def test_other_industry_invalid_evidence_does_not_block_selected_graph(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        data['exposures'].append({'node': 'other.foo.bar', 'business_id': 'other',
+                                  'role': 'direct', 'evidence': ['missing.md']})
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        html = (self.kb / 'dist/index.html').read_text()
+        self.assertNotIn('other.foo.bar', html)
+        data['exposures'][0]['evidence'] = ['missing.md']
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('.evidence:', result.stdout + result.stderr)
+        self.assertEqual((self.kb / 'dist/index.html').read_text(), html)
+
+    def test_nul_evidence_is_redacted_and_does_not_traceback(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        secret = 'private-marker\x00secret.md'
+        data['exposures'][0]['evidence'] = [secret]
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        for command in ('validate', 'coverage', 'build'):
+            result = self.cli(command, self.kb)
+            output = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('.evidence: invalid or missing', output)
+            self.assertNotIn('private-marker', output)
+            self.assertNotIn('Traceback', output)
+
+    def test_nul_heat_path_evidence_is_redacted(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'test-heat'
+        config_path.write_text(yaml.safe_dump(config))
+        concept = self.kb / config['paths']['concept']
+        block = {'_kind': 'test-heat', 'paths': [{'label': 'test',
+                 'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                 'evidence': ['private-marker\x00secret.md']}]}
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps(block) + '\n```\n')
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid or missing evidence', result.stderr)
+        self.assertNotIn('private-marker', result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stdout + result.stderr)
 
     def test_unclosed_relevant_frontmatter_fails_without_artifact(self):
         card = self.cards / '900002_示例设备.md'
