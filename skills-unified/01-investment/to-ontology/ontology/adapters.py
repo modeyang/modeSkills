@@ -121,6 +121,10 @@ class InvestragAdapter(GenericAdapter):
                      for c in line.strip().strip('|').split('|')]
             if cells and cells[0].lower() in ('id', '节点'):
                 header = [cell.lower() for cell in cells]
+                if (header[0] == '节点' and {'已有映射', '新增候选'} & set(header)
+                        and not {'名称', '说明'} & set(header)):
+                    header = None
+                    continue
                 header[0] = 'id'
                 continue
             if not header or len(cells) != len(header):
