@@ -1,12 +1,12 @@
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
 
@@ -189,6 +189,23 @@ class InvestragAdapterTest(unittest.TestCase):
         self.assertEqual({(e['node'], e['role']) for e in legacy['exposures']},
                          {('ssb.equip.sinter', 'direct'), ('ssb.mat.sulfide', 'adjacent')})
         self.assertTrue(all(e['legacy'] and e['evidence'] == [] for e in legacy['exposures']))
+
+    def test_direct_exposure_allows_undisclosed_revenue(self):
+        self.edit_card(DUAL_CARD, lambda c: c['exposures'][0].update(revenue_disclosed='未披露'))
+        result = self.cli('build', self.kb, '--adapter', 'investrag')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_card_cannot_forge_generated_legacy_exposure(self):
+        def forge(company):
+            company['legacy_only'] = True
+            company['chain_nodes'] = []
+            company['exposures'][0] = {'business_id': 'forged', 'node': 'ssb.mat.powder',
+                                       'role': 'direct', 'facets': [], '_legacy_generated': True}
+        self.edit_card(DUAL_CARD, forge)
+        result = self.cli('validate', self.kb)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('evidence', result.stderr)
+        self.assertIn('chain_nodes', result.stderr)
 
     def test_dual_write_consistent_cards_pass_reconciliation(self):
         report = self.cli('coverage', self.kb, '--json')

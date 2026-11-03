@@ -1,7 +1,7 @@
 """Read and validate company cards and business exposures."""
+import re
 from datetime import date
 from pathlib import Path, PureWindowsPath
-import re
 
 import yaml
 
@@ -43,7 +43,9 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
                 errors.append(f'{label}.company_id: duplicate {ident}')
             ids.add(ident)
         exposures = company.get('exposures')
-        if exposures is None and allow_legacy and ('chain_nodes' in company or 'chain_adjacent' in company):
+        legacy_only = exposures is None and allow_legacy and ('chain_nodes' in company or 'chain_adjacent' in company)
+        company.pop('legacy_only', None)
+        if legacy_only:
             exposures = legacy_exposures(company, label, errors)
             company['legacy_only'] = True
         if not isinstance(exposures, list):
@@ -74,7 +76,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             elif isinstance(node, str):
                 assigned[role].add(node)
             check_facets(exposure, context, facets, errors)
-            if exposure.get('_legacy_generated'):
+            if legacy_only:
                 continue
             if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
                 errors.append(f'{context}.commercial: invalid')
@@ -99,7 +101,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
                     or not (directory / value).resolve().is_relative_to(directory.resolve())
                     or not (directory / value).is_file()):
                     errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
-        if not company.get('legacy_only'):
+        if not legacy_only:
             for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
                 if field in company:
                     values = company[field]
@@ -129,7 +131,7 @@ def legacy_exposures(company, label, errors):
             records.append({'business_id': f'{company_id}:{node}', 'node': node, 'role': role,
                             'facets': [], 'commercial': None, 'revenue_disclosed': '未知',
                             'as_of': None, 'verification_status': 'unverified',
-                            'evidence': [], 'legacy': True, '_legacy_generated': True})
+                            'evidence': [], 'legacy': True})
     return records
 
 
