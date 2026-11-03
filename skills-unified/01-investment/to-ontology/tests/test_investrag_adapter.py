@@ -35,7 +35,10 @@ class InvestragAdapterTest(unittest.TestCase):
         result = self.cli('build', self.kb, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        match = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        graph = json.loads(match[1])
         return graph, text, out
 
     def card(self, name):
@@ -47,6 +50,52 @@ class InvestragAdapterTest(unittest.TestCase):
         company = yaml.safe_load(parts[1])
         edit(company)
         path.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True, sort_keys=False) + '---' + parts[2])
+
+    def test_build_reads_selected_embedded_concept_edges(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['edge_kind'] = 'synthetic-ontology-edges'
+        config['paths'].pop('edges')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-ontology-edges',
+            'edges': [{'from': 'ssb.mat.powder', 'to': 'ssb.cell.stack',
+                       'relation': 'feeds', 'confidence': 'high', 'grades': ['G1'],
+                       'source_refs': [EVIDENCE]}],
+        }) + '\n```\n')
+        graph, _, _ = self.build()
+        self.assertEqual(len(graph['edges']), 1)
+        self.assertEqual(graph['edges'][0]['from'], 'ssb.mat.powder')
+        self.assertEqual(graph['edges'][0]['to'], 'ssb.cell.stack')
+        self.assertEqual(graph['edges'][0]['grades'], ['G1'])
+        self.assertEqual(graph['edges'][0]['source_refs'], [EVIDENCE])
+
+    def test_embedded_edges_reject_host_paths_before_writing(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['edge_kind'] = 'synthetic-ontology-edges'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text('```json\n' + json.dumps({
+            '_kind': config['edge_kind'], 'edges': [{
+                'from': 'ssb.mat.powder', 'to': 'ssb.cell.stack',
+                'relation': 'feeds', 'confidence': 'high',
+                'source_refs': ['/Users/private/research.md'],
+            }],
+        }) + '\n```\n')
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('source_refs', result.stderr)
+        self.assertFalse(out.exists())
+
+    def test_build_adapter_option_confirms_configured_adapter(self):
+        result = self.cli('build', self.kb, '--adapter', 'investrag')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.cli('build', self.kb, '--adapter', 'generic')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('adapter', result.stderr)
 
     def test_investrag_layout_build_keeps_direct_adjacent_grades_and_evidence(self):
         result = self.cli('validate', self.kb)

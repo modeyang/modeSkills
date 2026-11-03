@@ -30,7 +30,7 @@ def load(directory):
         errors.append('root: invalid')
         root = ''
     from .adapters import make_adapter
-    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors)
+    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'))
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
         value = config.get(key)
@@ -67,6 +67,8 @@ def load(directory):
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
     edges = adapter.edges(errors)
+    from .companies import check_no_host_paths
+    check_no_host_paths(edges, 'edges', errors)
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'
         if not isinstance(edge, dict):

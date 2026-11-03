@@ -32,9 +32,13 @@ The Python interface is `GenericAdapter(directory, paths, errors)`: `paths` hold
 | `extracted` | `01_sources/extracted` |
 | `companies` | `02_knowledge/companies` |
 | `concepts` | `02_knowledge/concepts` |
-| `concept` | one concept or ontology Markdown page (documentation only; not parsed) |
-| `edges` | generated edges JSON |
+| `concept` | one concept or ontology Markdown page; may contain embedded edges |
+| `edges` | generated edges JSON; optional when `edge_kind` selects an embedded block |
 | `output` | build output directory |
+
+For concept cards containing fenced JSON, set a nonempty top-level `edge_kind` to the block's `_kind`; the adapter reads exactly one matching block from `paths.concept` instead of `paths.edges`. Edges retain their extra fields (including `grades` and source references), and host-absolute paths are rejected. Source references on edges are retained as data, but are not checked for existence or made into links. Node tables are not parsed: nodes and facets must still be declared in `ontology.yaml`. Use `build <directory> --adapter investrag` to assert that the configuration selects this adapter; it does not override the configuration.
+
+The legacy `investrag/build_ontology_view.py` remains available. The generic viewer does not yet reproduce all legacy semantics or features, and no production graph parity has been verified. Do not replace the legacy builder based on the synthetic fixture alone.
 
 Company cards may sit directly in the companies directory or one level deep (`02_knowledge/companies/<code>_<name>/<code>_<name>.md`). Field mapping: `code` fills `ticker` when `ticker` is absent; `company_id` defaults to the card filename stem; `chain_exposures` is accepted as the business-level list and must equal `exposures` when both are present. `chain_nodes` means direct and `chain_adjacent` means adjacent; when both legacy fields and `exposures` exist, they must name the same nodes per role, otherwise validation fails and names the card and node. `chain_grade` is optional; each key must be a known node already declared by that card, and each value a nonempty grade list.
 

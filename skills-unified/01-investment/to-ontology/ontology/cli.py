@@ -77,6 +77,8 @@ def main():
             command.add_argument('--json', action='store_true')
         if name == 'build':
             command.add_argument('--out', type=Path)
+            command.add_argument('--adapter', choices=('generic', 'investrag'),
+                                 help='require the adapter declared in ontology.yaml')
     init = commands.add_parser('init', help='scaffold a synthetic ontology')
     init.add_argument('target', type=Path)
     init.add_argument('--name', required=True, help='ontology slug')
@@ -86,6 +88,8 @@ def main():
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
     data, errors = load(args.ontology_dir)
+    if args.command == 'build' and args.adapter and data and data['config'].get('adapter') != args.adapter:
+        errors.append(f'adapter: configuration does not match --adapter {args.adapter}')
     manifest = coverage(data, errors)
     if args.command == 'coverage':
         print(json.dumps(manifest, ensure_ascii=False, indent=2))

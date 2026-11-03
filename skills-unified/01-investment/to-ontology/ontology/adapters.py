@@ -1,5 +1,6 @@
 """Filesystem adapters for ontology inputs and output locations."""
 import json
+import re
 from pathlib import Path, PureWindowsPath
 
 from .companies import load_companies
@@ -65,10 +66,41 @@ class GenericAdapter:
 class InvestragAdapter(GenericAdapter):
     """Read INVESTRAG knowledge-base layout, including legacy chain fields."""
 
-    def __init__(self, directory, paths, errors):
+    def __init__(self, directory, paths, errors, edge_kind=None):
         self.directory = directory
-        self.paths = resolve_paths(directory, paths, errors, INVESTRAG_PATH_KEYS,
-                                   INVESTRAG_DIRECTORIES, GENERIC_FILES)
+        self.edge_kind = edge_kind
+        required = INVESTRAG_PATH_KEYS if edge_kind is None else tuple(k for k in INVESTRAG_PATH_KEYS if k != 'edges')
+        files = GENERIC_FILES if edge_kind is None else ('concept',)
+        self.paths = resolve_paths(directory, paths, errors, required,
+                                   INVESTRAG_DIRECTORIES, files)
+
+    def edges(self, errors):
+        if self.edge_kind is None:
+            return super().edges(errors)
+        if not isinstance(self.edge_kind, str) or not self.edge_kind.strip():
+            errors.append('edge_kind: expected a nonempty string')
+            return []
+        path = self.paths.get('concept')
+        if not path or not path.is_file():
+            return []
+        try:
+            text = path.read_text(encoding='utf-8')
+            blocks = []
+            for candidate in re.findall(r'```json\s*\n(.*?)\n```', text, re.S):
+                try:
+                    block = json.loads(candidate)
+                except ValueError:
+                    continue
+                if isinstance(block, dict) and block.get('_kind') == self.edge_kind:
+                    blocks.append(block)
+            if len(blocks) != 1 or not isinstance(blocks[0].get('edges'), list):
+                errors.append(f'{path.name}: expected one valid edge block of kind {self.edge_kind!r}')
+                return []
+            return [dict(edge, facets=edge.get('facets', [])) if isinstance(edge, dict) else edge
+                    for edge in blocks[0]['edges']]
+        except (OSError, UnicodeError) as exc:
+            errors.append(f'{path.name}: {exc}')
+            return []
 
     def companies(self, nodes, facets, errors):
         path = self.paths.get('companies')
@@ -92,5 +124,7 @@ def normalize_investrag_card(company, card, errors):
         company.setdefault('exposures', company['chain_exposures'])
 
 
-def make_adapter(directory, name, paths, errors):
-    return (InvestragAdapter if name == 'investrag' else GenericAdapter)(directory, paths, errors)
+def make_adapter(directory, name, paths, errors, edge_kind=None):
+    if name == 'investrag':
+        return InvestragAdapter(directory, paths, errors, edge_kind)
+    return GenericAdapter(directory, paths, errors)
