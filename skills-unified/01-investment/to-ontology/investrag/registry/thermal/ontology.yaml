@@ -1,0 +1,80 @@
+schema_version: 1
+id: thermal
+root: thermal
+title: AI硬件热管理产业链本体
+subtitle: 结构关系可视化 · 直接业务与相邻关系分层 · 不含行情与订单快照
+adapter: investrag
+edge_kind: thermal-ontology-edges
+segments:
+- id: interface
+  label: 热界面
+  short: 界面
+- id: device
+  label: 散热器件
+  short: 器件
+- id: transport
+  label: 传热
+  short: 传热
+- id: distribution
+  label: 分配
+  short: 分配
+- id: facility
+  label: 设施
+  short: 设施
+- id: support
+  label: 配套
+  short: 配套
+facets:
+- id: route:air
+  label: 风冷
+  short: 风冷
+- id: route:cold_plate
+  label: 冷板
+  short: 冷板
+- id: route:immersion
+  label: 浸没
+  short: 浸没
+- id: route:hybrid
+  label: 混合冷却
+  short: 混合
+- id: phase:single
+  label: 单相
+  short: 单相
+- id: phase:two
+  label: 两相
+  short: 两相
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_AI硬件热管理产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: AI硬件热管理从界面材料、散热器件、传热、分配到设施与配套的节点关系图
+search_placeholder: 搜索公司、产品或节点 ID…
+grade_term: 标记
+grade_hint: 未标记不代表适用所有技术路线或已有业务证据
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: AI硬件热管理产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - AI算力·热管理
+  tags:
+  - AI硬件
+  - 热管理
+  - 散热
+  - ontology
+  - 交互图谱
+  summary: 交互查看AI硬件热管理各环节及公司归属，区分直接业务与相邻关系。
+require_complete_mapping: true
+min_nodes: 1
+heat_path_kind: thermal-ontology-heat-path

@@ -1,0 +1,80 @@
+schema_version: 1
+id: robot
+root: robot
+title: 人形机器人与物理AI产业链本体
+subtitle: 结构关系可视化 · 直接业务与相邻业务分层 · 厂商平台版本与技术路线分开 · 不含行情与订单快照
+adapter: investrag
+edge_kind: robot-ontology-edges
+segments:
+- id: mat
+  label: 上游材料
+  short: 材料
+- id: comp
+  label: 核心零部件
+  short: 零部件
+- id: act
+  label: 执行器与关节
+  short: 执行器
+- id: sense
+  label: 感知
+  short: 感知
+- id: ctrl
+  label: 控制与算力
+  short: 算力
+- id: body
+  label: 本体制造
+  short: 本体
+- id: app
+  label: 终端应用
+  short: 应用
+facets:
+- id: V3
+  label: V3
+  short: V3
+- id: V4
+  label: V4
+  short: V4
+- id: act:rotary
+  label: 旋转执行器路线
+  short: 旋转
+- id: act:linear
+  label: 线性执行器路线
+  short: 线性
+- id: soc:nvidia
+  label: 英伟达 SoC 阵营
+  short: NV SoC
+- id: soc:domestic
+  label: 国产端侧芯片
+  short: 国产SoC
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_人形机器人与物理AI产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: 人形机器人从材料、零部件、执行器、感知、算力到本体与应用的节点关系图
+search_placeholder: 搜索公司、产品或节点 ID…
+grade_term: 平台/路线
+grade_hint: V3/V4 仅为 Optimus 厂商平台历史线索；act:* 与 soc:* 是独立部件维度。未标记保持可见，但适用性未知，不表示通用或已供货。
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: 人形机器人与物理AI产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 高端装备·人形机器人
+  tags:
+  - 人形机器人
+  - 具身智能
+  - 物理AI
+  - ontology
+  - 交互图谱
+  summary: 交互查看人形机器人材料、零部件、执行器、感知、算力、本体与应用节点及公司归属，区分代际与执行器/芯片路线。

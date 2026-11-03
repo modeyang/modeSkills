@@ -15,6 +15,10 @@
 | [#12](https://github.com/modeyang/modeSkills/issues/12) T9 | 注册与安装计划 | 通过 | `tests/skill_harness/test_to_ontology_registration.py` 检查 registry、lock、deploy plan 与缺失注册；本次运行：harness 38 测试全绿，`registry validate` ok、`lock check` diff_count 0（lockfile 在本轮重新生成）。 |
 | [#13](https://github.com/modeyang/modeSkills/issues/13) T10 | 发布包、CI | 通过 | [QUICKSTART.md](QUICKSTART.md)、[LIMITATIONS.md](LIMITATIONS.md)、[DATA-NOTICE.md](DATA-NOTICE.md)、四份 `references/`、本表、`.github/workflows/to-ontology-ci.yml`；`scripts/acceptance.py` 0 failure（文档齐全、两 demo validate/coverage/build、HTML 无外部资源/无宿主路径/安全转义/免责声明）；技能 29 测试全绿；Markdown 源码扫描无宿主路径。 |
 
+## #28 迁移状态（未完成）
+
+`tests/test_investrag_selection_cli.py` 覆盖外置 `--config`、行业公司筛选、旧边默认值、缺失与重复边块、节点表表头、标记范围及路径校验。10 份配置已迁入 `investrag/registry/`，但真实公司格式仍有校验错误，新页面也未实现全部旧版热管理能力。13 个行业构建、公司和交互行为对等、移除旧引擎均未通过验收；保留旧引擎。生产数据未写入或纳入仓库。
+
 ## 本轮可重复验证
 
 从技能目录：

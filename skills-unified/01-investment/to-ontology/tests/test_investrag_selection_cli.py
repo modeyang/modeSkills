@@ -1,0 +1,173 @@
+"""Company selection regressions, exercised through the public CLI."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CompanySelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.kb = Path(tempfile.mkdtemp(prefix='ontology-selection-')) / 'kb'
+        shutil.copytree(ROOT / 'tests/fixtures/investrag-kb', self.kb)
+        self.cards = self.kb / '02_knowledge/companies'
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, '-m', 'ontology.cli', *map(str, args)],
+                              cwd=ROOT, text=True, capture_output=True)
+
+    def test_unrelated_cards_and_other_industries_do_not_break_build(self):
+        (self.cards / 'notes.md').write_text('not a company card', encoding='utf-8')
+        (self.cards / 'unrelated.md').write_text('---\nname: unrelated\nchain_nodes: [other.foo.bar]\n---\n', encoding='utf-8')
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        data['chain_nodes'].append('other.foo.bar')
+        data['chain_grade']['other.foo.bar'] = ['other:grade']
+        data['exposures'].append({'node': 'other.foo.bar', 'role': 'direct'})
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        html = (self.kb / 'dist/index.html').read_text()
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', html, re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        graph = json.loads(match[1])
+        self.assertNotIn('other.foo.bar', json.dumps(graph))
+
+    def test_unknown_node_in_selected_industry_is_reported(self):
+        card = self.cards / '900002_示例设备.md'
+        card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
+        result = self.cli('build', self.kb)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ssb.equip.unknown', result.stderr)
+        self.assertFalse((self.kb / 'dist/index.html').exists())
+
+class EdgeCompatibilityTest(CompanySelectionTest):
+    def setUp(self):
+        super().setUp()
+        self.config_path = self.kb / 'ontology.yaml'
+        self.config = yaml.safe_load(self.config_path.read_text())
+        self.config['edge_kind'] = 'test-edges'
+        self.concept = self.kb / self.config['paths']['concept']
+
+    def save(self):
+        self.config_path.write_text(yaml.safe_dump(self.config, allow_unicode=True))
+
+    def block(self, edges):
+        return '\n```json\n' + json.dumps({'_kind': 'test-edges', 'edges': edges}) + '\n```\n'
+
+    def test_legacy_edge_defaults_and_first_matching_block(self):
+        self.save()
+        edge = {'from': 'ssb.mat.powder', 'to': 'ssb.cell.stack'}
+        self.concept.write_text(self.concept.read_text() + self.block([edge]) + self.block([]))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        graph = json.loads(match[1])
+        self.assertEqual((graph['edges'][0]['relation'], graph['edges'][0]['confidence']), ('feeds', 'low'))
+
+    def test_optional_missing_block(self):
+        self.config['allow_missing_edges'] = True
+        self.save()
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_invalid_edge_kind_and_present_unsafe_edge_path(self):
+        for value in ('', False, 0):
+            with self.subTest(value=value):
+                self.config['edge_kind'] = value
+                self.save()
+                result = self.cli('validate', self.kb)
+                self.assertIn('edge_kind', result.stderr)
+        self.config['edge_kind'] = 'test-edges'
+        self.config['paths']['edges'] = '../escape.json'
+        self.save()
+        self.assertIn('paths.edges', self.cli('validate', self.kb).stderr)
+
+    def test_generic_edge_kind_rejected(self):
+        self.config['adapter'] = 'generic'
+        self.save()
+        self.assertIn('edge_kind', self.cli('validate', self.kb).stderr)
+
+    def test_spaced_grade_range_and_chinese_node_header(self):
+        self.config.pop('nodes')
+        self.save()
+        self.concept.write_text('| 节点 | 名称 | 说明 | 代际 |\n| --- | --- | --- | --- |\n| ssb.mat.powder | 粉末 | 原料 | M8 – M10:Q |\n| ssb.mat.sulfide | 材料 | 原料 | — |\n| ssb.equip.sinter | 设备 | 工具 | — |\n| ssb.cell.stack | 电芯 | 产品 | — |\n' + self.block([]))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        graph = json.loads(match[1])
+        self.assertEqual(graph['nodes'][0]['grades'], ['M8', 'M9', 'M10:Q'])
+
+class ExternalConfigTest(CompanySelectionTest):
+    def test_build_with_config_outside_knowledge_base(self):
+        config = self.kb.parent / 'ontology-config.yaml'
+        shutil.copyfile(self.kb / 'ontology.yaml', config)
+        result = self.cli('build', self.kb, '--adapter', 'investrag', '--config', config)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.kb / 'dist/index.html').is_file())
+
+class LegacyFormatTest(CompanySelectionTest):
+    def test_legacy_card_without_ticker_uses_title(self):
+        card = self.cards / '900002_示例设备.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        data.pop('name')
+        data.pop('code')
+        data['title'] = '示例设备名称'
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        assert match is not None
+        company = next(c for c in json.loads(match[1])['companies'] if c['name'] == '示例设备名称')
+        self.assertEqual(company.get('ticker'), None)
+        self.assertEqual(company['chain_grade']['ssb.equip.sinter'], ['G1'])
+
+class YamlDateTest(CompanySelectionTest):
+    def test_yaml_dates_are_serialized_in_graph(self):
+        card = self.cards / '900001_示例材料.md'
+        card.write_text(card.read_text().replace("'2026-01-01'", '2026-01-01'))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2026-01-01', (self.kb / 'dist/index.html').read_text())
+
+class OptionalLegacyFieldsTest(CompanySelectionTest):
+    def test_legacy_exposure_optional_fields_remain_unknown(self):
+        card = self.cards / '900001_示例材料.md'
+        parts = card.read_text().split('---', 2)
+        data = yaml.safe_load(parts[1])
+        for key in ('facets', 'commercial', 'revenue_disclosed'):
+            data['exposures'][0].pop(key)
+        card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        assert match is not None
+        company = next(c for c in json.loads(match[1])['companies'] if c['name'] == '示例材料科技')
+        exposure = company['exposures'][0]
+        self.assertEqual((exposure['facets'], exposure['commercial'], exposure['revenue_disclosed']), ([], None, '未知'))
+
+class RepeatedNodesTest(EdgeCompatibilityTest):
+    def test_later_concept_row_replaces_earlier_row(self):
+        self.config.pop('nodes')
+        self.save()
+        self.concept.write_text('| ID | 名称 |\n| --- | --- |\n| ssb.mat.powder | 初版 |\n| ssb.mat.sulfide | 材料 |\n| ssb.equip.sinter | 设备 |\n| ssb.cell.stack | 电芯 |\n| ssb.mat.powder | 修订版 |\n' + self.block([]))
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        match = re.search(r'id="GRAPH_DATA">(.*?)</script>', (self.kb / 'dist/index.html').read_text(), re.S)
+        assert match is not None
+        nodes = json.loads(match[1])['nodes']
+        self.assertEqual(next(n['name'] for n in nodes if n['id'] == 'ssb.mat.powder'), '修订版')

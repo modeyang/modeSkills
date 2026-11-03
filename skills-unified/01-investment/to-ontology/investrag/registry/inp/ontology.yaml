@@ -1,0 +1,73 @@
+schema_version: 1
+id: inp
+root: inp
+title: 磷化铟产业链本体
+subtitle: 结构关系可视化 · 直接业务与相邻关系分层 · 不含行情与订单快照
+adapter: investrag
+edge_kind: inp-ontology-edges
+segments:
+- id: mat
+  label: 原料
+  short: 原料
+- id: proc
+  label: 工艺
+  short: 工艺
+- id: sub
+  label: 衬底
+  short: 衬底
+- id: epi
+  label: 外延
+  short: 外延
+- id: chip
+  label: 光芯片
+  short: 芯片
+- id: dev
+  label: 配套器件
+  short: 器件
+- id: mod
+  label: 光模块
+  short: 模块
+- id: app
+  label: 应用
+  short: 应用
+- id: alt
+  label: 替代路线
+  short: 替代
+facets:
+- id: dia:2_4
+  label: 2–4英寸
+  short: 2-4寸
+- id: dia:6
+  label: 6英寸
+  short: 6寸
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_磷化铟产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: 磷化铟从高纯原料、单晶衬底、外延光芯片到光模块的节点关系图
+search_placeholder: 搜索公司、材料或节点 ID…
+grade_term: 衬底尺寸
+grade_hint: 尺寸是规格，不是代际；未标记表示该节点不按尺寸区分，或证据不足
+relation_labels:
+  feeds: 供给
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: 磷化铟产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 电子·光通信
+  tags:
+  - 磷化铟
+  - InP
+  - ontology
+  - 交互图谱
+  summary: 交互查看磷化铟原料、衬底、外延、光芯片与光模块节点，区分直接业务和相邻关系。

@@ -34,7 +34,7 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             normalize(company, card, errors)
         label = f'{card.name} ({company.get("name", "company")})'
         check_no_host_paths(company, label, errors)
-        for field in ('company_id', 'name', 'ticker'):
+        for field in (('company_id', 'name') if allow_legacy else ('company_id', 'name', 'ticker')):
             if not isinstance(company.get(field), str) or not company[field].strip():
                 errors.append(f'{label}.{field}: required string')
         ident = company.get('company_id')

@@ -73,6 +73,7 @@ def main():
     for name in ('validate', 'build', 'coverage'):
         command = commands.add_parser(name)
         command.add_argument('ontology_dir', type=Path)
+        command.add_argument('--config', type=Path, help='ontology configuration file (paths remain relative to ontology_dir)')
         if name == 'coverage':
             command.add_argument('--json', action='store_true')
         if name == 'build':
@@ -87,7 +88,7 @@ def main():
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
-    data, errors = load(args.ontology_dir)
+    data, errors = load(args.ontology_dir, args.config)
     if args.command == 'build' and args.adapter and data and data['config'].get('adapter') != args.adapter:
         errors.append(f'adapter: configuration does not match --adapter {args.adapter}')
     manifest = coverage(data, errors)

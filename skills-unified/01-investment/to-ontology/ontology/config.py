@@ -8,10 +8,10 @@ NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
-def load(directory):
+def load(directory, config_path=None):
     errors = []
     try:
-        config = yaml.safe_load((directory / 'ontology.yaml').read_text(encoding='utf-8'))
+        config = yaml.safe_load((config_path or directory / 'ontology.yaml').read_text(encoding='utf-8'))
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return None, [f'ontology.yaml: {exc}']
     if not isinstance(config, dict):
@@ -29,8 +29,15 @@ def load(directory):
     if not isinstance(root, str) or not re.fullmatch(r'[a-z][a-z0-9]*', root):
         errors.append('root: invalid')
         root = ''
+    if 'edge_kind' in config:
+        if not isinstance(config['edge_kind'], str) or not config['edge_kind'].strip():
+            errors.append('edge_kind: expected a nonempty string')
+        if config.get('adapter') != 'investrag':
+            errors.append('edge_kind: supported only by the investrag adapter')
+    if 'allow_missing_edges' in config and not isinstance(config['allow_missing_edges'], bool):
+        errors.append('allow_missing_edges: expected boolean')
     from .adapters import make_adapter
-    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'))
+    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'), config.get('allow_missing_edges', False))
     if config.get('adapter') == 'investrag' and 'nodes' not in config:
         facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
         config['nodes'] = adapter.nodes(facet_ids, errors)
