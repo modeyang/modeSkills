@@ -16,6 +16,7 @@ uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --js
 | `missingAssignments` | exposure 有、legacy 字段没跟上的节点 | 补齐 legacy 字段或完成迁移 |
 | `invalidEvidence` | 证据路径不存在、越界或为绝对路径 | 恢复文件或改路径，别删证据 |
 | `unmigratedCards` | 只有 legacy 字段、没有 exposure 的公司卡 | 只读可用；迁移后从清单消失 |
+| `unquantifiedExposures` | 直接业务未填写 `revenue_exposure_pct` | 补有证据的占比区间；仍未知就保留为缺口，不填 0 |
 | `errors` | 配置、节点、边、exposure 校验错误 | 先修错误再构建 |
 
 退出码：`0` 无错误，`1` 有校验错误（清单照常输出），`2` 使用或内部错误。`validate` 同语义；`build` 先校验，失败不写产物。

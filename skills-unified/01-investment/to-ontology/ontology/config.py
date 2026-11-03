@@ -108,6 +108,7 @@ def load(directory, config_path=None):
         if not isinstance(item.get('segment'), str) or item['segment'] not in collections['segments']:
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
+        check_economic_profile(item, ident, errors)
     edges = adapter.edges(errors)
     path_errors = []
     check_no_host_paths(edges, 'edges', path_errors)
@@ -126,6 +127,7 @@ def load(directory, config_path=None):
         if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in ('high', 'medium', 'low'):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
+        check_edge_economics(edge, label, errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
     heat_paths = adapter.heat_paths(collections['nodes'], collections['facets'], errors)
     path_errors = []
@@ -141,3 +143,35 @@ def check_facets(item, label, known, errors):
     facets = item.get('facets')
     if not isinstance(facets, list) or any(not isinstance(f, str) or f not in known for f in facets):
         errors.append(f'{label}.facets: expected known facet ids')
+
+
+CAPEX_INTENSITY = ('high', 'medium', 'low')
+PRICING_POWER = ('cost_pass_through', 'absorbed', 'squeezed')
+
+
+def check_percentage(value):
+    """Accept a 0-100 number, so unverified shares stay optional rather than guessed."""
+    return (type(value) in (int, float) and 0 <= value <= 100)
+
+
+def check_economic_profile(node, label, errors):
+    """Validate optional node economics; a missing share stays unknown, never zero."""
+    if 'bom_share_pct' in node and not check_percentage(node['bom_share_pct']):
+        errors.append(f'{label}.bom_share_pct: expected 0-100 number')
+    if 'cr3_cr5' in node and not check_percentage(node['cr3_cr5']):
+        errors.append(f'{label}.cr3_cr5: expected 0-100 number')
+    if 'capex_intensity' in node and node['capex_intensity'] not in CAPEX_INTENSITY:
+        errors.append(f'{label}.capex_intensity: expected high, medium or low')
+    size = node.get('market_size')
+    if size is not None and (not isinstance(size, dict) or type(size.get('value')) not in (int, float)
+                             or size['value'] < 0
+                             or not isinstance(size.get('unit'), str) or not size['unit'].strip()
+                             or type(size.get('as_of')) is not int):
+        errors.append(f'{label}.market_size: expected value, unit and integer as_of year')
+
+
+def check_edge_economics(edge, label, errors):
+    if 'pricing_power' in edge and edge['pricing_power'] not in PRICING_POWER:
+        errors.append(f'{label}.pricing_power: expected cost_pass_through, absorbed or squeezed')
+    if 'cost_sensitivity' in edge and not check_percentage(edge['cost_sensitivity']):
+        errors.append(f'{label}.cost_sensitivity: expected 0-100 number')

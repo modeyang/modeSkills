@@ -239,7 +239,7 @@ class CliTest(unittest.TestCase):
         manifest = json.loads(result.stdout)
         self.assertEqual(set(manifest), {'unmappedNodes', 'unresolved', 'staleAssignments',
                                          'missingAssignments', 'invalidEvidence',
-                                         'unmigratedCards', 'errors'})
+                                         'unmigratedCards', 'unquantifiedExposures', 'errors'})
         self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
         out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)
@@ -385,6 +385,59 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('validate', self.demo)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('disagrees with node id', result.stderr)
+
+    def test_quantitative_fields_reach_graph_and_coverage(self):
+        card = self.demo / 'companies/alpha.md'
+        parts = card.read_text().split('---', 2)
+        company = yaml.safe_load(parts[1])
+        exposure = company['exposures'][0]
+        exposure.update({'revenue_exposure_pct': [20, 30], 'profit_contribution_pct': 45,
+                         'supply_tier': 'tier_1', 'customer_anchors': ['示例大客户']})
+        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+        self.config(lambda d: d['nodes'][0].update({
+            'bom_share_pct': 35, 'cr3_cr5': 60, 'capex_intensity': 'high',
+            'market_size': {'value': 12.5, 'unit': '亿元', 'as_of': 2025}}))
+        edges = self.demo / 'edges.json'
+        data = json.loads(edges.read_text())
+        data['edges'][0].update({'pricing_power': 'cost_pass_through', 'cost_sensitivity': 40})
+        edges.write_text(json.dumps(data))
+        out = self.demo / 'dist/economics.html'
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>',
+                            out.read_text(), re.S)
+        self.assertIsNotNone(payload)
+        assert payload is not None
+        graph = json.loads(payload[1])
+        graph_exposure = graph['companies'][0]['exposures'][0]
+        self.assertEqual(graph_exposure['revenue_exposure_pct'], [20, 30])
+        self.assertEqual(graph_exposure['supply_tier'], 'tier_1')
+        self.assertEqual(graph['nodes'][0]['bom_share_pct'], 35)
+        self.assertEqual(graph['edges'][0]['pricing_power'], 'cost_pass_through')
+        manifest = json.loads(self.run_cli('coverage', self.demo, '--json').stdout)
+        self.assertNotIn(graph_exposure['business_id'],
+                         [item['business'] for item in manifest['unquantifiedExposures']])
+
+    def test_unquantified_direct_exposure_is_reported(self):
+        manifest = json.loads(self.run_cli('coverage', self.demo, '--json').stdout)
+        self.assertTrue(any(item['node'] == 'demo.sense.vision'
+                            for item in manifest['unquantifiedExposures']))
+
+    def test_invalid_economic_values_are_rejected(self):
+        self.config(lambda d: d['nodes'][0].update({'bom_share_pct': 140}))
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('bom_share_pct', result.stderr)
+        shutil.rmtree(self.demo)
+        shutil.copytree(DEMO, self.demo)
+        card = self.demo / 'companies/alpha.md'
+        parts = card.read_text().split('---', 2)
+        company = yaml.safe_load(parts[1])
+        company['exposures'][0]['revenue_exposure_pct'] = [40, 10]
+        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('revenue_exposure_pct', result.stderr)
 
     def test_validate_errors_identify_objects(self):
         for edit, expected in [

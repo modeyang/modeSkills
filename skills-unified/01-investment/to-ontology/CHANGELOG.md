@@ -7,6 +7,11 @@
 - `validate`, `coverage` and `build` accept `--config` for configurations outside the knowledge-base root; `build --adapter` verifies the configured adapter. Ten legacy registry configurations are included for migration.
 - INVESTRAG reads selected-industry company mappings, legacy edge defaults and optional embedded edges, node table headers `ID`/`节点`, and spaced historical ranges. Production company and rendering parity remain incomplete; the legacy builder remains the supported production path.
 
+## 0.2.0 — 未发布：投资研究字段
+
+- **量化暴露度**（#29）：exposure 新增可选 `revenue_exposure_pct`、`profit_contribution_pct`、`supply_tier`、`customer_anchors`，区间需升序且在 0–100 内。缺失表示未知，并在 `coverage` 新增的 `unquantifiedExposures` 中列为缺口，不填 0。
+- **节点经济属性**（#30）：节点新增可选 `bom_share_pct`、`market_size`、`cr3_cr5`、`capex_intensity`；边新增可选 `pricing_power`、`cost_sensitivity`。详情面板展示这些字段，并保留“结构关系不证明利润传导”的声明。
+
 ## 0.1.0 — 2026-10（首版开源发布）
 
 首个可独立安装、可复现的版本。覆盖 spec #3 的 T1–T10：

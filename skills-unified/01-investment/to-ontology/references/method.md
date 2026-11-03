@@ -89,6 +89,14 @@ facets:
 | `evidence` | 本体内相对路径 | 必须存在；不接受越界与绝对路径 |
 | `as_of` | ISO 日期 | 证据对应的时点，不是录入日期 |
 | `verification_status` | unverified / verified / disputed / outdated | 单一非权威来源只能 unverified |
+| `revenue_exposure_pct` | 0–100 数值或 `[下限, 上限]` | 可选；未知就不写，不填 0 |
+| `profit_contribution_pct` | 同 `revenue_exposure_pct` | 可选；估算要能指回证据 |
+| `supply_tier` | tier_1 / tier_2 / sub_contractor | 可选；没有供应层级证据就不写 |
+| `customer_anchors` | 客户名列表 | 可选；只写有证据的绑定，不把“潜在客户”写进来 |
+
+量化字段是**可选**的规模刻画，不是入图前置条件。缺失表示未知，必须在 `coverage` 的 `unquantifiedExposures` 里显示为缺口，不得用 0 或行业均值填充。区间用于表达未披露情况下的估算范围，写入时必须与 `evidence` 指向的材料一致。
+
+节点可选经济属性：`bom_share_pct`（终端 BOM 成本占比）、`market_size`（`value`、`unit`、`as_of` 年度）、`cr3_cr5`（集中度）、`capex_intensity`（high/medium/low）。边的可选属性：`pricing_power`（cost_pass_through 可顺价 / absorbed 自我消化 / squeezed 两头承压）与 `cost_sensitivity`（上游成本敏感度）。这些字段只描述供需与成本结构，仍然不证明利润传导。
 
 `direct` 判据：公司公告、财报、招股书或产品页能指到该业务产出该节点产品，且收入或产能可归属。
 `adjacent` 判据：同一技术、同一客户或同一产线延伸，但没有独立收入归属证据。

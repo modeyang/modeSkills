@@ -89,8 +89,8 @@ class CompanySelectionTest(unittest.TestCase):
         card = self.cards / '900001_示例材料.md'
         parts = card.read_text().split('---', 2)
         data = yaml.safe_load(parts[1])
-        secret = 'private-marker\x00secret.md'
-        data['exposures'][0]['evidence'] = [secret]
+        marker = 'private-marker\x00hidden.md'
+        data['exposures'][0]['evidence'] = [marker]
         card.write_text('---\n' + yaml.safe_dump(data, allow_unicode=True) + '---' + parts[2])
         for command in ('validate', 'coverage', 'build'):
             result = self.cli(command, self.kb)

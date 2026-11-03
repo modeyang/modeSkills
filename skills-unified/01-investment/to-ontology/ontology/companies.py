@@ -5,7 +5,9 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from .config import check_facets, yaml_error
+from .config import check_facets, check_percentage, yaml_error
+
+SUPPLY_TIERS = ('tier_1', 'tier_2', 'sub_contractor')
 
 
 def load_companies(directory, path, nodes, facets, errors, cards=None,
@@ -116,6 +118,7 @@ def validate_business_exposure(exposure, context, directory, errors):
         errors.append(f'{context}.as_of: expected ISO date string')
     if exposure.get('verification_status') not in ('unverified', 'verified', 'disputed', 'outdated'):
         errors.append(f'{context}.verification_status: invalid')
+    check_quantitative_exposure(exposure, context, errors)
     evidence = exposure.get('evidence')
     if not isinstance(evidence, list) or not evidence:
         errors.append(f'{context}.evidence: expected nonempty list')
@@ -128,6 +131,27 @@ def validate_business_exposure(exposure, context, directory, errors):
             or not (directory / value).is_file()):
             detail = '' if isinstance(value, str) and '\0' in value else f' {value!r}'
             errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
+
+
+def check_quantitative_exposure(exposure, context, errors):
+    """Validate optional size-of-business fields; absence means unknown, not zero."""
+    for field in ('revenue_exposure_pct', 'profit_contribution_pct'):
+        value = exposure.get(field)
+        if value is None:
+            continue
+        if isinstance(value, list):
+            valid = (len(value) == 2 and check_percentage(value[0]) and check_percentage(value[1])
+                     and value[0] <= value[1])
+            if not valid:
+                errors.append(f'{context}.{field}: expected 0-100 number or ascending [low, high]')
+        elif not check_percentage(value):
+            errors.append(f'{context}.{field}: expected 0-100 number or ascending [low, high]')
+    if 'supply_tier' in exposure and exposure['supply_tier'] not in SUPPLY_TIERS:
+        errors.append(f'{context}.supply_tier: expected tier_1, tier_2 or sub_contractor')
+    anchors = exposure.get('customer_anchors')
+    if anchors is not None and (not isinstance(anchors, list) or not anchors
+                                or any(not isinstance(a, str) or not a.strip() for a in anchors)):
+        errors.append(f'{context}.customer_anchors: expected nonempty list of names')
 
 
 def legacy_exposures(company, label, errors):

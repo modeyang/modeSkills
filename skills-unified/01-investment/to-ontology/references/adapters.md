@@ -44,7 +44,7 @@ Company cards may sit directly in the companies directory or one level deep (`02
 
 Legacy-only cards (no `exposures`/`chain_exposures`) stay read-only: their `chain_nodes`/`chain_adjacent` become direct/adjacent records with no evidence, and `coverage` lists their `company_id` under `unmigratedCards`. Cards without mappings for the selected root are not included. Cards with no mappings to any industry appear as `unmappedCards` in coverage and trigger a graph warning: their industry is unknown, so they require review. Other-industry mappings in a selected card are excluded from this graph and their business details are validated when that industry is selected; unknown nodes in the selected root still fail validation. Ordinary Markdown notes without frontmatter are ignored; files named like company cards or containing company-card fields must have valid frontmatter.
 
-Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, and `errors`; INVESTRAG also reports `unmappedCards`.
+Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, `unquantifiedExposures`, and `errors`; INVESTRAG also reports `unmappedCards`. `unquantifiedExposures` lists direct business records with no `revenue_exposure_pct`: a gap to research, not a failure and not a zero share.
 
 A synthetic INVESTRAG-layout fixture lives in `tests/fixtures/investrag-kb`; it contains no real company, research, position, or personal data.
 
