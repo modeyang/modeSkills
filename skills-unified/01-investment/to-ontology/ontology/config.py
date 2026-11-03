@@ -25,8 +25,13 @@ def load(directory, config_path=None):
     if not isinstance(config, dict):
         return None, ['ontology.yaml: expected mapping']
     from .companies import check_no_host_paths
-    for key in ('title', 'subtitle', 'segments', 'facets', 'nodes'):
+    for key in ('title', 'subtitle', 'segments', 'facets', 'nodes', 'relation_labels'):
         check_no_host_paths(config.get(key), key, errors)
+    relation_labels = config.get('relation_labels', {})
+    if not isinstance(relation_labels, dict) or any(
+            not isinstance(key, str) or not isinstance(label, str) or not label.strip()
+            for key, label in relation_labels.items()):
+        errors.append('relation_labels: expected mapping of relation ids to nonempty labels')
     if errors:
         return None, errors
     if type(config.get('schema_version')) is not int or config['schema_version'] != 1:
@@ -49,8 +54,14 @@ def load(directory, config_path=None):
             errors.append('edge_kind: supported only by the investrag adapter')
     if 'allow_missing_edges' in config and not isinstance(config['allow_missing_edges'], bool):
         errors.append('allow_missing_edges: expected boolean')
+    if 'heat_path_kind' in config and (not isinstance(config['heat_path_kind'], str)
+                                       or not config['heat_path_kind'].strip()
+                                       or config.get('adapter') != 'investrag'):
+        errors.append('heat_path_kind: expected a nonempty string supported only by the investrag adapter')
     from .adapters import make_adapter
-    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors, config.get('edge_kind'), config.get('allow_missing_edges', False))
+    adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors,
+                           config.get('edge_kind'), config.get('allow_missing_edges', False),
+                           config.get('heat_path_kind'))
     if config.get('adapter') == 'investrag' and 'nodes' not in config:
         facet_ids = {item.get('id') for item in config.get('facets', []) if isinstance(item, dict)} if isinstance(config.get('facets'), list) else set()
         config['nodes'] = adapter.nodes(facet_ids, errors)
@@ -82,9 +93,10 @@ def load(directory, config_path=None):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
-            if key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident):
-                if ident.split('.')[1] != item['segment']:
-                    errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
+            if (key == 'nodes' and isinstance(item.get('segment'), str)
+                    and isinstance(ident, str) and NODE_ID.fullmatch(ident)
+                    and ident.split('.')[1] != item['segment']):
+                errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
         collections[key] = ids
     for item in config.get('nodes', []) if isinstance(config.get('nodes'), list) else []:
         if not isinstance(item, dict):
@@ -112,8 +124,14 @@ def load(directory, config_path=None):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
+    heat_paths = adapter.heat_paths(collections['nodes'], collections['facets'], errors)
+    path_errors = []
+    check_no_host_paths(heat_paths, 'heat_paths', path_errors)
+    if path_errors:
+        return None, path_errors
     return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies,
-            'directory': directory, 'unmapped_cards': getattr(adapter, 'unmapped_cards', [])}, errors
+            'heat_paths': heat_paths, 'directory': directory,
+            'unmapped_cards': getattr(adapter, 'unmapped_cards', [])}, errors
 
 
 def check_facets(item, label, known, errors):

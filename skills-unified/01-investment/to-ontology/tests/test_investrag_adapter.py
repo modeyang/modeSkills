@@ -125,6 +125,51 @@ class InvestragAdapterTest(unittest.TestCase):
         self.assertEqual(graph['edges'][0]['grades'], ['G1'])
         self.assertEqual(graph['edges'][0]['source_refs'], [EVIDENCE])
 
+    def test_heat_paths_are_rendered_with_safe_local_evidence_links(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'synthetic-heat-paths'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-heat-paths',
+            'paths': [{'id': 'powder-to-cell', 'label': '合成材料至电芯',
+                       'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                       'route': 'route:sulfide', 'conditional': '合成示意，不代表普遍配置。',
+                       'evidence': [EVIDENCE]}],
+        }, ensure_ascii=False) + '\n```\n')
+        graph, text, out = self.build()
+        path = graph['heatPaths'][0]
+        self.assertEqual(path['nodes'], ['ssb.mat.powder', 'ssb.cell.stack'])
+        self.assertEqual(path['route'], 'route:sulfide')
+        self.assertIn('合成材料至电芯', text)
+        self.assertIn('facet-filters', text)
+        self.assertTrue((out.parent / path['evidence'][0]).is_file())
+        self.assertNotIn(str(self.base), text)
+
+    def test_heat_paths_reject_traversal_evidence_before_writing(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'synthetic-heat-paths'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+        concept = self.kb / config['paths']['concept']
+        rejected = ['/Users/private/research.md', '../outside.md', r'C:\private\secret.md']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-heat-paths',
+            'paths': [{'label': 'Unsafe synthetic path',
+                       'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                       'evidence': rejected}],
+        }) + '\n```\n')
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{concept.name}: heat_paths[0]: invalid or missing evidence', result.stderr)
+        for ref in rejected:
+            self.assertNotIn(ref, result.stderr)
+            self.assertNotIn(repr(ref), result.stderr)
+            self.assertNotIn(ref, result.stdout)
+        self.assertFalse(out.exists())
+
     def test_embedded_edges_reject_host_paths_before_writing(self):
         config_path = self.kb / 'ontology.yaml'
         config = yaml.safe_load(config_path.read_text())

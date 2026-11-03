@@ -82,11 +82,14 @@ class CliTest(unittest.TestCase):
         dom = Elements()
         dom.feed(out.read_text())
         ids = {attrs.get('id') for _, attrs in dom.elements}
-        self.assertTrue({'search', 'segment-filters', 'relation-filters',
-                         'empty-state', 'details', 'reset', 'zoom-in', 'zoom-out'} <= ids)
+        self.assertTrue({'search', 'segment-filters', 'relation-filters', 'facet-filters',
+                         'heat-path-panel', 'empty-state', 'details', 'reset',
+                         'zoom-in', 'zoom-out'} <= ids)
         nodes = [attrs for tag, attrs in dom.elements if tag == 'g' and 'data-node' in attrs]
         self.assertEqual(len(nodes), 3)
         self.assertTrue(all(n.get('role') == 'button' and n.get('tabindex') == '0' for n in nodes))
+        edges = [attrs for tag, attrs in dom.elements if tag == 'path' and 'data-edge' in attrs]
+        self.assertTrue(all(e.get('role') == 'button' and e.get('tabindex') == '0' for e in edges))
 
     def test_browser_explorer(self):
         chrome = shutil.which('chromium') or shutil.which('google-chrome')
@@ -100,6 +103,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         assertions = (ROOT / 'tests/browser-assertions.js').read_text()
         text = out.read_text().replace('<head>', "<head><script>window.testErrors=[];window.addEventListener('error',e=>testErrors.push(e.message));window.addEventListener('unhandledrejection',e=>testErrors.push(String(e.reason)))</script>")
+        match = re.search(r'(<script type="application/json" id="GRAPH_DATA">)(.*?)(</script>)', text, re.S)
+        assert match is not None
+        graph = json.loads(match[2])
+        graph['edges'][1]['relation'] = 'processed_into'
+        graph['heatPaths'] = [{'label': '测试路径', 'nodes': ['demo.sense.vision'], 'evidence': []}]
+        text = text[:match.start(2)] + json.dumps(graph, ensure_ascii=True).replace('<', '\\u003c') + text[match.end(2):]
         out.write_text(text.replace('</body>', f'<script>{assertions}</script></body>'))
         wrapper = self.demo / 'dist/wrapper.html'
         wrapper.write_text('<!doctype html><iframe width=390 height=900 src="graph.html#node=demo.sense.vision"></iframe>'
@@ -110,6 +119,22 @@ class CliTest(unittest.TestCase):
                                  '--hide-scrollbars', '--allow-file-access-from-files', '--window-size=390,900',
                                  '--virtual-time-budget=3000', '--dump-dom',
                                  wrapper.as_uri()],
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('data-test-result="PASS"', result.stdout)
+
+        graph['edges'] = []
+        empty_text = text
+        match = re.search(r'(<script type="application/json" id="GRAPH_DATA">)(.*?)(</script>)', empty_text, re.S)
+        assert match is not None
+        empty_text = empty_text[:match.start(2)] + json.dumps(graph, ensure_ascii=True).replace('<', '\\u003c') + empty_text[match.end(2):]
+        empty_text = re.sub(r'<path class="edge" data-edge="[^>]*>.*?</path>', '', empty_text)
+        empty_text = empty_text.replace('</body>', '<script>' + (ROOT / 'tests/browser-no-edges.js').read_text() + '</script></body>')
+        out.write_text(empty_text)
+        result = subprocess.run([chrome, '--headless', '--disable-gpu', '--no-sandbox',
+                                 '--disable-dev-shm-usage', '--hide-scrollbars',
+                                 '--allow-file-access-from-files', '--window-size=390,900',
+                                 '--virtual-time-budget=3000', '--dump-dom', wrapper.as_uri()],
                                 text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('data-test-result="PASS"', result.stdout)
@@ -292,6 +317,7 @@ class CliTest(unittest.TestCase):
             ('segments', lambda d, v: d['segments'][0].update(label=v)),
             ('facets', lambda d, v: d['facets'][0].update(extra={v: 'x'})),
             ('nodes', lambda d, v: d['nodes'][0].update(name=v)),
+            ('relation_labels', lambda d, v: d.update(relation_labels={'feeds': v})),
         ]
         for field, edit in cases:
             for value in ('See /Users/private/secret', 'See /123/private/file', '查看 /用户/秘密',
