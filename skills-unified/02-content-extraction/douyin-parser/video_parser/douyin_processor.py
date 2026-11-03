@@ -23,6 +23,10 @@ DEFAULT_MODEL = "fun-asr"
 logger = logging.getLogger(__name__)
 
 
+class ImageNoteError(ValueError):
+    """已识别的图文作品无法完整解析。"""
+
+
 class DouyinProcessor:
     """抖音视频处理器"""
 
@@ -82,47 +86,34 @@ class DouyinProcessor:
         share_url = urls[0]
         logger.debug(f"[抖音视频] 提取到的链接: {share_url}")
 
-        t1 = time.time()
-        share_response = requests.get(share_url, headers=HEADERS, timeout=10, allow_redirects=True)
-        logger.debug(f"[抖音视频] 短链接重定向耗时: {time.time()-t1:.2f}秒")
-
-        video_id = share_response.url.split("?")[0].strip("/").split("/")[-1]
-        logger.debug(f"[抖音视频] 视频ID: {video_id}")
-
-        share_url = f'https://www.iesdouyin.com/share/video/{video_id}'
-
-        # 获取视频页面内容
-        t2 = time.time()
-        response = requests.get(share_url, headers=HEADERS, timeout=10)
+        response = requests.get(share_url, headers=HEADERS, timeout=10, allow_redirects=True)
         response.raise_for_status()
-        logger.debug(f"[抖音视频] 页面请求耗时: {time.time()-t2:.2f}秒")
+        video_id = response.url.split("?")[0].strip("/").split("/")[-1]
+        is_note_url = "/note/" in response.url.split("?")[0]
+        pattern = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.DOTALL)
+        match = pattern.search(response.text)
+        if not match and not is_note_url:
+            response = requests.get(f'https://www.iesdouyin.com/share/video/{video_id}', headers=HEADERS, timeout=10)
+            response.raise_for_status()
+            match = pattern.search(response.text)
+        if not match:
+            error = "从HTML中解析作品信息失败"
+            if is_note_url:
+                raise ImageNoteError(error)
+            raise ValueError(error)
+        note_page = False
+        try:
+            loader = json.loads(match.group(1).strip())["loaderData"]
+            note_page = "note_(id)/page" in loader
+            page = loader.get("note_(id)/page") if note_page else loader["video_(id)/page"]
+            data = page["videoInfoRes"]["item_list"][0]
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            if is_note_url or note_page:
+                raise ImageNoteError(f"图文页面数据异常: {error}") from error
+            raise ValueError(f"作品页面数据异常: {error}") from error
 
-        pattern = re.compile(
-            pattern=r"window\._ROUTER_DATA\s*=\s*(.*?)</script>",
-            flags=re.DOTALL,
-        )
-        find_res = pattern.search(response.text)
-
-        if not find_res or not find_res.group(1):
-            raise ValueError("从HTML中解析视频信息失败")
-
-        # 解析JSON数据
-        json_data = json.loads(find_res.group(1).strip())
-        VIDEO_ID_PAGE_KEY = "video_(id)/page"
-        NOTE_ID_PAGE_KEY = "note_(id)/page"
-
-        if VIDEO_ID_PAGE_KEY in json_data["loaderData"]:
-            original_video_info = json_data["loaderData"][VIDEO_ID_PAGE_KEY]["videoInfoRes"]
-        elif NOTE_ID_PAGE_KEY in json_data["loaderData"]:
-            original_video_info = json_data["loaderData"][NOTE_ID_PAGE_KEY]["videoInfoRes"]
-        else:
-            raise Exception("无法从JSON中解析视频或图集信息")
-
-        data = original_video_info["item_list"][0]
-
-        # 检查是否为图文笔记
-        if "images" in data and data["images"]:
-            raise ValueError("这是图文笔记，请使用 parse_image_note 方法")
+        if note_page or data.get("images") or ("images" in data and not data.get("video")):
+            return self._image_result(data, video_id)
 
         # 检查是否有视频
         if "video" not in data or not data.get("video"):
@@ -151,103 +142,33 @@ class DouyinProcessor:
         return result
 
     def parse_image_note(self, share_text: str) -> Dict[str, Any]:
-        """从分享文本中提取抖音图文笔记，返回图片列表和笔记信息
-
-        返回格式：
-        {
-            "note_id": str,
-            "title": str,
-            "desc": str,
-            "type": "image",
-            "images": [
-                {
-                    "url": str,  # 无水印图片 URL
-                    "width": int,
-                    "height": int
-                },
-                ...
-            ]
-        }
-        """
-        import time
-
-        start_time = time.time()
-
-        # 提取分享链接
-        urls = re.findall(r'http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+', share_text)
-        if not urls:
-            raise ValueError("未找到有效的分享链接")
-
-        share_url = urls[0]
-        logger.debug(f"[抖音图文] 开始处理短链接: {share_url}")
-
-        # 第一次请求：短链接重定向
-        t1 = time.time()
-        share_response = requests.get(share_url, headers=HEADERS, timeout=10, allow_redirects=True)
-        logger.debug(f"[抖音图文] 短链接重定向耗时: {time.time()-t1:.2f}秒")
-
-        note_id = share_response.url.split("?")[0].strip("/").split("/")[-1]
-        logger.debug(f"[抖音图文] Note ID: {note_id}")
-
-        # 第二次请求：获取页面内容（实际上第一次请求已经返回了内容，可以直接使用）
-        # response = requests.get(share_response.url, headers=HEADERS, timeout=10)
-        # 优化：直接使用第一次请求的响应，避免重复请求
-        response = share_response
-        response.raise_for_status()
-
-        pattern = re.compile(
-            pattern=r"window\._ROUTER_DATA\s*=\s*(.*?)</script>",
-            flags=re.DOTALL,
-        )
-        find_res = pattern.search(response.text)
-
-        if not find_res or not find_res.group(1):
-            raise ValueError("从HTML中解析图文信息失败")
-
-        # 解析JSON数据
-        json_data = json.loads(find_res.group(1).strip())
-        NOTE_ID_PAGE_KEY = "note_(id)/page"
-
-        if NOTE_ID_PAGE_KEY not in json_data["loaderData"]:
+        """解析图文分享链接。"""
+        result = self.parse_share_url(share_text)
+        if result.get("type") != "image":
             raise ValueError("该链接不是图文笔记")
+        return result
 
-        original_note_info = json_data["loaderData"][NOTE_ID_PAGE_KEY]["videoInfoRes"]
-        data = original_note_info["item_list"][0]
-
-        # 检查是否有图片
-        if "images" not in data or not data["images"]:
-            raise ValueError("该笔记中没有找到图片")
-
-        # 提取图片列表（使用 url_list 获取无水印图片）
+    def _image_result(self, data: dict[str, Any], note_id: str) -> Dict[str, Any]:
+        source_images = data.get("images")
+        if not isinstance(source_images, list) or not source_images:
+            raise ImageNoteError("图文作品中没有找到图片")
         images = []
-        for img in data["images"]:
-            if "url_list" in img and img["url_list"]:
-                images.append({
-                    "url": img["url_list"][0],  # 使用第一个 URL（无水印版本）
-                    "width": img.get("width"),
-                    "height": img.get("height")
-                })
-
+        for image in source_images:
+            urls = image.get("url_list", []) if isinstance(image, dict) else []
+            if not isinstance(urls, list):
+                urls = []
+            url = next((url for url in urls if isinstance(url, str)
+                        and re.match(r"https?://[^/\s]+", url)), None)
+            if url:
+                images.append({"url": url, "width": image.get("width"), "height": image.get("height")})
         if not images:
-            raise ValueError("无法提取图片URL")
-
-        # 获取标题（抖音图文没有单独的描述字段，desc 就是标题）
-        desc = data.get("desc", "").strip() or f"douyin_{note_id}"
-        # 替换文件名中的非法字符，仅用于文件命名
-        title = re.sub(r'[\\/:*?"<>|]', '_', desc)
-
-        total_time = time.time() - start_time
-        logger.debug(f"[抖音图文] 解析完成，总耗时: {total_time:.2f}秒，图片数量: {len(images)}")
-        logger.debug(f"{'='*60}\n")
-
-        result = {
-            "note_id": note_id,
-            "title": title,
-            "desc": desc,
-            "caption": desc,
-            "type": "image",
-            "images": images,
-        }
+            raise ImageNoteError("图文作品没有可用的图片URL")
+        caption = (data.get("desc") or "").strip()
+        title = re.sub(r'[\\/:*?"<>|]', '_', caption or f"douyin_{note_id}")
+        result = {"note_id": note_id, "title": title, "desc": caption, "caption": caption,
+                  "type": "image", "images": images}
+        if len(images) != len(source_images):
+            result["image_warning"] = f"图集不完整：{len(source_images) - len(images)} 张图片缺少可用链接"
         result.update(self._extract_author_and_time(data))
         return result
 

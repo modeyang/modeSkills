@@ -31,7 +31,7 @@ def _load_local_dotenv() -> None:
 _load_local_dotenv()
 
 from .douyin_live_processor import DouyinLiveProcessor
-from .douyin_processor import DouyinProcessor
+from .douyin_processor import DouyinProcessor, ImageNoteError
 from .generic_extractor import extract_generic_media
 from .xiaohongshu_processor import XiaohongshuProcessor
 
@@ -74,43 +74,24 @@ def _generic_fallback(share_link: str, reason: str) -> dict[str, Any]:
 
 def parse_douyin_link(share_link: str) -> dict[str, Any]:
     try:
-        processor = DouyinProcessor("")
-
-        try:
-            video_info = processor.parse_share_url(share_link)
-            payload = {
-                "status": "success",
-                "type": "video",
-                "platform": "douyin",
-                "video_id": video_info["video_id"],
-                "title": video_info["title"],
-                "caption": video_info.get("caption", ""),
-                "url": video_info["url"],
-            }
-            _copy_douyin_metadata(video_info, payload)
-            return payload
-        except Exception as video_error:
-            if "这是图文笔记" in str(video_error):
-                try:
-                    note_data = processor.parse_image_note(share_link)
-                    payload = {
-                        "status": "success",
-                        "type": "image",
-                        "platform": "douyin",
-                        "note_id": note_data["note_id"],
-                        "title": note_data["title"],
-                        "caption": note_data.get("caption", ""),
-                        "image_count": len(note_data["images"]),
-                        "images": note_data["images"],
-                    }
-                    _copy_douyin_metadata(note_data, payload)
-                    return payload
-                except Exception as image_error:
-                    return _generic_fallback(share_link, f"抖音图文解析失败: {image_error}")
-            return _generic_fallback(share_link, f"抖音视频解析失败: {video_error}")
-
+        info = DouyinProcessor("").parse_share_url(share_link)
+        if info.get("type") == "image":
+            payload = {"status": "success", "type": "image", "platform": "douyin",
+                       "note_id": info["note_id"], "title": info["title"],
+                       "caption": info.get("caption", ""), "images": info["images"],
+                       "image_count": len(info["images"])}
+            if "image_warning" in info:
+                payload["image_warning"] = info["image_warning"]
+        else:
+            payload = {"status": "success", "type": "video", "platform": "douyin",
+                       "video_id": info["video_id"], "title": info["title"],
+                       "caption": info.get("caption", ""), "url": info["url"]}
+        _copy_douyin_metadata(info, payload)
+        return payload
+    except ImageNoteError as error:
+        return {"status": "error", "platform": "douyin", "error": f"抖音图文解析失败: {error}"}
     except Exception as error:
-        return _generic_fallback(share_link, f"解析抖音链接失败: {error}")
+        return _generic_fallback(share_link, f"抖音解析失败: {error}")
 
 
 def parse_xhs_link(share_link: str) -> dict[str, Any]:
@@ -172,15 +153,14 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
     logger = logging.getLogger(__name__)
 
     api_key = os.getenv("DASHSCOPE_API_KEY")
-    if not api_key:
-        raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
-
     input_text = share_link_or_video_url.strip()
 
     if "douyin.com" in input_text or "iesdouyin.com" in input_text:
         # 先解析获取视频 URL（不需要 processor）
-        processor = DouyinProcessor(api_key, DEFAULT_MODEL)
+        processor = DouyinProcessor("")
         video_info = processor.parse_share_url(input_text)
+        if video_info.get("type") == "image":
+            raise ValueError("图文作品不是视频，无法转写")
         video_url = video_info["url"]
         title = video_info.get("title", "")
         caption = video_info.get("caption", "")
@@ -200,6 +180,9 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
         author_sec_uid = None
         create_time = None
         create_time_iso = None
+
+    if not api_key:
+        raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
 
     # 模型降级逻辑
     models_to_try = [model] if model else MODEL_FALLBACK_LIST
