@@ -243,6 +243,42 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
         self.assertEqual(out.read_text(), 'previous output')
 
+    def test_build_rejects_embedded_host_paths_and_accepts_normal_content(self):
+        card = self.demo / 'companies/alpha.md'
+        original = card.read_text()
+        edges = self.demo / 'edges.json'
+        original_edges = edges.read_text()
+        out = self.demo / 'dist/graph.html'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text('previous output')
+
+        for target in ('company', 'node', 'edge'):
+            for value in ('See /123/private/file for details', r'See \\server\share\secret for details'):
+                with self.subTest(target=target, value=value):
+                    if target == 'company':
+                        parts = original.split('---', 2)
+                        company = yaml.safe_load(parts[1])
+                        company['note'] = value
+                        card.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True) + '---' + parts[2])
+                    elif target == 'node':
+                        self.config(lambda d, note=value: d['nodes'][0].update(note=note))
+                    else:
+                        data = json.loads(original_edges)
+                        data['edges'][0]['note'] = value
+                        edges.write_text(json.dumps(data))
+                    result = self.run_cli('build', self.demo, '--out', out)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('host absolute path', result.stderr)
+                    self.assertEqual(out.read_text(), 'previous output')
+                    card.write_text(original)
+                    self.config(lambda d: d['nodes'][0].pop('note', None))
+                    edges.write_text(original_edges)
+
+        self.config(lambda d: d['nodes'][0].update(note='See https://example.com/123/private/file; 1/2 and demo.sense.vision'))
+        result = self.run_cli('build', self.demo, '--out', out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('https://example.com/123/private/file', out.read_text())
+
     def test_host_paths_legacy_bypass_and_segment_mismatch_are_rejected(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
