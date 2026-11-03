@@ -15,7 +15,7 @@
   const paths = [...document.querySelectorAll('[data-edge]')];
   const allSegments = new Set(graph.segments.map(item => item.id));
   const allRelations = new Set(graph.edges.map(edge => edge.relation));
-  let segments = new Set(allSegments), relations = new Set(allRelations);
+  const segments = new Set(allSegments), relations = new Set(allRelations);
   let focusedFacet = '', selected = '', selectedEdge = -1, zoom = 1;
 
   function makeFilters(container, items, selectedValues, onChange, allLabel = '全部', single = false) {
@@ -151,7 +151,14 @@
         button.className = 'path-node';
         button.textContent = labels.get(id) || id;
         button.title = id;
-        button.addEventListener('click', () => selectNode(id));
+        button.addEventListener('click', () => {
+          $('search').value = '';
+          segments.add(nodes.get(id).segment);
+          if (graph.edges.length && !graph.edges.some(edge => relations.has(edge.relation) && (edge.from === id || edge.to === id))) {
+            allRelations.forEach(relation => relations.add(relation));
+          }
+          selectNode(id);
+        });
         steps.append(button);
       });
       item.append(steps);
@@ -166,8 +173,11 @@
   }
   function render() {
     const query = $('search').value.trim().toLocaleLowerCase();
+    const relationNodes = new Set(graph.edges.filter(edge => relations.has(edge.relation))
+      .flatMap(edge => [edge.from, edge.to]));
+    const filteringRelations = relations.size !== allRelations.size;
     const visible = new Set(graph.nodes.filter(node => {
-      if (!segments.has(node.segment)) return false;
+      if (!segments.has(node.segment) || (filteringRelations && !relationNodes.has(node.id))) return false;
       const companyText = graph.companies.filter(company => company.exposures.some(exposure => exposure.node === node.id))
         .flatMap(company => [company.name, company.ticker, ...company.exposures
           .filter(exposure => exposure.node === node.id)
@@ -239,8 +249,8 @@
   $('reset').addEventListener('click', () => {
     updateHash('');
     $('search').value = '';
-    segments = new Set(allSegments);
-    relations = new Set(allRelations);
+    segments.clear(); allSegments.forEach(segment => segments.add(segment));
+    relations.clear(); allRelations.forEach(relation => relations.add(relation));
     focusedFacets.clear();
     focusedFacet = '';
     selected = '';

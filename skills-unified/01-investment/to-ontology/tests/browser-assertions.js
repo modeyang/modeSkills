@@ -24,6 +24,18 @@
     check(visible().length === 0 && !$('empty-state').hidden, 'empty state');
     $('reset').click(); $('reset').click();
     check(visible().length === 3 && !$('search').value && !location.hash && $('details').textContent.includes('选择节点'), 'repeated reset');
+    clickFilter('segment-filters', 'sense');
+    check(visible().length === 2 && $('segment-filters').querySelector('[data-value="sense"]').getAttribute('aria-pressed') === 'false', 'segment toggle after reset');
+    clickFilter('segment-filters', 'sense');
+    clickFilter('relation-filters', 'feeds');
+    check(visible().length === 2 && !visible().some(n => n.dataset.node === 'demo.sense.vision') && $('relation-filters').querySelector('[data-value="feeds"]').getAttribute('aria-pressed') === 'false', 'relation toggle after reset');
+    clickFilter('relation-filters', 'processed_into');
+    check(visible().length === 0 && !$('empty-state').hidden, 'no selected relations');
+    $('search').value = 'no match'; $('search').dispatchEvent(new Event('input'));
+    clickFilter('segment-filters', 'sense');
+    document.querySelector('.path-node').click();
+    check(visible().some(n => n.dataset.node === 'demo.sense.vision') && !$('search').value && $('segment-filters').querySelector('[data-value="sense"]').getAttribute('aria-pressed') === 'true' && $('relation-filters').querySelector('[data-value="feeds"]').getAttribute('aria-pressed') === 'true' && $('details').textContent.includes('合成的视觉输入'), 'heat path reveals hidden node');
+    $('reset').click();
     await wait();
     const node = document.querySelector('[data-node="demo.compute.controller"]');
     node.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true}));
