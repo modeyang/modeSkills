@@ -6,8 +6,8 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from .companies import load_companies
-from .config import yaml_error
+from .companies import load_companies, validate_business_exposure
+from .config import NODE_ID, yaml_error
 
 GENERIC_PATH_KEYS = ('sources', 'extracted', 'companies', 'concept', 'edges', 'output')
 GENERIC_DIRECTORIES = ('sources', 'extracted', 'companies')
@@ -145,7 +145,8 @@ class InvestragAdapter(GenericAdapter):
             nodes[ident] = {'id': ident, 'name': row.get('名称') or ident.rsplit('.', 1)[-1],
                           'segment': ident.split('.')[1],
                           'summary': row.get('术语来源') or row.get('说明') or '本体卡节点表',
-                          'bottleneck': row.get('卡点') or '未标注',
+                          'source': row.get('术语来源', '本体卡节点表'),
+                          'bottleneck': row.get('卡点', ''),
                           'facets': [mark for mark in marks if mark in facets],
                           'grades': marks, 'external': row.get('外部本体', ''),
                           'upstreamText': row.get('上游') or row.get('输入', ''),
@@ -272,11 +273,11 @@ class InvestragAdapter(GenericAdapter):
             if isinstance(company, dict):
                 for field in ('chain_nodes', 'chain_adjacent'):
                     if field in company and (not isinstance(company[field], list) or any(
-                            not isinstance(node, str) or not node.strip() for node in company[field])):
+                            not isinstance(node, str) or not NODE_ID.fullmatch(node) for node in company[field])):
                         errors.append(f'{card.name}: {field}: expected list of node strings')
                 grades = company.get('chain_grade')
                 if grades is not None and (not isinstance(grades, dict) or any(
-                        not isinstance(node, str) or not node.strip()
+                        not isinstance(node, str) or not NODE_ID.fullmatch(node)
                         or not isinstance(values, list) or not values
                         or any(not isinstance(value, str) or not value.strip() for value in values)
                         for node, values in grades.items())):
@@ -289,8 +290,23 @@ class InvestragAdapter(GenericAdapter):
                         errors.append(f'{card.name}: {field}: expected list')
                     else:
                         for index, item in enumerate(value):
-                            if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not item['node'].strip():
+                            if not isinstance(item, dict) or not isinstance(item.get('node'), str) or not NODE_ID.fullmatch(item['node']):
                                 errors.append(f'{card.name}: {field}[{index}]: expected mapping with a node string')
+                            elif not item['node'].startswith(root):
+                                context = f'{card.name}: {field}[{index}]'
+                                if not isinstance(item.get('business_id'), str) or not item['business_id'].strip():
+                                    errors.append(f'{context}.business_id: required string')
+                                if item.get('role') not in ('direct', 'adjacent'):
+                                    errors.append(f'{context}.role: expected direct or adjacent')
+                                item_facets = item.get('facets', [])
+                                if not isinstance(item_facets, list) or any(not isinstance(f, str) or not f.strip() for f in item_facets):
+                                    errors.append(f'{context}.facets: expected list of facet strings')
+                                normalized = dict(item)
+                                normalized.setdefault('commercial', None)
+                                normalized.setdefault('revenue_disclosed', '未知')
+                                if isinstance(normalized.get('as_of'), (date, datetime)):
+                                    normalized['as_of'] = normalized['as_of'].isoformat()
+                                validate_business_exposure(normalized, context, self.directory, errors, redact=True)
             if card_nodes(company, root):
                 selected.append(card)
             elif isinstance(company, dict) and not card_nodes(company, ''):
@@ -310,9 +326,14 @@ def read_frontmatter(card, errors):
         if len(parts) != 3 or parts[0].strip():
             if len(parts) == 2 and not parts[0].strip():
                 errors.append(f'{card.name}: missing closing YAML frontmatter delimiter')
+            else:
+                errors.append(f'{card.name}: expected YAML frontmatter')
             return None
         company = yaml.safe_load(parts[1])
-        return company if isinstance(company, dict) else None
+        if not isinstance(company, dict):
+            errors.append(f'{card.name}: expected YAML frontmatter mapping')
+            return None
+        return company
     except yaml.YAMLError as exc:
         errors.append(f'{card.name}: {yaml_error(exc)}')
         return None
