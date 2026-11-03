@@ -151,9 +151,9 @@ def check_quantitative_exposure(exposure, context, errors):
     if tier is not None and tier not in SUPPLY_TIERS:
         errors.append(f'{context}.supply_tier: expected tier_1, tier_2 or sub_contractor')
     anchors = exposure.get('customer_anchors')
-    if anchors is not None and (not isinstance(anchors, list) or not anchors
-                                or any(not isinstance(a, str) or not a.strip() for a in anchors)):
-        errors.append(f'{context}.customer_anchors: expected nonempty list of names')
+    if anchors is not None and anchors != [] and (not isinstance(anchors, list)
+                                                  or any(not isinstance(a, str) or not a.strip() for a in anchors)):
+        errors.append(f'{context}.customer_anchors: expected list of names')
 
 
 def legacy_exposures(company, label, errors):
