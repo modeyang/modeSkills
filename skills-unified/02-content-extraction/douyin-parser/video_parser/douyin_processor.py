@@ -78,7 +78,7 @@ class DouyinProcessor:
         }
 
     def parse_share_url(self, share_text: str) -> Dict[str, Any]:
-        """从分享文本中提取无水印视频链接"""
+        """从分享文本中解析视频或图文作品信息。"""
         import time
         start_time = time.time()
 
