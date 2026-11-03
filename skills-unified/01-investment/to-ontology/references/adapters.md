@@ -42,9 +42,9 @@ The legacy `investrag/build_ontology_view.py` remains available. The generic vie
 
 Company cards may sit directly in the companies directory or one level deep (`02_knowledge/companies/<code>_<name>/<code>_<name>.md`). Field mapping: `code` fills `ticker` when `ticker` is absent; `company_id` defaults to the card filename stem; `chain_exposures` is accepted as the business-level list and must equal `exposures` when both are present. `chain_nodes` means direct and `chain_adjacent` means adjacent; when both legacy fields and `exposures` exist, they must name the same nodes per role, otherwise validation fails and names the card and node. `chain_grade` is optional; each key must be a known node already declared by that card, and each value a nonempty grade list.
 
-Legacy-only cards (no `exposures`/`chain_exposures`) stay read-only: their `chain_nodes`/`chain_adjacent` become direct/adjacent records with no evidence, and `coverage` lists their `company_id` under `unmigratedCards`. Cards without mappings for the selected root are not included. Other-industry mappings in a selected card are excluded from this graph; unknown nodes in the selected root still fail validation.
+Legacy-only cards (no `exposures`/`chain_exposures`) stay read-only: their `chain_nodes`/`chain_adjacent` become direct/adjacent records with no evidence, and `coverage` lists their `company_id` under `unmigratedCards`. Cards without mappings for the selected root are not included. Cards with no mappings to any industry appear as `unmappedCards` in coverage and trigger a graph warning: their industry is unknown, so they require review. Other-industry mappings in a selected card are excluded from this graph; unknown nodes in the selected root still fail validation.
 
-Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, and `errors`.
+Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, and `errors`; INVESTRAG also reports `unmappedCards`.
 
 A synthetic INVESTRAG-layout fixture lives in `tests/fixtures/investrag-kb`; it contains no real company, research, position, or personal data.
 

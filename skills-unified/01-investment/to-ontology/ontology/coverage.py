@@ -10,6 +10,8 @@ def coverage(data, errors):
     result['invalidEvidence'] = [error for error in errors if '.evidence:' in error]
     if not data:
         return result
+    if data['config'].get('adapter') == 'investrag':
+        result['unmappedCards'] = data['unmapped_cards']
     result['unmigratedCards'] = [company.get('company_id') for company in data['companies']
                                  if company.get('legacy_only')]
     mapped = set()

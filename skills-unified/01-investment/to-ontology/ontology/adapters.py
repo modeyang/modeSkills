@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import yaml
 
 from .companies import load_companies
+from .config import yaml_error
 
 GENERIC_PATH_KEYS = ('sources', 'extracted', 'companies', 'concept', 'edges', 'output')
 GENERIC_DIRECTORIES = ('sources', 'extracted', 'companies')
@@ -184,11 +185,12 @@ class InvestragAdapter(GenericAdapter):
         # Cards in one shared directory belong to many industries; only cards touching this root are validated.
         root = next(iter(nodes), '').split('.', 1)[0] + '.'
         selected = []
+        self.unmapped_cards = []
         for card in cards:
             if not card.resolve().is_relative_to(self.directory.resolve()):
                 errors.append(f'{card.name}: company card escapes ontology directory')
                 continue
-            company = read_frontmatter(card, errors, root)
+            company = read_frontmatter(card, errors)
             if isinstance(company, dict):
                 for field in ('chain_nodes', 'chain_adjacent'):
                     if field in company and (not isinstance(company[field], list) or any(
@@ -213,6 +215,8 @@ class InvestragAdapter(GenericAdapter):
                                 errors.append(f'{card.name}: {field}[{index}]: expected mapping with a node string')
             if card_nodes(company, root):
                 selected.append(card)
+            elif isinstance(company, dict) and not card_nodes(company, ''):
+                self.unmapped_cards.append(card.name)
         def normalize(company, card, errors):
             normalize_investrag_card(company, card, errors, root)
 
@@ -221,7 +225,7 @@ class InvestragAdapter(GenericAdapter):
         return companies
 
 
-def read_frontmatter(card, errors, root):
+def read_frontmatter(card, errors):
     parts = []
     try:
         parts = card.read_text(encoding='utf-8').split('---', 2)
@@ -231,9 +235,11 @@ def read_frontmatter(card, errors, root):
             return None
         company = yaml.safe_load(parts[1])
         return company if isinstance(company, dict) else None
-    except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
-        if len(parts) > 1 and root in parts[1]:
-            errors.append(f'{card.name}: {exc}')
+    except yaml.YAMLError as exc:
+        errors.append(f'{card.name}: {yaml_error(exc)}')
+        return None
+    except (OSError, UnicodeError, ValueError):
+        errors.append(f'{card.name}: unable to read company card')
         return None
 
 
@@ -249,6 +255,9 @@ def card_nodes(company, prefix):
         value = company.get(field)
         if isinstance(value, list):
             values += [item.get('node') for item in value if isinstance(item, dict)]
+    grades = company.get('chain_grade')
+    if isinstance(grades, dict):
+        values += list(grades)
     return any(isinstance(value, str) and value.startswith(prefix) for value in values)
 
 

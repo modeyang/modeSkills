@@ -779,7 +779,7 @@ def attach_thermal_exposures(nodes: list[dict], node_ids: set[str]) -> tuple[lis
         except (ValueError, yaml.YAMLError) as exc:
             frontmatter = text.split('---', 2)[1] if text.startswith('---') else ''
             if 'thermal.' in frontmatter:
-                errors.append(f'{source}: invalid card ({exc})')
+                errors.append(f'{source}: invalid card ({type(exc).__name__})')
             continue
         raw = fm.get('chain_exposures')
         thermal_hint = any('thermal.' in str(fm.get(field)) for field in ('chain_nodes', 'chain_adjacent', 'chain_exposures', 'chain_grade'))
@@ -1066,7 +1066,9 @@ def coverage_manifest() -> dict:
                     for bucket in ("directCompanies", "adjacentCompanies") for c in n[bucket]
                     for ref in ([] if "businesses" in c else c["evidence"]) if not ref["href"]}),
             }
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except yaml.YAMLError:
+            result[slug] = {"error": "invalid YAML"}
+        except (OSError, ValueError) as exc:
             result[slug] = {"error": str(exc)}
     return result
 

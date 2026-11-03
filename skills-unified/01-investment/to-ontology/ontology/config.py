@@ -8,11 +8,19 @@ NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
 
+def yaml_error(exc):
+    mark = getattr(exc, 'problem_mark', None)
+    location = f' at line {mark.line + 1}, column {mark.column + 1}' if mark else ''
+    return f'invalid YAML{location}'
+
+
 def load(directory, config_path=None):
     errors = []
     try:
         config = yaml.safe_load((config_path or directory / 'ontology.yaml').read_text(encoding='utf-8'))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+    except yaml.YAMLError as exc:
+        return None, [f'ontology.yaml: {yaml_error(exc)}']
+    except (OSError, UnicodeError) as exc:
         return None, [f'ontology.yaml: {exc}']
     if not isinstance(config, dict):
         return None, ['ontology.yaml: expected mapping']
@@ -104,7 +112,8 @@ def load(directory, config_path=None):
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
-    return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
+    return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies,
+            'directory': directory, 'unmapped_cards': getattr(adapter, 'unmapped_cards', [])}, errors
 
 
 def check_facets(item, label, known, errors):

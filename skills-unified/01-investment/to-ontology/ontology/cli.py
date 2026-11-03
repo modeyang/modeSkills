@@ -9,7 +9,7 @@ import sys
 import yaml
 
 from .build import render
-from .config import SLUG, load
+from .config import SLUG, load, yaml_error
 from .coverage import coverage
 
 
@@ -50,7 +50,10 @@ def scaffold(target, name, title, force):
                 if not force or not path.is_file():
                     raise
         (target / 'dist').mkdir(parents=True, exist_ok=True)
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except yaml.YAMLError as exc:
+        print(f'init: {yaml_error(exc)}', file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
         print(f'init: {exc}', file=sys.stderr)
         return 2
     print(f'Initialized {target}')

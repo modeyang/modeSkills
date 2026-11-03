@@ -5,7 +5,7 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from .config import check_facets
+from .config import check_facets, yaml_error
 
 
 def load_companies(directory, path, nodes, facets, errors, cards=None,
@@ -27,7 +27,10 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             company = yaml.safe_load(parts[1])
             if not isinstance(company, dict):
                 raise ValueError('expected mapping')
-        except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
+        except yaml.YAMLError as exc:
+            errors.append(f'{card.name}: {yaml_error(exc)}')
+            continue
+        except (OSError, UnicodeError, ValueError) as exc:
             errors.append(f'{card.name}: {exc}')
             continue
         if normalize:

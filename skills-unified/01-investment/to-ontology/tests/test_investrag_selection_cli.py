@@ -91,6 +91,41 @@ class CompanySelectionTest(unittest.TestCase):
                         self.assertIn(field, result.stderr)
                         self.assertEqual(out.read_text(), 'existing artifact')
 
+    def test_grade_only_card_is_validated(self):
+        card = self.cards / 'grade-only.md'
+        card.write_text('---\nname: Grade only\nchain_grade:\n  ssb.mat.powder: [G1]\n---\n')
+        for command in ('validate', 'build', 'coverage'):
+            result = self.cli(command, self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not declared in chain_nodes, chain_adjacent, or exposures', result.stdout + result.stderr)
+        self.assertFalse((self.kb / 'dist/index.html').exists())
+
+    def test_unmapped_card_is_audited_and_warns_on_graph(self):
+        card = self.cards / 'unmapped.md'
+        card.write_text('---\nname: Unknown industry\nchain_nodes: []\n---\n')
+        result = self.cli('coverage', self.kb, '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['unmappedCards'], [card.name])
+        result = self.cli('build', self.kb)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        html = (self.kb / 'dist/index.html').read_text()
+        self.assertIn('行业未确定的未映射公司卡：unmapped.md', html)
+
+    def test_yaml_errors_do_not_echo_private_source_lines(self):
+        card = self.cards / 'broken.md'
+        secret = '/Users/private/research.md'
+        card.write_text(f'---\nname: [ssb.mat.powder, {secret}\n---\n')
+        for command in ('validate', 'build', 'coverage'):
+            result = self.cli(command, self.kb)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('invalid YAML', result.stdout + result.stderr)
+            self.assertNotIn(secret, result.stdout + result.stderr)
+        card.unlink()
+        (self.kb / 'ontology.yaml').write_text(f'title: [{secret}\n')
+        result = self.cli('validate', self.kb)
+        self.assertIn('invalid YAML', result.stderr)
+        self.assertNotIn(secret, result.stderr)
+
     def test_unknown_node_in_selected_industry_is_reported(self):
         card = self.cards / '900002_示例设备.md'
         card.write_text(card.read_text().replace('ssb.equip.sinter', 'ssb.equip.unknown'))
