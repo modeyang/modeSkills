@@ -89,7 +89,7 @@ def parse_douyin_link(share_link: str) -> dict[str, Any]:
         _copy_douyin_metadata(info, payload)
         return payload
     except ImageNoteError as error:
-        return {"status": "error", "platform": "douyin", "error": f"抖音图文解析失败: {error}"}
+        return {"status": "error", "platform": "douyin", "error": f"抖音解析失败: {error}"}
     except Exception as error:
         return _generic_fallback(share_link, f"抖音解析失败: {error}")
 
@@ -160,7 +160,7 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
         processor = DouyinProcessor("")
         video_info = processor.parse_share_url(input_text)
         if video_info.get("type") == "image":
-            raise ValueError("图文作品不是视频，无法转写")
+            raise ValueError("图文笔记不是视频，无法转写")
         video_url = video_info["url"]
         title = video_info.get("title", "")
         caption = video_info.get("caption", "")

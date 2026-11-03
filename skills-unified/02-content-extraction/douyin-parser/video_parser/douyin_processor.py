@@ -10,6 +10,7 @@ from typing import Optional
 
 import requests
 from urllib import request as urlrequest
+from urllib.parse import urlsplit
 from http import HTTPStatus
 
 # 请求头，模拟移动端访问
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 class ImageNoteError(ValueError):
     """已识别的图文作品无法完整解析。"""
+
+    def __init__(self, message: str):
+        super().__init__(f"图文笔记: {message}")
 
 
 class DouyinProcessor:
@@ -86,38 +90,56 @@ class DouyinProcessor:
         share_url = urls[0]
         logger.debug(f"[抖音视频] 提取到的链接: {share_url}")
 
-        response = requests.get(share_url, headers=HEADERS, timeout=10, allow_redirects=True)
-        response.raise_for_status()
-        video_id = response.url.split("?")[0].strip("/").split("/")[-1]
-        is_note_url = "/note/" in response.url.split("?")[0]
-        pattern = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.DOTALL)
-        match = pattern.search(response.text)
-        if not match and not is_note_url:
-            response = requests.get(f'https://www.iesdouyin.com/share/video/{video_id}', headers=HEADERS, timeout=10)
-            response.raise_for_status()
-            match = pattern.search(response.text)
-        if not match:
-            error = "从HTML中解析作品信息失败"
-            if is_note_url:
-                raise ImageNoteError(error)
-            raise ValueError(error)
-        note_page = False
+        is_note_url = "/note/" in urlsplit(share_url).path
         try:
+            response = requests.get(share_url, headers=HEADERS, timeout=10, allow_redirects=True)
+            is_note_url = is_note_url or "/note/" in urlsplit(response.url).path
+            response.raise_for_status()
+        except requests.RequestException as error:
+            if error.response is not None and error.response.url:
+                is_note_url = is_note_url or "/note/" in urlsplit(error.response.url).path
+            if is_note_url:
+                raise ImageNoteError(str(error)) from error
+            raise
+        video_id = urlsplit(response.url).path.strip("/").split("/")[-1]
+        pattern = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.DOTALL)
+
+        def page_data(response):
+            nonlocal is_note_url
+            match = pattern.search(response.text)
+            if not match:
+                raise ValueError("从HTML中解析作品信息失败")
             loader = json.loads(match.group(1).strip())["loaderData"]
-            note_page = "note_(id)/page" in loader
-            page = loader.get("note_(id)/page") if note_page else loader["video_(id)/page"]
+            is_note_url = is_note_url or "note_(id)/page" in loader
+            page = loader["note_(id)/page" if is_note_url else "video_(id)/page"]
             data = page["videoInfoRes"]["item_list"][0]
-        except (ValueError, KeyError, IndexError, TypeError) as error:
-            if is_note_url or note_page:
-                raise ImageNoteError(f"图文页面数据异常: {error}") from error
-            raise ValueError(f"作品页面数据异常: {error}") from error
+            if not isinstance(data, dict):
+                raise ValueError("作品数据格式异常")
+            if is_note_url or data.get("images") or ("images" in data and not data.get("video")):
+                is_note_url = True
+                return self._image_result(data, video_id)
+            if not data.get("video"):
+                raise ValueError("未找到视频信息")
+            # Validate the fields required by video parsing before deciding whether to retry.
+            data["video"]["play_addr"]["url_list"][0].replace("playwm", "play")
+            return data
 
-        if note_page or data.get("images") or ("images" in data and not data.get("video")):
-            return self._image_result(data, video_id)
-
-        # 检查是否有视频
-        if "video" not in data or not data.get("video"):
-            raise ValueError("未找到视频信息")
+        try:
+            try:
+                data = page_data(response)
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+                if is_note_url:
+                    raise ImageNoteError(str(error)) from error
+                response = requests.get(f'https://www.iesdouyin.com/share/video/{video_id}', headers=HEADERS, timeout=10)
+                is_note_url = "/note/" in urlsplit(response.url).path
+                response.raise_for_status()
+                data = page_data(response)
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            if is_note_url and not isinstance(error, ImageNoteError):
+                raise ImageNoteError(str(error)) from error
+            raise
+        if is_note_url:
+            return data
 
         # 获取视频信息（去水印：playwm -> play）
         video_url = data["video"]["play_addr"]["url_list"][0].replace("playwm", "play")
@@ -152,13 +174,24 @@ class DouyinProcessor:
         source_images = data.get("images")
         if not isinstance(source_images, list) or not source_images:
             raise ImageNoteError("图文作品中没有找到图片")
+        def valid_url(url):
+            if (not isinstance(url, str)
+                    or not re.fullmatch(r"https?://[^\s<>\"{}|\\^`]+", url)
+                    or re.search(r"%(?![0-9a-fA-F]{2})", url)
+                    or any(ord(char) < 32 or ord(char) == 127 for char in url)):
+                return False
+            try:
+                parsed = urlsplit(url)
+                return bool(parsed.hostname) and parsed.port != 0
+            except ValueError:
+                return False
+
         images = []
         for image in source_images:
             urls = image.get("url_list", []) if isinstance(image, dict) else []
             if not isinstance(urls, list):
                 urls = []
-            url = next((url for url in urls if isinstance(url, str)
-                        and re.match(r"https?://[^/\s]+", url)), None)
+            url = next((url for url in urls if valid_url(url)), None)
             if url:
                 images.append({"url": url, "width": image.get("width"), "height": image.get("height")})
         if not images:
