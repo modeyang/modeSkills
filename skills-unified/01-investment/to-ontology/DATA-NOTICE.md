@@ -6,7 +6,7 @@
 
 ## 演示数据与 PCB 示例
 
-除 `examples/pcb-industry` 的真实产业主题外，`examples/`、`assets/templates/` 与 `tests/fixtures/` 下的公司名、证券代码、节点、关系、证据文件均为虚构占位内容。`examples/pcb-industry` 是来源缺失的 PCB 结构草图：没有已核验来源、没有公司映射，全部关系为低置信度，不能当作产业事实。
+除 `examples/pcb-industry` 的真实产业主题外，`examples/`、`assets/templates/` 与 `tests/fixtures/` 下的公司名、证券代码、节点、关系、证据文件均为虚构占位内容。知识库里的旧 PCB 本体不由本仓库维护，本示例刻意不复用、不对齐它。`examples/pcb-industry` 是来源缺失的 PCB 结构草图：没有已核验来源、没有公司映射，全部关系为低置信度，不能当作产业事实。
 
 合成演示具体为：
 

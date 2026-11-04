@@ -40,6 +40,7 @@ def load(directory):
         errors.append('root: invalid')
         root = ''
     from .adapters import make_adapter
+    from .companies import check_evidence_paths
     adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors)
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
@@ -65,6 +66,8 @@ def load(directory):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
+            if key == 'nodes' and 'evidence' in item:
+                check_evidence_paths(directory, item['evidence'], ident, errors)
             if (key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident)
                     and ident.split('.')[1] != item['segment']):
                 errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
@@ -90,6 +93,8 @@ def load(directory):
         if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in CONFIDENCE_LABELS:
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
+        if 'evidence' in edge:
+            check_evidence_paths(directory, edge['evidence'], label, errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
     return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
 

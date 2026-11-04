@@ -48,6 +48,7 @@ class ViewerSemanticsTest(unittest.TestCase):
         text = self.build().read_text()
         match = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)
         self.assertIsNotNone(match)
+        assert match is not None
         payload = json.loads(match[1])
         self.assertEqual(payload['relations']['uses'], '前者在实现中消费后者')
         self.assertEqual(payload['confidenceLabels']['low'], '低置信度')
@@ -63,6 +64,8 @@ class ViewerSemanticsTest(unittest.TestCase):
         self.assertIn("unverified: '未核验'", script)
         self.assertIn('指向此节点的关系', script)
         self.assertIn('从此节点出发的关系', script)
+        # Relation filter buttons must read the Chinese semantics, not the raw vocabulary id.
+        self.assertIn('label: relationText(id)', script)
 
     def test_browser_shows_semantics_and_badges(self):
         chrome = chrome_path()

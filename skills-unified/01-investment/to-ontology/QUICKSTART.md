@@ -26,7 +26,7 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 3. 点「感知」筛选，只剩该环节节点，点「全部」复位。
 4. 点节点：详情面板出现节点 ID、定义、关系（指向/发出 + 语义 + 置信度）、卡点、facet、公司与证据链接；地址栏出现 `#node=...`，刷新后仍选中该节点。
 5. 直接业务与相邻业务显示不同徽标，公司业务另带中文核验状态徽标；没有公司映射的节点显示覆盖缺口。
-6. 低置信度关系是虚线，图例与关系行都写明「低置信度」；置信度与校验通过都不代表已核验。
+6. 低置信度关系是橙色虚线，图例与关系行都写明「低置信度」；关系筛选按钮显示中文语义；置信度与校验通过都不代表已核验。
 
 ## 3. 看覆盖缺口（约 2 分钟）
 
@@ -34,7 +34,7 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --json
 ```
 
-清单字段含义见 [references/acceptance.md](references/acceptance.md)。示例是合成数据，缺口是**预期**结果，不是缺陷。
+清单字段含义见 [references/acceptance.md](references/acceptance.md)。`missingEvidence` 给出缺证节点与边的数量（示例为 3 节点 / 2 边）；示例是合成数据，缺口是**预期**结果，不是缺陷。
 
 ## 4. 建自己的第一版本体（约 8 分钟）
 

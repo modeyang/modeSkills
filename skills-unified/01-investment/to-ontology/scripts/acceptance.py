@@ -23,7 +23,7 @@ HOST_PATH = re.compile(r'/Us[e]rs/|/ho[m]e/|/tm[p]/|/var/folders/')
 EXTERNAL = re.compile(r'<script[^>]+src=|<link[^>]+href=|https?://')
 GRAPH_DATA = re.compile(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', re.S)
 COVERAGE_KEYS = {'unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-                 'invalidEvidence', 'unmigratedCards', 'errors'}
+                 'invalidEvidence', 'unmigratedCards', 'missingEvidence', 'errors'}
 
 
 def cli(*args):
@@ -61,6 +61,10 @@ def main():
             manifest = json.loads(coverage.stdout) if coverage.returncode == 0 else {}
             failures += not check(manifest and set(manifest) == COVERAGE_KEYS,
                                   f'coverage manifest keys {demo}', coverage.stderr.strip()[:300])
+            gaps = manifest.get('missingEvidence') or {}
+            failures += not check(gaps.get('nodeCount') == len(gaps.get('nodes', [])) > -1
+                                  and gaps.get('edgeCount') == len(gaps.get('edges', [])),
+                                  f'evidence gap counts {demo}', str(gaps)[:300])
 
             result = cli('build', target)
             out = target / 'dist' / 'index.html'

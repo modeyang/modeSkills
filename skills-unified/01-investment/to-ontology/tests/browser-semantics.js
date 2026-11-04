@@ -21,6 +21,9 @@
     check(medium && getComputedStyle(medium).strokeDasharray === 'none', 'medium edge solid');
     check(document.querySelector('[data-confidence="low"]'), 'confidence exposed on edge');
     check(document.querySelector('.legend').textContent.includes('虚线为低置信度'), 'legend');
+    const relationButtons = [...document.querySelectorAll('#relation-filters button')].map(button => button.textContent);
+    check(relationButtons.includes('前者的产出是后者的输入'), 'relation filter uses Chinese semantics');
+    check(!relationButtons.includes('feeds'), 'relation filter hides vocabulary ids');
     check(document.documentElement.scrollWidth <= innerWidth, '390px horizontal overflow');
     check(errors.length === 0, 'script errors: ' + errors.join(', '));
     document.body.dataset.testResult = 'PASS';

@@ -56,7 +56,7 @@ nodes:
     name: 内层图形转移
     segment: fabrication
     summary: 来源缺失 · 经曝光、显影与蚀刻在内层铜箔形成线路。
-    bottleneck: 约 30μm 及以下线宽的对位精度与良率
+    bottleneck: 细线宽下的对位精度与良率
     facets: ['form:process', 'grade:highspeed']
   - id: pcb.fabrication.lamination
     name: 压合

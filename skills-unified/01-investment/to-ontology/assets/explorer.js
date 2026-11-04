@@ -42,7 +42,7 @@
     return () => [...container.children].forEach(button => button.setAttribute('aria-pressed', String(button.dataset.value === get())));
   }
   const segmentButtons = filters($('segment-filters'), graph.segments, () => segment, value => segment = value);
-  const relationButtons = filters($('relation-filters'), [...new Set(graph.edges.map(edge => edge.relation))].map(id => ({id, label: id})), () => relation, value => relation = value);
+  const relationButtons = filters($('relation-filters'), [...new Set(graph.edges.map(edge => edge.relation))].map(id => ({id, label: relationText(id)})), () => relation, value => relation = value);
 
   function details() {
     const panel = $('details');

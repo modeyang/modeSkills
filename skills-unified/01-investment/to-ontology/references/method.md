@@ -72,6 +72,8 @@ facets:
 
 每条边标 `confidence`（high/medium/low）。桥接节点（指向另一个本体）用 `adjacent_to`，不挂公司映射。
 
+节点和边可选 `evidence` 字段，写本体内相对来源路径，校验与公司卡同级（必须存在、不得绝对路径或越界）。没有证据时 `coverage` 的 `missingEvidence` 会显式报缺证节点/边数量；有路径也不代表来源已支持该 claim。
+
 拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
 
 ## 8. 业务级 Exposure
@@ -113,7 +115,7 @@ facets:
 
 ## 新增行业的最小步骤
 
-只改配置和内容，不改 Python。示例数据均为虚构。
+只改配置和内容，不改 Python。`examples/demo-*` 是虚构数据；`examples/pcb-industry` 是真实主题的未核验草图，且刻意不复用知识库里的旧 PCB 本体。
 
 1. 复制一个示例，保留原示例：
 
@@ -133,4 +135,4 @@ facets:
 
    构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
-参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据。
+参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 则是无来源、无公司卡的真实主题草图。

@@ -1,7 +1,7 @@
 """Read and validate company cards and business exposures."""
+import re
 from datetime import date
 from pathlib import Path, PureWindowsPath
-import re
 
 import yaml
 
@@ -89,16 +89,9 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
             if exposure.get('verification_status') not in ('unverified', 'verified', 'disputed', 'outdated'):
                 errors.append(f'{context}.verification_status: invalid')
             evidence = exposure.get('evidence')
+            check_evidence_paths(directory, evidence, context, errors)
             if not isinstance(evidence, list) or not evidence:
-                errors.append(f'{context}.evidence: expected nonempty list')
                 continue
-            for value in evidence:
-                if (not isinstance(value, str) or not value or Path(value).is_absolute()
-                    or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
-                    or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
-                    or not (directory / value).resolve().is_relative_to(directory.resolve())
-                    or not (directory / value).is_file()):
-                    errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
         if not company.get('legacy_only'):
             for field, role in (('chain_nodes', 'direct'), ('chain_adjacent', 'adjacent')):
                 if field in company:
@@ -112,6 +105,20 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
         company['exposures'] = exposures
         companies.append(company)
     return companies
+
+
+def check_evidence_paths(directory, values, context, errors):
+    """Shared strict check for evidence lists: existing files relative to the ontology root."""
+    if not isinstance(values, list) or not values:
+        errors.append(f'{context}.evidence: expected nonempty list')
+        return
+    for value in values:
+        if (not isinstance(value, str) or not value or Path(value).is_absolute()
+                or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
+                or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
+                or not (directory / value).resolve().is_relative_to(directory.resolve())
+                or not (directory / value).is_file()):
+            errors.append(f'{context}.evidence: invalid or missing {value!r}; use an existing file within the ontology directory')
 
 
 def legacy_exposures(company, label, errors):

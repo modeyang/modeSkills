@@ -38,8 +38,13 @@ class PcbIndustryExampleTest(unittest.TestCase):
         self.assertEqual(list((PCB / 'companies').glob('*.md')), [])
         self.assertIn('不是证据', (PCB / 'sources/README.md').read_text(encoding='utf-8'))
         edges = json.loads((PCB / 'edges.json').read_text(encoding='utf-8'))['edges']
-        self.assertEqual(len(edges), 20)
+        self.assertEqual(len(edges), 17)
         self.assertEqual({edge['confidence'] for edge in edges}, {'low'})
+        # Only real material conversion stays processed_into; process order is feeds.
+        self.assertEqual({(e['from'], e['to']) for e in edges if e['relation'] == 'processed_into'},
+                         {('pcb.fabrication.inner_layer', 'pcb.fabrication.lamination')})
+        self.assertFalse([e for e in edges if e['to'] == 'pcb.assembly.functional_test'
+                          and e['from'].startswith('pcb.applications.')])
         config_text = (PCB / 'concept.md').read_text(encoding='utf-8')
         self.assertIn('来源缺失', config_text)
         self.assertIn('未核验', config_text)
@@ -51,6 +56,8 @@ class PcbIndustryExampleTest(unittest.TestCase):
         manifest = json.loads(coverage.stdout)
         self.assertEqual(manifest['unmappedNodes'], [node['id'] for node in config['nodes']])
         self.assertEqual(manifest['unresolved'] + manifest['invalidEvidence'] + manifest['errors'], [])
+        self.assertEqual(manifest['missingEvidence']['nodeCount'], len(config['nodes']))
+        self.assertEqual(manifest['missingEvidence']['edgeCount'], len(edges))
 
         result = self.run_cli('build', self.pcb)
         self.assertEqual(result.returncode, 0, result.stderr)
