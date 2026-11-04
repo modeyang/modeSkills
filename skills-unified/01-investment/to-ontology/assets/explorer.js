@@ -3,7 +3,15 @@
   const $ = id => document.getElementById(id);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const cards = [...document.querySelectorAll('[data-node]')];
+  const companyColumns = [...document.querySelectorAll('[data-companies-for]')];
   const paths = [...document.querySelectorAll('[data-edge]')];
+  // Searching a company name should surface the nodes it maps to.
+  const nodeCompanyNames = new Map();
+  graph.companies.forEach(company => company.exposures.forEach(exposure => {
+    const names = nodeCompanyNames.get(exposure.node) || [];
+    names.push(company.name.toLocaleLowerCase(), (company.ticker || '').toLocaleLowerCase());
+    nodeCompanyNames.set(exposure.node, names);
+  }));
   let segment = '', relation = '', selected = '', zoom = 1;
   const label = id => nodes.get(id)?.name || id;
   // Confidence is a claim about the relation, never a verification result.
@@ -92,9 +100,13 @@
     const matchingEdges = graph.edges.filter(edge => !relation || edge.relation === relation);
     const visible = new Set(graph.nodes.filter(node =>
       (!segment || node.segment === segment) &&
-      (!query || node.id.toLocaleLowerCase().includes(query) || node.name.toLocaleLowerCase().includes(query)) &&
+      (!query || node.id.toLocaleLowerCase().includes(query) || node.name.toLocaleLowerCase().includes(query)
+        || (nodeCompanyNames.get(node.id) || []).some(name => name.includes(query))) &&
       (!relation || matchingEdges.some(edge => edge.from === node.id || edge.to === node.id))
     ).map(node => node.id));
+    companyColumns.forEach(column => {
+      column.style.display = visible.has(column.dataset.companiesFor) ? '' : 'none';
+    });
     cards.forEach(card => {
       card.hidden = !visible.has(card.dataset.node);
       card.style.display = card.hidden ? 'none' : '';
@@ -104,7 +116,9 @@
     $('empty-state').hidden = visible.size !== 0;
     segmentButtons(); relationButtons(); details();
     $('graph-svg').style.width = `${zoom * 100}%`;
-    $('graph-svg').style.minWidth = `${zoom * 800}px`;
+    // Render at natural size so the company column stays legible; the container scrolls instead.
+    const natural = Number($('graph-svg').dataset.naturalWidth) || 1000;
+    $('graph-svg').style.minWidth = `${Math.round(natural * zoom)}px`;
   }
   function select(id) {
     selected = nodes.has(id) ? id : '';

@@ -67,6 +67,33 @@ class ViewerSemanticsTest(unittest.TestCase):
         # Relation filter buttons must read the Chinese semantics, not the raw vocabulary id.
         self.assertIn('label: relationText(id)', script)
 
+    def test_companies_render_beside_their_node(self):
+        text = self.build().read_text()
+        match = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        payload = json.loads(match[1])
+        # Every node gets a company column in the graph, not only in the details panel.
+        self.assertEqual(text.count('data-companies-for='), len(payload['nodes']))
+        self.assertIn('data-companies-for="demo.sense.vision"', text)
+        self.assertIn('示例感知科技', text)
+        self.assertIn('● ', text)
+        self.assertIn('无公司映射', text)
+        self.assertIn('节点右侧为公司业务映射', text)
+        script = (ROOT / 'assets/explorer.js').read_text()
+        # Company labels must follow node visibility, and search must match company names.
+        self.assertIn('column.style.display = visible.has(column.dataset.companiesFor)', script)
+        self.assertIn('nodeCompanyNames', script)
+
+    def test_company_columns_are_drawn_above_lane_backgrounds(self):
+        text = self.build().read_text()
+        first_lane = text.index('class="lane"')
+        last_lane = text.rindex('class="lane"')
+        first_company = text.index('data-companies-for=')
+        # A later lane rect must not paint over an earlier lane's company labels.
+        self.assertGreater(first_company, last_lane)
+        self.assertGreater(first_company, first_lane)
+
     def test_browser_shows_semantics_and_badges(self):
         chrome = chrome_path()
         if not chrome:
