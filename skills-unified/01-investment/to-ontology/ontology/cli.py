@@ -11,6 +11,7 @@ import yaml
 from .build import render
 from .config import SLUG, load
 from .coverage import coverage
+from .graph import query, export, shock
 
 
 def scaffold(target, name, title, force):
@@ -77,6 +78,24 @@ def main():
             command.add_argument('--json', action='store_true')
         if name == 'build':
             command.add_argument('--out', type=Path)
+    query_parser = commands.add_parser('query')
+    query_parser.add_argument('ontology_dir', type=Path)
+    query_parser.add_argument('--node')
+    direction = query_parser.add_mutually_exclusive_group()
+    direction.add_argument('--upstream', action='store_true')
+    direction.add_argument('--downstream', action='store_true')
+    query_parser.add_argument('--depth', type=int, default=1)
+    query_parser.add_argument('--pure-plays', action='store_true')
+    query_parser.add_argument('--stage')
+    query_parser.add_argument('--json', action='store_true')
+    export_parser = commands.add_parser('export')
+    export_parser.add_argument('ontology_dir', type=Path)
+    export_parser.add_argument('--format', required=True, choices=('networkx', 'graphml', 'jsonl'))
+    shock_parser = commands.add_parser('simulate-shock')
+    shock_parser.add_argument('ontology_dir', type=Path)
+    shock_parser.add_argument('--node', required=True)
+    shock_parser.add_argument('--depth', type=int, required=True)
+    shock_parser.add_argument('--json', action='store_true')
     init = commands.add_parser('init', help='scaffold a synthetic ontology')
     init.add_argument('target', type=Path)
     init.add_argument('--name', required=True, help='ontology slug')
@@ -94,6 +113,17 @@ def main():
         for error in errors:
             print(error, file=sys.stderr)
         return 1
+    if args.command in ('query', 'export', 'simulate-shock'):
+        try:
+            if args.command == 'export':
+                print(export(data, args.format))
+            else:
+                result = query(data, args) if args.command == 'query' else shock(data, args)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+        except ValueError as exc:
+            print(f'{args.command}: {exc}', file=sys.stderr)
+            return 2
+        return 0
     if args.command == 'build':
         out = args.out or data['paths']['output'] / 'index.html'
         if not out.resolve().is_relative_to(Path(args.ontology_dir).resolve()):

@@ -23,6 +23,25 @@ uv run --with pyyaml python -m ontology.cli build "${TMPDIR:-/tmp}/pcb-industry"
 
 验收时同时确认：`validate` 和 `build` 成功，`coverage` 无校验错误；HTML 离线打开、节点及缺口可见；逐项状态和缺口与来源一致；低置信度边在图上显示为虚线，关系详情用箭头方向加语义说明，公司业务显示「未核验」等中文状态徽标。低置信度、中置信度与校验通过都不等于已核验；构建成功、覆盖率或颜色都不是事实核验。
 
+## 结构查询与交换格式
+
+在技能目录运行，标准输出可重定向到文件：
+
+```sh
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --downstream --depth 2 --json
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --upstream --json
+python3 -m ontology.cli query examples/pcb-industry --stage mature --json
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --pure-plays --json
+python3 -m ontology.cli simulate-shock examples/pcb-industry --node pcb.materials.copper_foil --depth 2 --json
+python3 -m ontology.cli export examples/pcb-industry --format networkx > graph.json
+python3 -m ontology.cli export examples/pcb-industry --format graphml > graph.graphml
+python3 -m ontology.cli export examples/pcb-industry --format jsonl > triples.jsonl
+```
+
+所有查询均输出 JSON；`--json` 明确机器可读模式。遍历默认一层，不重复展开环；`nodes` 不含起点，`relations` 含深度范围内经过的全部边（包括回边）；`distance` 是最短边数。`--stage` 过滤返回的节点，不改变遍历路线或关系清单。冲击公司包含起点及可达节点的业务 exposure；PCB 草图没有公司，结果为空。查询按箭头遍历全部关系，结构可达不证明价格或利润传导、公司受损，也不构成投资建议。
+
+`--pure-plays` 依据既有 role 将 direct 排在 adjacent 之前，同角色按公司和业务 ID 排序；现有 exposure 没有可比较的数值纯度，因此不计算纯度或收入占比。GraphML 的节点及边 `data_json` 保存完整原始属性（JSON 字符串），`relation` 可直接用于图算法；NetworkX node-link JSON 是有向多重图，`links` 保存边；JSONL 每行一条边三元组及其完整属性，空边集为空输出，边界声明写入标准错误。导出和查询先执行完整校验；错误写标准错误并非零退出，不输出部分图。
+
 ## 覆盖清单（`coverage --json`）
 
 ```sh

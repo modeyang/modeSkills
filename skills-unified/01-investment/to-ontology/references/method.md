@@ -8,6 +8,19 @@
 
 问题写进 `concept.md` 的正文，节点只在能服务某个问题时才建。
 
+可在 `ontology.yaml` 的可选 `theses` 列表中记录可证伪假说：
+
+```yaml
+theses:
+  - id: supply-constraint
+    statement: 某环节供给约束可能影响后续环节
+    critical_path: [demo.sense.vision, demo.compute.controller]
+    key_drivers: [交付周期]
+    falsification_triggers: [交付周期持续恢复正常]
+```
+
+每个假说的 id 必须唯一且为小写 slug；陈述、关键路径、驱动因素和证伪条件均不能为空，路径节点必须已声明。路径仅记录研究者的假说，不验证边的连接、因果或来源。
+
 ## 2. 来源审计
 
 来源、抽取、知识、判断四层分开，不把模型推断写成来源事实。
@@ -88,7 +101,7 @@ facets:
 
 `substitute_for` 边必须填写非空字符串 `tipping_point`，描述可观测的替代触发条件，例如单位成本阈值或良率门槛；它不是对替代时间或结果的预测。其他关系无需此字段。缺少或空白会导致校验失败，并指出边的序号及两端节点。
 
-拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
+查询和冲击推演严格沿边箭头遍历全部关系（包括 uses、竞争及替代），不是供应链专用传导模型；冲击的关联公司包括起点及可达节点的 exposure，不代表受损。拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
 
 ## 8. 业务级 Exposure
 

@@ -97,6 +97,35 @@ def load(directory):
         if not isinstance(item.get('segment'), str) or item['segment'] not in collections['segments']:
             errors.append(f'{ident}: unknown segment {item.get("segment")}')
         check_facets(item, ident, collections['facets'], errors)
+    if 'theses' in config:
+        theses = config['theses']
+        if not isinstance(theses, list):
+            errors.append('theses: expected list')
+        else:
+            seen_theses = set()
+            for index, thesis in enumerate(theses):
+                if not isinstance(thesis, dict):
+                    errors.append(f'theses[{index}]: expected mapping')
+                    continue
+                ident = thesis.get('id')
+                label = f'thesis {ident!r}' if ident is not None else f'theses[{index}]'
+                if not isinstance(ident, str) or not SLUG.fullmatch(ident):
+                    errors.append(f'{label}.id: expected slug')
+                elif ident in seen_theses:
+                    errors.append(f'{label}.id: duplicate')
+                else:
+                    seen_theses.add(ident)
+                if not isinstance(thesis.get('statement'), str) or not thesis['statement'].strip():
+                    errors.append(f'{label}.statement: required non-empty string')
+                for field in ('critical_path', 'key_drivers', 'falsification_triggers'):
+                    values = thesis.get(field)
+                    if not isinstance(values, list) or not values or any(
+                            not isinstance(value, str) or not value.strip() for value in values):
+                        errors.append(f'{label}.{field}: expected non-empty string list')
+                    elif field == 'critical_path':
+                        for node in values:
+                            if node not in collections['nodes']:
+                                errors.append(f'{label}.critical_path: unknown node {node}')
     edges = adapter.edges(errors)
     for index, edge in enumerate(edges):
         label = f'edges[{index}]'
