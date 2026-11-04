@@ -1,7 +1,7 @@
 ---
 disable-model-invocation: true
 name: douyin-parse-transcribe
-description: Use when the user wants to parse a Douyin share link, extract a no-watermark video link, or transcribe Douyin speech to text. Also use when the user only sends a Douyin link with no explicit mode; default behavior is parse plus transcribe. Do not use for Xiaohongshu or generic links.
+description: Use when the user wants to parse a Douyin share link, extract a video link or image gallery, or transcribe Douyin speech to text. Also use when the user only sends a Douyin link with no explicit mode; default behavior is parse plus transcribe. Do not use for Xiaohongshu or generic links.
 ---
 
 # Douyin Parse + Transcribe
@@ -14,7 +14,7 @@ Trigger this skill when the user asks to:
 
 - parse a Douyin link
 - get a no-watermark Douyin video link
-- extract Douyin caption or metadata
+- extract Douyin caption, image gallery, or metadata
 - transcribe Douyin speech
 - extract Douyin spoken script or subtitles
 - handle a raw Douyin link without specifying a mode
@@ -27,7 +27,7 @@ Do not use this skill for:
 
 ## Default Behavior
 
-If the user only provides a Douyin link, run parse and transcribe together.
+If the user only provides a Douyin link, run parse and transcribe together. Image posts return `partial_success` with `transcribe_status=skipped`; explicit transcribe mode reports an error.
 
 Mode mapping:
 
@@ -71,7 +71,8 @@ Preferred user-facing fields:
 - title
 - caption
 - url
-- images
+- images and image_count
+- image_warning (when some image links are unavailable)
 - author_nickname
 - create_time_iso
 - text
@@ -79,7 +80,9 @@ Preferred user-facing fields:
 
 ## Notes
 
-- `DASHSCOPE_API_KEY` is required only for transcription.
+- Share text, short links and accessible direct post links are supported when the source returns the expected data. Image links may expire and are not guaranteed watermark-free. The caption is the post text, not OCR of the images. An incomplete gallery includes `image_warning`; a gallery with no usable links fails.
+- For image-note access limitations and the unimplemented browser fallback, see [Image note access](references/image-note-access.md).
+- `DASHSCOPE_API_KEY` is required only for transcription; parsing images needs no key.
 - Prefer `uv run --env-file .env` or `uv tool install --editable .` instead of calling `.venv/bin/python` directly.
 - The runner also loads `.env` from the repository root as a fallback.
 - The underlying implementation lives in `video_parser/`.

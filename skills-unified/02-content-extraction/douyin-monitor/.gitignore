@@ -14,3 +14,4 @@ user-data/*.backup-*.db
 user-data/*.db-wal
 user-data/*.db-shm
 user-data/reports/
+monitor.db

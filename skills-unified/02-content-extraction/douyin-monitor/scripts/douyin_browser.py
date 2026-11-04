@@ -116,6 +116,15 @@ class BskBrowserChannel:
         self.capture_attempts = capture_attempts
         self.retry_wait_seconds = retry_wait_seconds
         self.command_timeout_seconds = command_timeout_seconds
+        # 2026-11-01：浏览器扩展升级后（daemon 0.4.0 / protocol 1.7 对上扩展 1.3），
+        # navigate 到 about:blank 会打断扩展的 content-script 连接，此后所有 navigate
+        # 一律返回 "Could not establish connection. Receiving end does not exist."，
+        # 页面不加载 → aweme/post 永不发起 → 20/20 博主全报 capture_failed。
+        # 实测不跳 blank（仅靠 URL 上的 _ts 破缓存）9~14s 即捕获到 200 的 aweme/post，
+        # 故默认关闭；扩展修复后可置 DOUYIN_BLANK_RESET=1 恢复旧行为。
+        self.blank_reset_enabled = os.environ.get("DOUYIN_BLANK_RESET", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
         self.session_id: str | None = None
 
     # ------------------------------------------------------------------ process
@@ -221,6 +230,19 @@ class BskBrowserChannel:
             # 会话回收失败不应掩盖主流程结果。
             pass
 
+    def _restart_session(self) -> None:
+        """Rebuild the bsk session after its tab got wedged.
+
+        扩展连接丢失时（``Could not establish connection``）该会话的标签页会永久
+        失去 content script，之后的 navigate 全部静默失败、网络缓冲一直是 0 条；
+        换 ``_ts`` 或重试同一会话都无效，只能 stop 后重开。
+        """
+        self.close()
+        try:
+            self.start()
+        except MonitorError:
+            pass
+
     # ------------------------------------------------------------------ capture
 
     def _navigate(self, sec_user_id: str) -> None:
@@ -313,15 +335,7 @@ class BskBrowserChannel:
         return urls
 
     def _open_blank(self) -> None:
-        """Drop the SPA's in-memory feed state so the next visit refetches.
-
-        注意（2026-11-01/11-02 实测）：about:blank 导航会打断扩展 content-script
-        连接，导致其后 navigate 静默失败、网络缓冲恒空，表现为
-        ``no signed aweme/post request captured``。因此默认关闭 blank 跳转，
-        仅在 DOUYIN_BLANK_RESET=1 时回退旧行为。
-        """
-        if os.environ.get("DOUYIN_BLANK_RESET") != "1":
-            return
+        """Drop the SPA's in-memory feed state so the next visit refetches."""
         try:
             self._run(
                 ["navigate", "about:blank", "--wait-until", "commit",
@@ -331,21 +345,12 @@ class BskBrowserChannel:
         except MonitorError:
             pass
 
-    def _restart_session(self) -> None:
-        """Recreate the bsk session for a clean SPA state.
-
-        2026-11-02 实测：同一会话内第二次导航同源页面时，抖音 SPA 不再发起
-        ``aweme/post``（内存态/缓存未随文档重载失效），捕获恒空；而 about:blank
-        又会打断扩展连接。因此每次捕获前重建会话（代价为秒级 session start）。
-        """
-        self.close()
-        self.start()
-
     def capture_signed_urls(self, sec_user_id: str, *, attempts: int | None = None) -> list[str]:
         """Open the blogger profile and return its signed ``aweme/post`` URLs.
 
         抖音主页的信号流有时不会重新发起 ``aweme/post``（缓存/限流），表现为捕获
-        为空。因此这里做有限次重试；重试前重建会话以丢弃 SPA 内存态。
+        为空。因此这里做有限次重试（每轮换 ``_ts`` 强制重新加载；失败后重建会话，
+        因为扩展连接丢失会让整条会话此后一直拿不到网络缓冲）。
 
         Raises :class:`MonitorError` when nothing usable was captured.
         """
@@ -358,18 +363,16 @@ class BskBrowserChannel:
             except MonitorError as exc:
                 last_error = exc
                 if attempt < total:
-                    time.sleep(self.retry_wait_seconds)
                     self._restart_session()
+                    time.sleep(self.retry_wait_seconds)
         assert last_error is not None
         raise last_error
 
     def _capture_once(self, sec_user_id: str) -> list[str]:
-        if getattr(self, "_navigated", False):
-            self._restart_session()
         cursor = self._baseline_cursor()
-        self._open_blank()
+        if self.blank_reset_enabled:
+            self._open_blank()
         self._navigate(sec_user_id)
-        self._navigated = True
 
         def drain() -> list[str]:
             nonlocal cursor
