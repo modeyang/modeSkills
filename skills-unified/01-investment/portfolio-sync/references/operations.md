@@ -11,6 +11,7 @@
 | `--emit-sql` 渲染；发布域派生 `["account", <account_id>]` | `fbb330925` | 无 `--emit-sql`；域标签仍是 `["publication-domain", …]` |
 | 成交 `oid+vid` 组合身份 | `5c3f4bb15` | 只有 `history_id` |
 | 采集器失败 `reason` 拆分与成交 `entry_time` | `deb416df4` | 失败统一为 `adapter_unavailable_or_upstream_error` |
+| 发布密钥按文件形态加载（64 位十六进制解码 / 原始字节） | `10be2e17c` | 只按原始字节读取；用 64 位十六进制密钥文件会算出另一个域 |
 
 `{"status": …}` 的 JSON 输出形状 `main` 上已有（`complete` / `incomplete` + `reason`），但下表的 `reason` 词表只在该分支成立。分支合入 `main` 后，本节改为版本要求。
 
@@ -25,7 +26,7 @@
 | 账本登录态 | `opencli tzzb whoami` | `data.logged_in: true`；失败时 `error.code` 为 `AUTH_REQUIRED`（未登录）或其他上游错误 |
 | 只读适配器 | `opencli tzzb-raw --help` | 列出 `read`；`read` 的 `--kind` 仅接受 `accounts`、`positions`、`trades` |
 | 私有目录 | `ls -ld ~/.local/share/investrag-portfolio` | `drwx------`（0700） |
-| 私有文件 | `ls -l ~/.local/share/investrag-portfolio` | `portfolio.sqlite`、`publication.key`、`publication.json` 均 `-rw-------`（0600）；密钥实测 64 字节，脚本要求 ≥ 32 字节 |
+| 私有文件 | `ls -l ~/.local/share/investrag-portfolio` | `portfolio.sqlite`、`publication.key`、`publication.json` 均 `-rw-------`（0600）；密钥文件按形态判定后的密钥材料须 ≥ 32 字节（64 位十六进制文本即 32 字节） |
 | libpq | `python3 -c "import ctypes.util; print(ctypes.util.find_library('pq'))"` | 输出库路径；为空时同步器回退到 `pg_config --libdir` |
 | 发布目标 | 同步器常量 `TRADINGBOT_HOST` | `db.zedehsvacuononzgwvkk.supabase.co`，`PGHOST` 必须逐字符一致 |
 | 对账渠道 | `supabase --version`，项目已 link | Supabase CLI 只用于只读对账与执行渲染出的 SQL；其管理令牌**不是**数据库密码 |
@@ -35,7 +36,11 @@
 ## 私有文件与配置
 
 - 位置固定在工作树之外（默认 `~/.local/share/investrag-portfolio/`），目录 0700、文件 0600。
-- `publication.key`：原始字节即 HMAC 密钥（不 hex 解码、不重编码、不换行追加）。已有密钥原样备份使用。
+- `publication.key`：按**文件形态**判定密钥，不做任何重编码（分支 `integration/portfolio-sync` 的 `10be2e17c`）：
+  - 去掉首尾空白（含结尾换行、`\r\n`，大小写不限）后正好 64 个十六进制字符 → 解码出的 32 字节即密钥；`openssl rand -hex 32` 直接写出的就是这种形态。
+  - 其他内容 → 按文件原始字节使用，不去空白、不解码。
+  - 发布域派生固定为 `HMAC-SHA256(<判定后的密钥材料>, JSON["account", <account_id>])`。两种形态只有承载同一 32 字节材料时才等价；改写形态（把十六进制文件再编码一次、把二进制写成别的表示）会改变域与本地游标指纹。切换前先用新文件核对远端 `settings.publication_domain`（只能只读查询），不一致时修文件形态，**不改远端域**。判定后短于 32 字节一律拒绝（`key too short`）。
+  - 该派生有固定合成向量可对照：密钥材料 `b'k'*32`、账户 `a` 时域为 `3dcf0796fa4a670605aa74a65f121bc2d5ff4c0f1d39735458fb0f1c18009d4e`；用它的 64 位十六进制文本（含结尾换行）写入密钥文件必须得到同一个域。`tests.test_portfolio_sync` 与 `tests.test_portfolio_end_to_end` 都断言这一点。合成向量只证明代码与本节公式一致，不等于远端已部署值；远端现值仍未核验。
 - `publication.json`：字段白名单，三个键都必须存在且值域受限：
 
 ```json
@@ -126,8 +131,25 @@ SELECT publication_domain FROM portfolio_publication.settings;
 
 ## 验收与基线
 
+全部验收命令在 INVESTRAG 仓库根目录执行，需要 `initdb`、`pg_ctl`、`psql` 在 `PATH` 上（缺失会直接报错，不会静默跳过）：
+
 ```sh
-python3 -m unittest tests.test_portfolio_collector tests.test_portfolio_sync
+python3 -m unittest tests.test_portfolio_collector tests.test_portfolio_sync tests.test_portfolio_publication tests.test_portfolio_end_to_end
 ```
 
-测试只用合成数据与临时 Unix socket PostgreSQL，不读真实账户、不联网；命令行没有测试开关，真实密钥不能走该 seam。没有可引用的耗时或事件数基线：事件数受 outbox 与成交页数影响，未测量；直连通道的远端可用性同样未核验。回退到手工分批 + 多轮往返不是可接受的路径，但这不构成任何已知耗时数字的声明。
+`tests/test_portfolio_end_to_end.py`（4 个用例）是本技能的主验收，把 T1–T3 串成一条：stub 采集器的 `fetch_raw`（合成账户、1 个持仓、1 笔成交）→ 在 `tempfile` 生成的 0700 目录（不在任何 Git 工作树内）写入 0600 私有 SQLite → `--emit-sql` 在无 `PG*` 环境下离线渲染 → 用 `psql -f` 在只监听私有 Unix socket 的临时 PostgreSQL 上执行。可核对的判据：
+
+| 判据 | 断言位置 |
+|---|---|
+| 采集 `status=complete`、`trade_conflicts=0`，本地 `latest` 给出 `provenance=observed`/`date_confirmed=true`/`completeness=complete` | `test_synthetic_collection_publishes_through_emitted_sql` |
+| 渲染 `emitted` 等于事件数（快照 + 成交共 2 条），文件 0600，`publish(` 语句 2 条 | 同上 |
+| 64 位十六进制密钥文件的发布域等于本节公式 `HMAC-SHA256(解码后 32 字节, JSON["account", <id>])` | 同上 |
+| 执行后 `events` 共 2 行、`settings.publication_domain` 等于该域；同一文件再执行一次仍 2 行且不报错（幂等） | 同上 |
+| 以 `portfolio_reader` 读 `current_snapshot()`，持仓字段与本地 observed 快照一致，`source_time` 相同 | 同上 |
+| 采集器三种失败各自给出可区分 reason（`adapter_missing` / `auth_required` / `upstream_blocked`），outbox 为空、渲染 `emitted` 为 0、执行后 `events` 为 0 | `test_collector_failure_reasons_stop_before_any_publication` |
+| 换账户后域不同，执行以 `publication domain mismatch` 停机且不新增行、不改 `settings.publication_domain` | `test_publication_domain_mismatch_stops_without_writing` |
+| 已进入 `quarantined_events` 的事件重新发布被拒绝（`quarantined event cannot be republished`），整批回滚 | `test_quarantined_event_cannot_be_republished` |
+
+验收的边界（这些都不是它证明的东西）：不读取真实账户、不读取 `~/.local/share/investrag-portfolio` 下的真实密钥、不连接也不写入远端、不核验远端已部署的 `settings`、`quarantined_events` 或 `portfolio.domain` 现值、不测量耗时，也不证明直连通道可用。远端判据仍只能现场只读查询。
+
+没有可引用的耗时或事件数基线：事件数受 outbox 与成交页数影响，未测量。回退到手工分批 + 多轮往返不是可接受的路径，但这不构成任何已知耗时数字的声明。
