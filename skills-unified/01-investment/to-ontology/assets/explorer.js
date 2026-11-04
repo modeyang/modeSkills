@@ -134,6 +134,11 @@
     selected = nodes.has(id) ? id : '';
     render();
   }
+  // Clicking a company column opens the node, where the full list and evidence live.
+  companyColumns.forEach(column => {
+    column.style.cursor = 'pointer';
+    column.addEventListener('click', () => select(column.dataset.companiesFor));
+  });
   cards.forEach(card => {
     card.addEventListener('click', () => select(card.dataset.node));
     card.addEventListener('keydown', event => {

@@ -84,6 +84,10 @@ class ViewerSemanticsTest(unittest.TestCase):
         # Company labels must follow node visibility, and search must match company names.
         self.assertIn('column.style.display = visible.has(column.dataset.companiesFor)', script)
         self.assertIn('nodeCompanyNames', script)
+        # A folded "+N 家" must lead to the full list, not stand in for it.
+        self.assertIn("select(column.dataset.companiesFor)", script)
+        self.assertIn('点击公司列可展开全部公司与证据', text)
+        self.assertIn('不代表该公司不做这块业务', text)
 
     def test_company_columns_are_drawn_above_lane_backgrounds(self):
         text = self.build().read_text()
