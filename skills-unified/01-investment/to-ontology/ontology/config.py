@@ -14,6 +14,18 @@ RELATION_SEMANTICS = {
     'substitute_for': '前者是后者的技术路线替代',
 }
 CONFIDENCE_LABELS = {'high': '高置信度', 'medium': '中置信度', 'low': '低置信度'}
+# Lifecycle stage is optional: an absent stage stays unknown, never inferred as mature.
+STAGE_LABELS = {
+    'R&D': '研发 R&D',
+    '0_to_1': '0→1',
+    '1_to_10': '1→10',
+    'mature': '成熟',
+    'declining': '衰退',
+}
+GLOBAL_ALIGNMENT_LABELS = {
+    'global_supply_chain': '切入海外龙头供应链',
+    'domestic_substitution': '对标国产替代',
+}
 NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
@@ -66,6 +78,12 @@ def load(directory):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
+            if key == 'nodes' and 'stage' in item and (
+                    not isinstance(item['stage'], str) or item['stage'] not in STAGE_LABELS):
+                errors.append(f'{ident}.stage: expected one of {" / ".join(STAGE_LABELS)}; got {item["stage"]!r}')
+            if key == 'nodes' and 'global_benchmark' in item and (
+                    not isinstance(item['global_benchmark'], str) or not item['global_benchmark'].strip()):
+                errors.append(f'{ident}.global_benchmark: expected non-empty string')
             if key == 'nodes' and 'evidence' in item:
                 check_evidence_paths(directory, item['evidence'], ident, errors)
             if (key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident)
@@ -93,9 +111,22 @@ def load(directory):
         if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in CONFIDENCE_LABELS:
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
+        if edge.get('relation') == 'substitute_for':
+            tipping = edge.get('tipping_point')
+            if not isinstance(tipping, str) or not tipping.strip():
+                errors.append(f'{label} ({edge.get("from")} → {edge.get("to")}): substitute_for requires a non-empty tipping_point')
         if 'evidence' in edge:
             check_evidence_paths(directory, edge['evidence'], label, errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
+    for company in companies:
+        for exposure in company.get('exposures') or []:
+            if not isinstance(exposure, dict) or 'global_alignment' not in exposure:
+                continue
+            alignment = exposure['global_alignment']
+            if not isinstance(alignment, str) or alignment not in GLOBAL_ALIGNMENT_LABELS:
+                context = (f'{company.get("name")} node {exposure.get("node")} '
+                           f'exposure {exposure.get("business_id")}')
+                errors.append(f'{context}.global_alignment: expected global_supply_chain or domestic_substitution; got {alignment!r}')
     return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
 
 

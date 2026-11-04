@@ -84,6 +84,10 @@ facets:
 
 节点和边可选 `evidence` 字段，写本体内相对来源路径，校验与公司卡同级（必须存在、不得绝对路径或越界）。没有证据时 `coverage` 的 `missingEvidence` 会显式报缺证节点/边数量；有路径也不代表来源已支持该 claim。
 
+节点可选 `stage`：`R&D`、`0_to_1`、`1_to_10`、`mature`、`declining`，表示技术生命周期阶段；未填写即未知，不推定成熟。节点也可选 `global_benchmark`（非空字符串），记录海外领跑者或标准制定者名称，允许非上市公司；它是研究锚点，仍需来源支持。
+
+`substitute_for` 边必须填写非空字符串 `tipping_point`，描述可观测的替代触发条件，例如单位成本阈值或良率门槛；它不是对替代时间或结果的预测。其他关系无需此字段。缺少或空白会导致校验失败，并指出边的序号及两端节点。
+
 拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
 
 ## 8. 业务级 Exposure
@@ -101,6 +105,7 @@ facets:
 | `evidence` | 本体内相对路径 | 必须存在；不接受越界与绝对路径 |
 | `as_of` | ISO 日期 | 证据对应的时点，不是录入日期 |
 | `verification_status` | unverified / verified / disputed / outdated | 单一非权威来源只能 unverified |
+| `global_alignment` | 可选 `global_supply_chain` / `domestic_substitution` | 分别表示切入海外龙头供应链或对标国产替代；未填写即未知，不自动推断 |
 
 `direct` 判据：公司公告、财报、招股书或产品页能指到该业务产出该节点产品，且收入或产能可归属。
 `adjacent` 判据：同一技术、同一客户或同一产线延伸，但没有独立收入归属证据。

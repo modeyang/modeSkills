@@ -14,6 +14,6 @@
   {"from": "pcb.assembly.smt", "to": "pcb.assembly.inspection", "relation": "feeds", "confidence": "low", "facets": []},
   {"from": "pcb.assembly.inspection", "to": "pcb.assembly.functional_test", "relation": "feeds", "confidence": "low", "facets": []},
   {"from": "pcb.fabrication.mechanical_drilling", "to": "pcb.materials.micro_drill", "relation": "uses", "confidence": "low", "facets": []},
-  {"from": "pcb.fabrication.laser_drilling", "to": "pcb.fabrication.mechanical_drilling", "relation": "substitute_for", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.laser_drilling", "to": "pcb.fabrication.mechanical_drilling", "relation": "substitute_for", "confidence": "low", "facets": [], "tipping_point": "待核：当设计孔径小于机械钻可加工下限、或厚径比超过机械钻断刀阈值时，激光成孔替代机械钻孔；具体孔径与厚径比阈值需工艺标准或设备商文档核定"},
   {"from": "pcb.fabrication.outer_layer", "to": "pcb.materials.solder_mask", "relation": "uses", "confidence": "low", "facets": []}
 ]}
