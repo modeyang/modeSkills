@@ -80,7 +80,8 @@ Preferred user-facing fields:
 
 ## Notes
 
-- Share text, short links and accessible direct post links are supported. Image links are supplied by the source, may expire, and are not guaranteed watermark-free. The caption is the post text, not OCR of the images. An incomplete gallery includes `image_warning`; a gallery with no usable links fails.
+- Share text, short links and accessible direct post links are supported when the source returns the expected data. Image links may expire and are not guaranteed watermark-free. The caption is the post text, not OCR of the images. An incomplete gallery includes `image_warning`; a gallery with no usable links fails.
+- For image-note access limitations and the unimplemented browser fallback, see [Image note access](references/image-note-access.md).
 - `DASHSCOPE_API_KEY` is required only for transcription; parsing images needs no key.
 - Prefer `uv run --env-file .env` or `uv tool install --editable .` instead of calling `.venv/bin/python` directly.
 - The runner also loads `.env` from the repository root as a fallback.
