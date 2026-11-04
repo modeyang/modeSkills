@@ -177,6 +177,24 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/portfolio-sync",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "portfolio-sync",
+        "skill_name": "portfolio-sync"
+      },
+      "metadata_hash": "sha256:a1bc92aff425a8d51e77beca5766c50aa8f56822a0bb78c4b0d3f3a485aa15f3",
+      "source": {
+        "path": "skills-unified/01-investment/portfolio-sync/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
       "id": "mode/to-ontology",
       "kind": "skill",
       "load_policy": "on_demand",
