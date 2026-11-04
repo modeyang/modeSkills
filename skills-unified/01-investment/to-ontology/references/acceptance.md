@@ -2,6 +2,27 @@
 
 本文件是「本体算不算做完」的定义，配合 [ACCEPTANCE.md](../ACCEPTANCE.md) 的逐 ticket 证据使用。
 
+## 独立 generic MVP 与 PCB 示例
+
+在技能目录执行；用临时目录保存图谱，不需要旧图谱、旧生成器或知识库：
+
+```sh
+cp -R examples/pcb-industry "${TMPDIR:-/tmp}/pcb-industry"
+uv run --with pyyaml python -m ontology.cli validate "${TMPDIR:-/tmp}/pcb-industry"
+uv run --with pyyaml python -m ontology.cli coverage "${TMPDIR:-/tmp}/pcb-industry" --json
+uv run --with pyyaml python -m ontology.cli build "${TMPDIR:-/tmp}/pcb-industry"
+```
+
+目标目录应事先不存在；如已存在，选用新的空路径。`examples/pcb-industry` 是真实 PCB 主题的未核验结构草图：没有来源、没有公司映射，17 条关系全部为 `low`。预期所有 20 个节点都在 `unmappedNodes`，`missingEvidence` 报告 20 个节点、17 条边缺证，`unresolved`、`invalidEvidence`、`errors` 为空；这不代表对应产业中不存在公司或关系，只表示尚未研究。
+
+构建新行业时：先收敛研究问题；独立收集并审计来源，在 `sources/` 和 `extracted/` 记录出处、日期与具体抽取；再按来源建立节点、关系和业务级 exposure，未知项留空或列入缺口。使用 `init` 可生成合成模板，必须替换或移除占位内容，不能将其当作真实证据。最后运行上述三个命令并检查离线 HTML。
+
+节点与边可选 `evidence`，写本体内相对来源文件；校验与公司卡同级（必须存在、相对、不越界）。没填证据会被 `coverage.missingEvidence` 显式计数，不能当作通过；有路径也不等于已核验。
+
+人工验收逐项记录节点定义、卡点、关系和公司业务的状态与证据：**已核验**须有可追溯来源并核对其足以支持该具体 claim；**未核验**指已有来源但尚未完成核对；**来源缺失**指尚无可追溯来源。记录来源位置、日期、核验结果及后续行动；不能以存在文件或 `verification_status` 字段代替核验。来源缺失的公司不要创建占位 exposure；有待核验材料时仍应标 `unverified`。节点和边的 `evidence` 只证明路径存在，来源是否支持具体 claim 仍须人工清单披露。
+
+验收时同时确认：`validate` 和 `build` 成功，`coverage` 无校验错误；HTML 离线打开、节点及缺口可见；逐项状态和缺口与来源一致；低置信度边在图上显示为虚线，关系详情用箭头方向加语义说明，公司业务显示「未核验」等中文状态徽标。低置信度、中置信度与校验通过都不等于已核验；构建成功、覆盖率或颜色都不是事实核验。
+
 ## 覆盖清单（`coverage --json`）
 
 ```sh
@@ -16,6 +37,7 @@ uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --js
 | `missingAssignments` | exposure 有、legacy 字段没跟上的节点 | 补齐 legacy 字段或完成迁移 |
 | `invalidEvidence` | 证据路径不存在、越界或为绝对路径 | 恢复文件或改路径，别删证据 |
 | `unmigratedCards` | 只有 legacy 字段、没有 exposure 的公司卡 | 只读可用；迁移后从清单消失 |
+| `missingEvidence` | `nodeCount` / `edgeCount` 与缺证节点、边清单 | 补 `evidence` 相对路径，或如实记为来源缺失；缺证不是通过 |
 | `errors` | 配置、节点、边、exposure 校验错误 | 先修错误再构建 |
 
 退出码：`0` 无错误，`1` 有校验错误（清单照常输出），`2` 使用或内部错误。`validate` 同语义；`build` 先校验，失败不写产物。
@@ -40,8 +62,8 @@ cd skills-unified/01-investment/to-ontology
 # 1. 单元与 CLI 测试（含 fixture 级 adapter、init、覆盖回归）
 uv run --with pyyaml python -m unittest discover -s tests -v
 
-# 2. 两套示例：校验 + 构建 + 覆盖
-for demo in examples/demo-ontology examples/demo-energy; do
+# 2. 三套示例：校验 + 构建 + 覆盖
+for demo in examples/demo-ontology examples/demo-energy examples/pcb-industry; do
   uv run --with pyyaml python -m ontology.cli validate "$demo"
   uv run --with pyyaml python -m ontology.cli build "$demo"
   uv run --with pyyaml python -m ontology.cli coverage "$demo" --json

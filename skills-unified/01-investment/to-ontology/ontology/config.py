@@ -4,6 +4,16 @@ import re
 import yaml
 
 RELATIONS = {'feeds', 'uses', 'processed_into', 'adjacent_to', 'competes_with', 'substitute_for'}
+# Neutral, directional phrasing: the arrow always reads from 'from' to 'to'.
+RELATION_SEMANTICS = {
+    'feeds': '前者的产出是后者的输入',
+    'uses': '前者在实现中消费后者',
+    'processed_into': '前者经加工成为后者',
+    'adjacent_to': '两者结构相邻，无直接供应关系',
+    'competes_with': '两者在同一需求下竞争',
+    'substitute_for': '前者是后者的技术路线替代',
+}
+CONFIDENCE_LABELS = {'high': '高置信度', 'medium': '中置信度', 'low': '低置信度'}
 NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
@@ -30,6 +40,7 @@ def load(directory):
         errors.append('root: invalid')
         root = ''
     from .adapters import make_adapter
+    from .companies import check_evidence_paths
     adapter = make_adapter(directory, config.get('adapter'), config.get('paths'), errors)
     collections = {}
     for key in ('segments', 'facets', 'nodes'):
@@ -55,9 +66,11 @@ def load(directory):
                     errors.append(f'{ident}.{field}: required string')
             if key == 'nodes' and (not NODE_ID.fullmatch(ident) or not ident.startswith(root + '.')):
                 errors.append(f'{ident}: invalid node id/root')
-            if key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident):
-                if ident.split('.')[1] != item['segment']:
-                    errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
+            if key == 'nodes' and 'evidence' in item:
+                check_evidence_paths(directory, item['evidence'], ident, errors)
+            if (key == 'nodes' and isinstance(item.get('segment'), str) and NODE_ID.fullmatch(ident)
+                    and ident.split('.')[1] != item['segment']):
+                errors.append(f'{ident}: segment {item["segment"]!r} disagrees with node id')
         collections[key] = ids
     for item in config.get('nodes', []) if isinstance(config.get('nodes'), list) else []:
         if not isinstance(item, dict):
@@ -77,9 +90,11 @@ def load(directory):
                 errors.append(f'{label}.{key}: unknown node {edge.get(key)}')
         if not isinstance(edge.get('relation'), str) or edge['relation'] not in RELATIONS:
             errors.append(f'{label}: unknown relation {edge.get("relation")}')
-        if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in ('high', 'medium', 'low'):
+        if not isinstance(edge.get('confidence'), str) or edge['confidence'] not in CONFIDENCE_LABELS:
             errors.append(f'{label}: invalid confidence')
         check_facets(edge, label, collections['facets'], errors)
+        if 'evidence' in edge:
+            check_evidence_paths(directory, edge['evidence'], label, errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)
     return {'config': config, 'edges': edges, 'paths': adapter.paths, 'companies': companies, 'directory': directory}, errors
 

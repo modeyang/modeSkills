@@ -15,12 +15,15 @@
 | --- | --- |
 | 环节 | 每个 `segment` 一条泳道（`rect.lane` + 标签） |
 | 节点 | 每个节点一个 `<g tabindex="0" role="button" data-node>`，`aria-label` 为节点名 |
-| 关系 | `<path class="edge">`，`<title>` 说明 `from → to: relation` |
-| 公司徽标 | 直接业务与相邻业务不同徽标（`badge direct` / `badge adjacent`），不合并成一行 |
+| 关系 | `<path class="edge">`，`<title>` 用箭头方向加中性语义（如 `A → B：前者的产出是后者的输入（中置信度）`），不写「上游/下游」 |
+| 低置信度 | `class="edge confidence-low"`：橙色（`#a84300`）虚线，与高/中置信度的实线区分；页面固定附连线图例 |
+| 公司徽标 | 直接业务与相邻业务不同徽标（`badge direct` / `badge adjacent`）；核验状态用中文徽标（未核验 / 已核验 / 有争议 / 已过期），不藏在行尾英文里 |
 | 缺口 | 未映射节点或未解析引用出现在顶部覆盖警告（`role="alert"`） |
-| 详情面板 | 节点 ID、定义、上游、下游、卡点、facet、挂载公司与证据链接 |
+| 节点右侧公司列 | 每个节点右侧渲染其公司业务：`●` 直接业务、`○` 相邻业务，超过三条折叠为「+N 家」，无映射显示「无公司映射」；<title> 给出全量与角色 |
+| 详情面板 | 节点 ID、定义、指向此节点/从此节点出发的关系（方向 + 语义 + 置信度）、卡点、facet、挂载公司（含核验徽标）与证据链接 |
+| 关系筛选 | 按钮显示受控词表的中文语义（如 `feeds` 显示「前者的产出是后者的输入」），不显示英文词表 ID |
 
-静态结构图不含行情；页面固定写明「静态结构图；市场数据缺失」与非投资建议声明。
+静态结构图不含行情；页面固定写明「静态结构图；市场数据缺失」与非投资建议声明。低置信度、高置信度与校验通过都只描述结构关系的把握，不代表来源已核验；页面不得暗示自动核实产业事实。
 
 ## 交互
 
@@ -30,11 +33,12 @@
 - 缩放 0.5×–2×，重置按钮同时复位搜索、筛选、缩放与选中。
 - URL hash 保存选中节点（`#node=<id>`）；刷新、前进、后退后状态一致。
 
-Facet 目前只在详情面板逐项展示（用于多维比较），没有独立的 facet 筛选控件；需要按 facet 过滤时先在 `segments` 或节点命名上表达，或按 [method.md](method.md) 第 6 节约定新增控件。
+公司列只表示映射事实，不表示核验；核验状态与证据在详情面板。搜索框同时匹配节点 ID、节点名与已映射公司名。Facet 目前只在详情面板逐项展示（用于多维比较），没有独立的 facet 筛选控件；需要按 facet 过滤时先在 `segments` 或节点命名上表达，或按 [method.md](method.md) 第 6 节约定新增控件。
 
 ## 安全
 
 - 证据链接只能是本体目录内的相对路径；`..`、反斜杠、绝对路径、逃逸 symlink 在校验期拒绝。
+- 节点与边的可选 `evidence` 与公司卡证据同规则（必须存在、相对、不越界）；缺证不阻止构建，但 `coverage.missingEvidence` 给出缺证节点数与边数。
 - 输出中不出现宿主机绝对路径（用户名、临时目录、仓库绝对路径）。
 - JSON 内嵌前转义 `<`、`\u2028`、`\u2029`，避免提前闭合脚本或断行注入。
 - 证据链接按输出文件位置计算相对路径，因此图谱与证据文件要一起移动；输出目录放在本体内部（默认 `paths.output`），否则相对的向上跳转会把本机目录名写进产物。
@@ -45,19 +49,21 @@ Facet 目前只在详情面板逐项展示（用于多维比较），没有独�
 - 正文 16px 起、对比度合规、`lang="zh-CN"`、标题层级正确。
 - 键盘可达：筛选按钮、节点、缩放与重置都能用键盘操作。
 - 详情面板 `aria-live="polite"`，选中变化可被读屏感知。
+- 置信度不只靠颜色区分：低置信度关系同时有虚线样式与文字「低置信度」，核验状态有文字徽标。
 
 ## 本地验收命令
 
 ```sh
-# 构建两套示例
+# 构建三套示例
 uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 uv run --with pyyaml python -m ontology.cli build examples/demo-energy
+uv run --with pyyaml python -m ontology.cli build examples/pcb-industry
 
 # 无外部资源、无绝对路径
 grep -nE '<script[^>]+src=|<link[^>]+href=|https?://' examples/*/dist/index.html
 grep -nE '/Us[e]rs/|/ho[m]e/|/tm[p]/' examples/*/dist/index.html
 
-# 覆盖缺口
+# 覆盖缺口与缺证数（missingEvidence）
 uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --json
 ```
 
