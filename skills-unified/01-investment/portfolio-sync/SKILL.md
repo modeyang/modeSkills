@@ -45,6 +45,8 @@ description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地
 
 本地 outbox 游标是本地序号，不等于远端事件 `seq`；数量相等不能证明内容一致。`complete` 只表示通过本地检查，源端原子性仍未知。
 
+第 2–5 步可机械核对的部分（采集后的本地证据、渲染事件数、重放幂等、`--emit-sql` 输出在本地 PostgreSQL 上可执行且 `current_snapshot()` 可读）由 [references/operations.md](references/operations.md) 的「验收与基线」命令覆盖；它只跑合成数据与临时本地 PostgreSQL，不读真实账户、不写远端，因此**不能**作为第 1、6 步远端判据的证据，远端现状仍只能现场只读查询。
+
 ## 红线
 
 - 不输出凭据、账户标识、原始响应、成交或持仓明细；不把账户 ID 写入日志与提交信息。
