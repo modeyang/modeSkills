@@ -4,7 +4,7 @@
 
 ## 功能
 
-- ✅ 抖音无水印视频提取
+- ✅ 抖音图文作品图片提取（无需转写密钥）
 - ✅ 小红书图文/视频提取
 - ✅ 通用网页视频兜底解析
 - ✅ 抖音视频文本转写（语音转文字）
@@ -29,11 +29,13 @@ douyin-skill --input "<douyin-link>" --mode auto
 
 ## 使用
 
-### 解析抖音视频
+### 解析抖音视频或图文
 
 ```bash
 uv run --env-file .env douyin-skill --input "https://v.douyin.com/PE-eUSHiuug/" --mode parse
 ```
+
+图文作品返回 `type=image`、`images` 和 `image_count`；部分图片链接不可用时附带 `image_warning`。
 
 ### 提取小红书内容
 
