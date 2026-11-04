@@ -23,7 +23,7 @@ HOST_PATH = re.compile(r'/Us[e]rs/|/ho[m]e/|/tm[p]/|/var/folders/')
 EXTERNAL = re.compile(r'<script[^>]+src=|<link[^>]+href=|https?://')
 GRAPH_DATA = re.compile(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', re.S)
 COVERAGE_KEYS = {'unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-                 'invalidEvidence', 'unmigratedCards', 'missingEvidence', 'errors'}
+                 'invalidEvidence', 'unmigratedCards', 'missingEvidence', 'missingTippingPoints', 'errors'}
 
 
 def cli(*args):

@@ -86,6 +86,7 @@ def main():
     direction.add_argument('--downstream', action='store_true')
     query_parser.add_argument('--depth', type=int, default=1)
     query_parser.add_argument('--pure-plays', action='store_true')
+    query_parser.add_argument('--theses', action='store_true', help='show declared theses')
     query_parser.add_argument('--stage')
     query_parser.add_argument('--json', action='store_true')
     export_parser = commands.add_parser('export')
@@ -113,6 +114,9 @@ def main():
         for error in errors:
             print(error, file=sys.stderr)
         return 1
+    if args.command in ('validate', 'build'):
+        for edge in manifest['missingTippingPoints']:
+            print(f'Warning: edges[{edge["index"]}] {edge["from"]} → {edge["to"]}: substitute_for tipping_point unknown', file=sys.stderr)
     if args.command in ('query', 'export', 'simulate-shock'):
         try:
             if args.command == 'export':

@@ -14,9 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class GraphCliTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name) / 'demo'
+        self.temp = Path(tempfile.mkdtemp(prefix='ontology-graph-regression-', dir='/tmp'))
+        self.directory = self.temp / 'demo'
         shutil.copytree(ROOT / 'examples/demo-ontology', self.directory)
         self.config_path = self.directory / 'ontology.yaml'
         self.config = yaml.safe_load(self.config_path.read_text())
@@ -58,22 +57,22 @@ class GraphCliTests(unittest.TestCase):
         data = self.result('query', '--stage', 'R&D', '--json')
         self.assertEqual([n['id'] for n in data['nodes']], [self.b])
         data = self.result('query', '--node', self.a, '--pure-plays', '--json')
-        roles = [c['exposure']['role'] for c in data['companies']]
-        self.assertTrue(roles)
-        self.assertEqual(roles, sorted(roles, key=lambda role: role != 'direct'))
-        self.assertIn('未计算纯度', data['ranking'])
+        self.assertTrue(data['companies'])
+        self.assertIn('无法按纯度排序', data['ranking'])
+        self.assertIn('不代表纯度排名', data['warning'])
 
     def test_shock_and_export(self):
         data = self.result('simulate-shock', '--node', self.a, '--depth', '100', '--json')
         self.assertEqual([n['id'] for n in data['nodes']], [self.b, self.c])
-        self.assertEqual(len(data['relations']), 3)
+        self.assertEqual(len(data['relations']), 2)
         self.assertIn('不等于公司受损', data['notice'])
         self.assertIn('不等于价格或利润传导成立', data['notice'])
         graph = self.result('export', '--format', 'networkx')
         self.assertEqual(len(graph['nodes']), 3)
-        self.assertEqual(len(graph['links']), 3)
+        self.assertEqual(len(graph['edges']), 3)
+        self.assertTrue(graph['graph']['companies'])
         lines = self.cli('export', '--format', 'jsonl')
-        self.assertEqual([json.loads(line)['subject'] for line in lines.stdout.splitlines()],
+        self.assertEqual([record['subject'] for record in map(json.loads, lines.stdout.splitlines()) if record['type'] == 'edge'],
                          [e['from'] for e in self.edges])
         self.assertIn('不构成投资建议', lines.stderr)
 
@@ -82,13 +81,106 @@ class GraphCliTests(unittest.TestCase):
         import networkx as nx
         output = self.cli('export', '--format', 'graphml')
         self.assertEqual(output.returncode, 0, output.stderr)
-        path = Path(self.temp.name) / 'graph.graphml'
+        path = self.temp / 'graph.graphml'
         path.write_text(output.stdout)
         graph = nx.read_graphml(path, force_multigraph=True)
         self.assertEqual(set(graph), {self.a, self.b, self.c})
         self.assertEqual(graph.number_of_edges(), 3)
+        self.assertTrue(json.loads(graph.graph['companies_json']))
         self.assertEqual(json.loads(graph.nodes[self.a]['data_json']), self.config['nodes'][0])
         self.assertEqual(json.loads(next(iter(graph[self.a][self.b].values()))['data_json']), self.edges[0])
+
+    def setup_supply_graph(self):
+        d = dict(self.config['nodes'][2], id='demo.act.extra', name='extra', stage='mature')
+        self.config['nodes'].append(d)
+        self.config['nodes'][2]['stage'] = 'mature'
+        self.save_config()
+        def edge(a, b, relation, **extra):
+            return {'from': a, 'to': b, 'relation': relation, 'confidence': 'low',
+                    'facets': [], **extra}
+        self.edges = [edge(self.a, self.b, 'feeds', evidence=['extracted/demo-alpha-vision.md']),
+                      edge(self.b, self.a, 'uses'), edge(self.a, self.b, 'feeds', confidence_note='parallel'),
+                      edge(self.b, self.c, 'processed_into'),
+                      edge(self.a, d['id'], 'feeds'), edge(d['id'], self.c, 'feeds'),
+                      edge(self.c, self.a, 'feeds'), edge(self.a, self.c, 'competes_with'),
+                      edge(self.a, self.c, 'adjacent_to'),
+                      edge(self.a, self.c, 'substitute_for', tipping_point='test')]
+        self.edges_path.write_text(json.dumps({'edges': self.edges}))
+        return d['id']
+
+    def test_supply_shortest_paths_filter(self):
+        d = self.setup_supply_graph()
+        result = self.result('query', '--node', self.a, '--downstream', '--depth', '4', '--stage', 'mature')
+        self.assertEqual({n['id'] for n in result['nodes']}, {self.b, self.c, d})
+        self.assertEqual(len(result['relations']), 6)
+        self.assertEqual([e['traversal_direction'] for e in result['relations'][:2]], ['forward', 'reverse'])
+        self.assertTrue(all(e['relation'] in ('feeds', 'uses', 'processed_into') for e in result['relations']))
+        self.assertEqual({n['distance'] for n in result['nodes'] if n['id'] == self.c}, {2})
+        upstream = self.result('query', '--node', self.b, '--upstream')
+        self.assertEqual({e['traversal_direction'] for e in upstream['relations']}, {'forward', 'reverse'})
+        shock = self.result('simulate-shock', '--node', self.a, '--depth', '4')
+        self.assertEqual(len(shock['relations']), 6)
+
+    @unittest.skipUnless(importlib.util.find_spec('networkx'), 'networkx is not installed')
+    def test_supply_exports(self):
+        import networkx as nx
+        self.setup_supply_graph()
+        network = self.result('export', '--format', 'networkx')
+        graph = nx.node_link_graph(network)
+        self.assertEqual(graph.number_of_edges(), len(self.edges))
+        self.assertEqual(len(graph[self.a][self.b]), 2)
+        self.assertEqual([v['ontology_edge'] for v in graph[self.a][self.b].values()], [self.edges[0], self.edges[2]])
+        self.assertEqual(graph.graph['companies'][0]['exposures'][0]['evidence'], ['extracted/demo-alpha-vision.md'])
+        graphml = self.cli('export', '--format', 'graphml')
+        path = self.temp / 'roundtrip.graphml'
+        path.write_text(graphml.stdout)
+        restored = nx.read_graphml(path, force_multigraph=True)
+        self.assertEqual(restored.number_of_edges(), len(self.edges))
+        self.assertEqual(len(restored[self.a][self.b]), 2)
+        self.assertEqual([json.loads(v['data_json']) for v in restored[self.a][self.b].values()], [self.edges[0], self.edges[2]])
+        self.assertEqual(json.loads(restored.graph['companies_json']), graph.graph['companies'])
+        lines = [json.loads(line) for line in self.cli('export', '--format', 'jsonl').stdout.splitlines()]
+        self.assertEqual([x['attributes'] for x in lines if x['type'] == 'edge'], self.edges)
+        self.assertEqual([x['data'] for x in lines if x['type'] == 'company'], graph.graph['companies'])
+        self.assertEqual([x['data'] for x in lines if x['type'] == 'node'], self.config['nodes'])
+        self.assertNotIn(str(self.temp), json.dumps(network))
+        self.assertNotIn(str(self.temp), graphml.stdout)
+        self.assertNotIn(str(self.temp), json.dumps(lines))
+
+    def test_export_path_heuristic(self):
+        for text, rejected in [('材料/设备/工艺', False),
+                               ('材料 /设备/工艺', False),
+                               ('材料 与 设备 与 工艺', False),
+                               ('来源 https://example.com/tmp/private-source', False),
+                               ('路径/tmp/private-source', True),
+                               ('材料/设备/工艺/tmp/private-source', True),
+                               (r'UNC \\server\share\secret', True),
+                               ('local /other/private-source', True),
+                               (r'file C:\private\source', True)]:
+            self.config['nodes'][0]['summary'] = text
+            self.save_config()
+            for format in ('networkx', 'graphml', 'jsonl'):
+                with self.subTest(text=text, format=format):
+                    result = self.cli('export', '--format', format)
+                    if rejected:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, '')
+                        self.assertNotIn(text, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('材料' if text.startswith('材料') else 'example.com', result.stdout)
+
+    def test_query_theses(self):
+        self.assertEqual(self.result('query', '--theses')['theses'], [])
+        thesis = {'id': 'test-thesis', 'statement': '假说', 'critical_path': [self.a, self.c],
+                  'key_drivers': ['driver'], 'falsification_triggers': ['trigger']}
+        self.edges_path.write_text(json.dumps({'edges': []}))
+        self.config['theses'] = [thesis]
+        self.save_config()
+        for options in [('--theses',), ('--theses', '--json'), ('--theses', '--node', self.a)]:
+            result = self.result('query', *options)
+            self.assertEqual(result['theses'], [thesis])
+            self.assertIn('未经边连通和因果验证', result['critical_path_notice'])
 
     def test_theses_validation(self):
         thesis = {'id': 'test-thesis', 'statement': 'test', 'critical_path': [self.a],

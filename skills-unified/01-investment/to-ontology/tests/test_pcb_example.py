@@ -39,6 +39,7 @@ class PcbIndustryExampleTest(unittest.TestCase):
         self.assertIn('不是证据', (PCB / 'sources/README.md').read_text(encoding='utf-8'))
         edges = json.loads((PCB / 'edges.json').read_text(encoding='utf-8'))['edges']
         self.assertEqual(len(edges), 17)
+        self.assertTrue(all('tipping_point' not in e for e in edges if e['relation'] == 'substitute_for'))
         self.assertEqual({edge['confidence'] for edge in edges}, {'low'})
         # Only real material conversion stays processed_into; process order is feeds.
         self.assertEqual({(e['from'], e['to']) for e in edges if e['relation'] == 'processed_into'},
@@ -58,11 +59,14 @@ class PcbIndustryExampleTest(unittest.TestCase):
         self.assertEqual(manifest['unresolved'] + manifest['invalidEvidence'] + manifest['errors'], [])
         self.assertEqual(manifest['missingEvidence']['nodeCount'], len(config['nodes']))
         self.assertEqual(manifest['missingEvidence']['edgeCount'], len(edges))
+        self.assertEqual(manifest['missingTippingPoints'], [{'index': 15, 'from': 'pcb.fabrication.laser_drilling',
+                                                            'to': 'pcb.fabrication.mechanical_drilling'}])
 
         result = self.run_cli('build', self.pcb)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = (self.pcb / 'dist/index.html').read_text(encoding='utf-8')
         self.assertIn('未核验结构草图', text)
+        self.assertIn('替代临界条件未知', text)
         self.assertEqual(text.count('class="edge confidence-low"'), len(edges))
         self.assertIn('虚线为低置信度', text)
         self.assertNotRegex(text, r'<script[^>]+src=|<link[^>]+href=|https?://')

@@ -146,14 +146,40 @@ class LifecycleStageTest(unittest.TestCase):
         self.assertEqual({edge['relation'] for edge in graph['edges']}, {'feeds'})
         self.assertTrue(all('tipping_point' not in edge for edge in graph['edges']))
 
-    def test_substitute_edge_requires_tipping_point(self):
-        for value in (None, '', '   ', 42):
-            with self.subTest(tipping_point=value):
+    def test_unknown_tipping_point_warns_without_blocking_build(self):
+        for present in (False, True):
+            with self.subTest(present=present):
                 edge = dict(SUBSTITUTE)
-                edge.pop('tipping_point')
-                if value is not None:
-                    edge['tipping_point'] = value
-                self.edit_edges(lambda d, edge=edge: d.update(edges=d['edges'][:2] + [edge]))
+                if present:
+                    edge['tipping_point'] = None
+                else:
+                    edge.pop('tipping_point')
+                self.edit_edges(lambda d: d.update(edges=d['edges'][:2] + [edge]))
+                result = self.run_cli('validate', self.demo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for expected in ('Warning', 'edges[2]', 'tipping_point', edge['from'], edge['to']):
+                    self.assertIn(expected, result.stderr)
+                result = self.run_cli('coverage', self.demo, '--json')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                manifest = json.loads(result.stdout)
+                self.assertEqual(manifest['missingTippingPoints'],
+                                 [{'index': 2, 'from': edge['from'], 'to': edge['to']}])
+                self.assertEqual(manifest['missingEvidence']['edgeCount'], 3)
+                out = self.demo / 'dist/graph.html'
+                result = self.run_cli('build', self.demo, '--out', out)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('tipping_point unknown', result.stderr)
+                text = out.read_text(encoding='utf-8')
+                warning = text.split('id="coverage-warning"', 1)[1].split('</p>', 1)[0]
+                for expected in ('edges[2]', edge['from'], edge['to'], '替代临界条件未知'):
+                    self.assertIn(expected, warning)
+                self.assertEqual(graph_payload(text)['edges'][2], edge)
+
+    def test_invalid_tipping_point_names_edge(self):
+        for value in ('', '   ', 42, False, [], {}):
+            with self.subTest(tipping_point=value):
+                edge = dict(SUBSTITUTE, tipping_point=value)
+                self.edit_edges(lambda d: d.update(edges=d['edges'][:2] + [edge]))
                 result = self.run_cli('validate', self.demo)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 for expected in ('edges[2]', 'substitute_for', 'tipping_point',

@@ -142,8 +142,8 @@ def load(directory):
         check_facets(edge, label, collections['facets'], errors)
         if edge.get('relation') == 'substitute_for':
             tipping = edge.get('tipping_point')
-            if not isinstance(tipping, str) or not tipping.strip():
-                errors.append(f'{label} ({edge.get("from")} → {edge.get("to")}): substitute_for requires a non-empty tipping_point')
+            if tipping is not None and (not isinstance(tipping, str) or not tipping.strip()):
+                errors.append(f'{label} ({edge.get("from")} → {edge.get("to")}): substitute_for tipping_point must be a non-empty string or null')
         if 'evidence' in edge:
             check_evidence_paths(directory, edge['evidence'], label, errors)
     companies = adapter.companies(collections['nodes'], collections['facets'], errors)

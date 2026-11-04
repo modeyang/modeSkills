@@ -99,9 +99,9 @@ facets:
 
 节点可选 `stage`：`R&D`、`0_to_1`、`1_to_10`、`mature`、`declining`，表示技术生命周期阶段；未填写即未知，不推定成熟。节点也可选 `global_benchmark`（非空字符串），记录海外领跑者或标准制定者名称，允许非上市公司；它是研究锚点，仍需来源支持。
 
-`substitute_for` 边必须填写非空字符串 `tipping_point`，描述可观测的替代触发条件，例如单位成本阈值或良率门槛；它不是对替代时间或结果的预测。其他关系无需此字段。缺少或空白会导致校验失败，并指出边的序号及两端节点。
+`substitute_for` 边可填写非空字符串 `tipping_point`，描述有依据的可观测替代触发条件；它不是对替代时间或结果的预测。缺失或 `null` 表示未知，校验和构建仍可通过，coverage、CLI 和 HTML 会按边序号及两端节点提示缺口；空白或其他类型会报错。其他关系无需此字段。
 
-查询和冲击推演严格沿边箭头遍历全部关系（包括 uses、竞争及替代），不是供应链专用传导模型；冲击的关联公司包括起点及可达节点的 exposure，不代表受损。拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
+查询和冲击推演按供给方向遍历：`feeds`、`processed_into` 沿原箭头，`uses` 反向；上游查询反转上述方向。竞争、替代和相邻关系不参与遍历。冲击的关联公司包括起点及可达节点的 exposure，不代表受损；结构可达不证明价格或利润传导。
 
 ## 8. 业务级 Exposure
 
@@ -164,3 +164,5 @@ facets:
    构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
 参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 则是无来源、无公司卡的真实主题草图。
+
+使用 `query <ontology_dir> --theses [--json]` 查看假说；`critical_path` 仅为用户声明的节点顺序，校验只确认节点存在，未验证边连通或因果关系。

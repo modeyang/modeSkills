@@ -74,6 +74,8 @@ def render(data, out, manifest):
         x, y = positions[node['id']]
         cards.append(f'<g tabindex="0" role="button" data-node="{escape(node["id"], quote=True)}" aria-pressed="false" aria-label="{escape(node["name"], quote=True)}"><title>{escape(node["summary"])}</title><rect class="node" x="{x-90:.1f}" y="{y-25:.1f}" width="180" height="50" rx="8"/><text class="node-label" x="{x:.1f}" y="{y+5:.1f}" text-anchor="middle">{escape(node["name"])}</text></g>')
     gaps = manifest['unmappedNodes'] + manifest['unresolved']
+    gaps += [f'edges[{edge["index"]}] {edge["from"]} → {edge["to"]}：替代临界条件未知'
+             for edge in manifest['missingTippingPoints']]
     warning = (f'<p id="coverage-warning" role="alert" style="padding:1rem;background:#fff0c2;border:2px solid #805500;font-weight:bold">覆盖警告：{escape("；".join(gaps))}</p>' if gaps else '')
     script = (Path(__file__).resolve().parents[1] / 'assets/explorer.js').read_text(encoding='utf-8')
     return f'''<!doctype html>

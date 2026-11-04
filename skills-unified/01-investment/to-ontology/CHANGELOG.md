@@ -5,7 +5,7 @@
 ## 未发布 — 结构查询、导出与冲击推演
 
 - 新增可校验的可选 `theses`，以及按有向边、防环和深度限制的查询与冲击推演；关联公司仅反映 exposure，结构可达不代表受损或利润传导。
-- 新增 NetworkX node-link JSON、GraphML 和 JSONL 导出；GraphML 以 `data_json` 保存完整节点及边属性。`pure-plays` 仅按 direct/adjacent 排序，不推测纯度。
+- 新增 NetworkX node-link JSON、GraphML 和 JSONL 导出；GraphML 以 `data_json` 保存完整节点及边属性。`pure-plays` 明确未量化，按 ID 列示而不按纯度排序。
 - PCB 示例中的替代边已有待核实临界条件；其全部关系仍是低置信度且无公司映射。
 
 ## 未发布 — 技术生命周期与全球锚点
