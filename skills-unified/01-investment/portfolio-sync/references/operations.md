@@ -2,6 +2,18 @@
 
 实现唯一来源是 INVESTRAG 仓库的 `scripts/portfolio_collector.py`、`scripts/portfolio_sync.py`、`scripts/portfolio_publication.sql` 和 `scripts/opencli/tzzb_raw.js`、`tzzb_raw.mjs`；技能目录不保存第二份代码。更细的契约在该仓库的 `docs/portfolio-collector.md`、`docs/portfolio-sync.md`、`docs/portfolio-publication.md`。以下命令均在该仓库根目录执行。
 
+## 所需 INVESTRAG 版本（未合并分支）
+
+本节记录的通道与参数只在分支 `integration/portfolio-sync` 上实现，尚未合入 `main`：
+
+| 能力 | 分支提交 | `main` 现状 |
+|---|---|---|
+| `--emit-sql` 渲染；发布域派生 `["account", <account_id>]` | `fbb330925` | 无 `--emit-sql`；域标签仍是 `["publication-domain", …]` |
+| 成交 `oid+vid` 组合身份 | `5c3f4bb15` | 只有 `history_id` |
+| 采集器失败 `reason` 拆分与成交 `entry_time` | `deb416df4` | 失败统一为 `adapter_unavailable_or_upstream_error` |
+
+`{"status": …}` 的 JSON 输出形状 `main` 上已有（`complete` / `incomplete` + `reason`），但下表的 `reason` 词表只在该分支成立。分支合入 `main` 后，本节改为版本要求。
+
 ## 依赖（全部只读检查）
 
 | 依赖 | 检查方式 | 期望 |
@@ -32,11 +44,11 @@
  "account_fields":["assets","cash","liabilities","currency"]}
 ```
 
-远端 `portfolio_publication.settings` 的同类数组必须是本配置的超集；否则发布端以 `unsupported execution field` / `unsupported position field` / `unsupported account field` 拒绝整批。
+远端 `portfolio_publication.settings` 的同类数组必须是本配置的超集（代码侧强制）；否则发布端以 `unsupported execution field` / `unsupported position field` / `unsupported account field` 拒绝整批。远端 `settings` 的实际取值**未核验**，只能只读查询确认。
 
 ## 发布侧 PostgreSQL 环境
 
-同步器通过 `ctypes` 加载 libpq，单进程单连接单事务：
+同步器通过 `ctypes` 加载 libpq，单进程单连接单事务（远端能否连通、以什么密钥口径连通，均未核验）：
 
 - `PGHOST`：只能是 `db.zedehsvacuononzgwvkk.supabase.co`（direct host，不是连接池地址）。
 - `PGSSLMODE`：只能是 `verify-full`；证书须通过完整链与主机名校验，可用 `PGSSLROOTCERT` 指定受信 CA。
@@ -49,7 +61,7 @@ Supabase CLI 用 `supabase db query --linked -f <file>` 执行渲染出的 SQL�
 
 ## 通道层级
 
-1. **直连（主通道）**：`portfolio_sync.py` 直连 libpq。49–59 条事件实测秒级；远端按 event ID 幂等，冲突即整批回滚且不推进游标。
+1. **直连（主通道）**：`portfolio_sync.py` 直连 libpq，单进程、单连接、单事务，每批最多 100 条；远端按 event ID 幂等，冲突即整批回滚且不推进游标。单批事件数与耗时受 outbox 行数、成交页数与上游响应影响，**未测量**；远端连通性、部署状态与密钥口径**均未核验**——本文不声明该通道当前可用。
 2. **`--emit-sql`（fallback）**：无数据库密码时把 outbox 渲染成可执行 SQL，再用 `supabase db query --linked -f` 或 `psql -f` 一次往返执行。只读私有文件，不连接数据库、不联网、不建 staging 表。
 3. **MCP SQL（最后手段）**：只在直连与 CLI 都不可用时人工使用，不进入任何自动流程；仍受发布域、字段白名单与事件 ID 幂等约束。
 
@@ -118,4 +130,4 @@ SELECT publication_domain FROM portfolio_publication.settings;
 python3 -m unittest tests.test_portfolio_collector tests.test_portfolio_sync
 ```
 
-测试只用合成数据与临时 Unix socket PostgreSQL，不读真实账户、不联网；命令行没有测试开关，真实密钥不能走该 seam。已知基线：直连 49–59 条事件为秒级；手工分批加 4 次往返超过 10 分钟，不要退回该路径。
+测试只用合成数据与临时 Unix socket PostgreSQL，不读真实账户、不联网；命令行没有测试开关，真实密钥不能走该 seam。没有可引用的耗时或事件数基线：事件数受 outbox 与成交页数影响，未测量；直连通道的远端可用性同样未核验。回退到手工分批 + 多轮往返不是可接受的路径，但这不构成任何已知耗时数字的声明。

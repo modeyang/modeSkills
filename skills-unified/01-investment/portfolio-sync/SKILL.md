@@ -1,11 +1,23 @@
 ---
 name: portfolio-sync
-description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地私有 SQLite 和 Supabase portfolio_publication 发布库：门禁、采集、发布、对账。主通道为 libpq 直连，无数据库密码时用 --emit-sql 渲染后一次往返执行。只做同步与排障，不做股票分析、估值、下单或投资建议。
+description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地私有 SQLite 和 Supabase portfolio_publication 发布库：门禁、采集、发布、对账。主通道为 libpq 直连（远端连通性未核验），无数据库密码时用 --emit-sql 渲染后一次往返执行；实现依赖 INVESTRAG 分支 integration/portfolio-sync，不在 main 上。只做同步与排障，不做股票分析、估值、下单或投资建议。
 ---
 
 # 持仓与成交同步
 
 脚本以 INVESTRAG 仓库为唯一实现来源，技能目录不复制采集或发布代码。依赖、通道与命令见 [references/operations.md](references/operations.md)；失败按 [references/troubleshooting.md](references/troubleshooting.md) 逐项核对。
+
+## 依赖前提（未合并分支）
+
+本文描述的行为只在 INVESTRAG 分支 `integration/portfolio-sync` 上存在；执行前必须在该分支工作。`main` 上没有这些能力，按本文命令在 `main` 上跑会直接失败或跑出不同结果：
+
+| 能力 | 分支提交 | `main` 现状 |
+|---|---|---|
+| `--emit-sql` 渲染；发布域派生 `["account", <account_id>]` | `fbb330925` | 无 `--emit-sql`；域标签仍是 `["publication-domain", …]`，与本地新派生结果不同 |
+| 成交 `oid+vid` 组合身份 | `5c3f4bb15` | 只有 `history_id` |
+| 采集器失败 `reason` 拆分（`auth_required` / `adapter_missing` / `upstream_blocked` 等）与成交 `entry_time` | `deb416df4` | 失败统一折叠为 `adapter_unavailable_or_upstream_error` |
+
+采集器与同步器的 `{"status": …}` JSON 输出形状 `main` 上也有，但本文与排障文档登记的 `reason` 词表以该分支为准。分支合入 `main` 后，本节改为版本要求。
 
 ## 何时使用
 
@@ -26,9 +38,9 @@ description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地
 | 1. 门禁（只读） | `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`、私有目录与 `libpq` 检查 | 桥接与登录正常、适配器可发现 `read`、私有目录 0700/文件 0600 且在 Git 之外、目标主机与 TLS 参数齐全；任一不满足即停，不进入采集 |
 | 2. 采集 | `collect --account` | stdout `status=complete`，`trade_conflicts` 已读；失败时只输出分类 `reason`，不推进游标 |
 | 3. 本地核验 | `status`、`latest --account` | 快照 `provenance=observed`、`date_confirmed=true`、`completeness=complete`、`source_time` 的北京时间日期等于 `date`；目标日成交条数与上游一致 |
-| 4. 发布（主通道） | `portfolio_sync.py --db --key --config` | `processed` 递减至 0（每批最多 100 条）；远端事务提交后由同步器推进本地游标 |
-| 5. 发布（fallback） | 同一命令加 `--emit-sql`，再 `supabase db query --linked -f` | `emitted` 等于渲染的事件数；文件 0600；不推进游标 |
-| 6. 对账 | 只读查询 `current_snapshot()`、当日 `execution`、`settings.publication_domain` | 远端 `source_time` 与本地最新 observed 相同、当日成交条数一致；不一致时明确报告阻塞，不改远端 |
+| 4. 发布（主通道，`integration/portfolio-sync` 分支） | `portfolio_sync.py --db --key --config` | `processed` 递减至 0（每批最多 100 条）；远端事务提交后由同步器推进本地游标。前提：单进程单连接单事务，只证明本地批次已投递；远端连通性、部署状态与密钥口径**均未核验**，`processed` 不是远端已更新的证据 |
+| 5. 发布（fallback，同上分支） | 同一命令加 `--emit-sql`，再 `supabase db query --linked -f` | `emitted` 等于渲染的事件数（最多 100；取 outbox 中 seq 最小的前 100 行，不读游标）；文件 0600；不推进游标，outbox 超过 100 行时其余必须走直连 |
+| 6. 对账 | 只读查询 `current_snapshot()`、当日 `execution`、`settings.publication_domain` | 远端 `source_time` 与本地最新 observed 相同、当日成交条数一致；不一致时明确报告阻塞，不改远端。远端现状未核验，只能现场只读查询得出 |
 | 7. 报告 | — | 分别写本地与远端成功/失败、`source_time`、`fetched_at`、数据缺口、下一步 |
 
 本地 outbox 游标是本地序号，不等于远端事件 `seq`；数量相等不能证明内容一致。`complete` 只表示通过本地检查，源端原子性仍未知。
@@ -37,7 +49,7 @@ description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地
 
 - 不输出凭据、账户标识、原始响应、成交或持仓明细；不把账户 ID 写入日志与提交信息。
 - 不清库、不重置或手改游标、不改远端 `settings.publication_domain`、不直接写事件表。
-- `publication domain mismatch` 只修本地密钥字节或代码派生，不改远端；域派生输入固定为 `["account", <account_id>]`。
+- `publication domain mismatch` 只修本地密钥字节或代码派生，不改远端；域派生输入固定为 `["account", <account_id>]`（仅分支 `integration/portfolio-sync`，`main` 仍是旧标签）。
 - 身份一律 fail-closed：混合 `oid+vid` 与 `history_id`、组合字段缺失、身份迁移风险，都停止并转排障。
 - 不把 `reconstructed`/`unknown` 或未确认快照当作 `current_snapshot()`，也不宣称损益已对账。
 - 对账失败不阻止已确认的持仓快照同步，但不得把「数量对上」当作同步成功。
