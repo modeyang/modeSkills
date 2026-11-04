@@ -185,7 +185,7 @@
         "display_name": "portfolio-sync",
         "skill_name": "portfolio-sync"
       },
-      "metadata_hash": "sha256:a1bc92aff425a8d51e77beca5766c50aa8f56822a0bb78c4b0d3f3a485aa15f3",
+      "metadata_hash": "sha256:f76ef4fd170519854173b7ebd1ea4fd57fe872a8a4aaec984dfdcb9b15cd7795",
       "source": {
         "path": "skills-unified/01-investment/portfolio-sync/SKILL.md",
         "type": "local"
