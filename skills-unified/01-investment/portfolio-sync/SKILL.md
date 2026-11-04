@@ -1,0 +1,61 @@
+---
+name: portfolio-sync
+description: 把同花顺投资账本（tzzb）的持仓与成交同步到本地私有 SQLite 和 Supabase portfolio_publication 发布库：门禁、采集、发布、对账。主通道为 libpq 直连，无数据库密码时用 --emit-sql 渲染后一次往返执行。只做同步与排障，不做股票分析、估值、下单或投资建议。
+---
+
+# 持仓与成交同步
+
+脚本以 INVESTRAG 仓库为唯一实现来源，技能目录不复制采集或发布代码。依赖、通道与命令见 [references/operations.md](references/operations.md)；失败按 [references/troubleshooting.md](references/troubleshooting.md) 逐项核对。
+
+## 何时使用
+
+1. 用户要求把投资账本的持仓、成交同步到本地私有库和 TradingBot 发布库。
+2. 需要判断「本地采集成功但远端没更新」：分别核对采集侧与发布侧，而不是重跑全流程。
+3. 用户要求补历史持仓（仅当明确授权历史入队）。
+
+## 何时不用
+
+- 行情、估值、复盘结论、买卖建议：用对应分析技能，同步不产出交易结论。
+- 目标发布库不是 TradingBot（`zedehsvacuononzgwvkk`）或要求多账户同时发布：发布域强制单账户，超出范围即停。
+- 未获显式授权的历史持仓导入：不执行 `import-holdings --enqueue`。
+
+## 流程与完成判据
+
+| 步骤 | 命令 | 完成判据 |
+|---|---|---|
+| 1. 门禁（只读） | `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`、私有目录与 `libpq` 检查 | 桥接与登录正常、适配器可发现 `read`、私有目录 0700/文件 0600 且在 Git 之外、目标主机与 TLS 参数齐全；任一不满足即停，不进入采集 |
+| 2. 采集 | `collect --account` | stdout `status=complete`，`trade_conflicts` 已读；失败时只输出分类 `reason`，不推进游标 |
+| 3. 本地核验 | `status`、`latest --account` | 快照 `provenance=observed`、`date_confirmed=true`、`completeness=complete`、`source_time` 的北京时间日期等于 `date`；目标日成交条数与上游一致 |
+| 4. 发布（主通道） | `portfolio_sync.py --db --key --config` | `processed` 递减至 0（每批最多 100 条）；远端事务提交后由同步器推进本地游标 |
+| 5. 发布（fallback） | 同一命令加 `--emit-sql`，再 `supabase db query --linked -f` | `emitted` 等于渲染的事件数；文件 0600；不推进游标 |
+| 6. 对账 | 只读查询 `current_snapshot()`、当日 `execution`、`settings.publication_domain` | 远端 `source_time` 与本地最新 observed 相同、当日成交条数一致；不一致时明确报告阻塞，不改远端 |
+| 7. 报告 | — | 分别写本地与远端成功/失败、`source_time`、`fetched_at`、数据缺口、下一步 |
+
+本地 outbox 游标是本地序号，不等于远端事件 `seq`；数量相等不能证明内容一致。`complete` 只表示通过本地检查，源端原子性仍未知。
+
+## 红线
+
+- 不输出凭据、账户标识、原始响应、成交或持仓明细；不把账户 ID 写入日志与提交信息。
+- 不清库、不重置或手改游标、不改远端 `settings.publication_domain`、不直接写事件表。
+- `publication domain mismatch` 只修本地密钥字节或代码派生，不改远端；域派生输入固定为 `["account", <account_id>]`。
+- 身份一律 fail-closed：混合 `oid+vid` 与 `history_id`、组合字段缺失、身份迁移风险，都停止并转排障。
+- 不把 `reconstructed`/`unknown` 或未确认快照当作 `current_snapshot()`，也不宣称损益已对账。
+- 对账失败不阻止已确认的持仓快照同步，但不得把「数量对上」当作同步成功。
+- 上游 403 不等于登录失效；`AUTH_REQUIRED` 才是未登录。
+
+## 命令
+
+以下命令在 INVESTRAG 仓库根目录执行；`--db` 是顶层参数，必须写在子命令之前。路径与账户通过本地私有环境变量传入，不写进文档或对话。
+
+```sh
+python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" collect --account "$PORTFOLIO_ACCOUNT"
+python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" status
+python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" latest --account "$PORTFOLIO_ACCOUNT"
+python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" trades --account "$PORTFOLIO_ACCOUNT" --start 2026-11-01 --end 2026-11-04
+
+python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
+python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --emit-sql "$PORTFOLIO_SQL"
+supabase db query --linked -f "$PORTFOLIO_SQL"
+```
+
+退出码与输出形状：采集器成功 0、失败 1（`{"status":"incomplete","reason":"…"}`）；同步器成功 0（`{"status":"ok","processed":N}` 或 `{"status":"ok","emitted":N}`），失败 1 且 stderr 只给 `{"status":"error","reason":"sync_failed"}` 或 `emit_failed`，具体原因必须逐项只读核对。
