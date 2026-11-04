@@ -6,7 +6,7 @@ license: MIT
 
 # 产业链本体图谱
 
-把行业研究从叙事推进到可校验结构：可追溯来源 → 环节/节点/关系 → 公司业务 Exposure → 校验通过的离线图谱。图谱只表达结构关系，不含行情，不证明利润传导。
+把行业研究从叙事推进到可校验结构：可追溯来源 → 环节/节点/关系 → 公司业务 Exposure → 校验通过的离线图谱。独立 MVP 使用 `generic`，不依赖已有知识库、旧图谱或旧生成器。图谱只表达结构关系，不含行情，不证明利润传导。
 
 ## 执行门禁（首轮前置）
 
@@ -46,8 +46,10 @@ license: MIT
 ## 红线
 
 - 节点、公司、ticker 三者不混写；一家公司多个业务不合并成一个标签。
-- 「报告里提到过」只能算 adjacent 或候选，永远不是 direct 收入归属。
-- 缺证据就留 `unverified` 并在覆盖报告里显示缺口，不编造公司、代码或映射。
+- 「报告里提到过」只能作为候选；`direct` 和 `adjacent` 都需要相应业务证据。
+- 有来源但尚未核实标为未核验；没有来源标为来源缺失；只有核对过来源且足以支持具体 claim 才标已核验。不编造公司、代码或映射。
+- `coverage` 不区分已核验、未核验和来源缺失，也不判断来源真实性；必须人工维护逐项状态和缺口清单。
+- 低置信度、中置信度、图谱颜色与校验通过都不等于已核验；不得把产物描述为自动核实的产业事实。
 - 校验失败不写产物；失败信息要能指到本体、卡片、节点或证据路径。
 - 不把静态图谱、覆盖度或节点排名当投资建议。
 - 收到泛化主题时直接输出宏观复盘或概念综述，视为技能执行失败。
@@ -62,24 +64,15 @@ uv run --with pyyaml python -m ontology.cli coverage my-ontology --json
 uv run --with pyyaml python -m ontology.cli build my-ontology
 ```
 
-`validate` 与 `coverage` 非零退出表示需先修来源；`build` 先校验，失败不写半成品。
+`validate` 与 `coverage` 非零退出表示存在结构或路径等校验错误；`build` 先校验，失败不写半成品。通过只证明机器校验通过，不证明来源真实或图谱完整。独立 MVP 的步骤、PCB 示例与验收见 [references/acceptance.md](references/acceptance.md)。
 
-INVESTRAG 适配器（九张现有图谱）在 `investrag/`，需显式设置仓库根目录：
-
-```sh
-INVESTRAG_ROOT=/path/to/INVESTRAG python3 investrag/build_ontology_view.py --ontology thermal
-```
-
-图谱引擎与板块注册表只改技能内文件；INVESTRAG 仓库入口仅做根目录适配。
+已有 INVESTRAG 数据的接入方式见 [adapters.md](references/adapters.md)。
 
 ## 参考
 
-- [QUICKSTART.md](QUICKSTART.md)：15 分钟跑通演示
-- [references/method.md](references/method.md)：节点/关系/facet/Exposure 语义、反重复计数、新增行业最小步骤
-- [references/visualization.md](references/visualization.md)：产物契约、安全、响应式、可访问性
-- [references/adapters.md](references/adapters.md)：通用布局与 INVESTRAG 映射
-- [references/acceptance.md](references/acceptance.md)：覆盖清单、失败模式、验证命令
-- [LIMITATIONS.md](LIMITATIONS.md)：已知限制与失败模式
-- [ACCEPTANCE.md](ACCEPTANCE.md)：逐 ticket 通过证据 · [CHANGELOG.md](CHANGELOG.md) · [DATA-NOTICE.md](DATA-NOTICE.md)
+- [QUICKSTART.md](QUICKSTART.md)：演示；[method.md](references/method.md)：建模方法
+- [visualization.md](references/visualization.md)：产物契约；[adapters.md](references/adapters.md)：数据布局
+- [acceptance.md](references/acceptance.md)：验收；[LIMITATIONS.md](LIMITATIONS.md)：限制
+- [ACCEPTANCE.md](ACCEPTANCE.md) · [CHANGELOG.md](CHANGELOG.md) · [DATA-NOTICE.md](DATA-NOTICE.md)
 
-MIT 许可，合成演示数据；仅供参考，不构成投资建议。
+MIT 许可；合成演示与来源缺失的 PCB 示例仅供参考，不构成投资建议。

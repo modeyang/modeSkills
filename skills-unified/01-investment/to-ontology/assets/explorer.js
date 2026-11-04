@@ -6,6 +6,27 @@
   const paths = [...document.querySelectorAll('[data-edge]')];
   let segment = '', relation = '', selected = '', zoom = 1;
   const label = id => nodes.get(id)?.name || id;
+  // Confidence is a claim about the relation, never a verification result.
+  const confidenceLabels = {high: '高置信度', medium: '中置信度', low: '低置信度'};
+  const verificationLabels = {verified: '已核验', unverified: '未核验', disputed: '有争议', outdated: '已过期'};
+  const confidenceLabel = value => graph.confidenceLabels?.[value] || confidenceLabels[value] || value;
+  const relationText = value => graph.relations?.[value] || value;
+
+  function addRelations(panel, heading, edges) {
+    if (!edges.length) return;
+    const title = document.createElement('h3');
+    title.textContent = heading;
+    panel.append(title);
+    edges.forEach(edge => {
+      const p = document.createElement('p');
+      p.className = 'relation';
+      const confidence = document.createElement('span');
+      confidence.className = `confidence ${edge.confidence}`;
+      confidence.textContent = confidenceLabel(edge.confidence);
+      p.append(`${label(edge.from)} → ${label(edge.to)}：${relationText(edge.relation)} · `, confidence);
+      panel.append(p);
+    });
+  }
 
   function filters(container, items, get, set) {
     const add = (value, text) => {
@@ -40,8 +61,11 @@
     };
     add('节点 ID', node.id);
     add('定义', node.summary);
-    add('上游', graph.edges.filter(edge => edge.to === node.id).map(edge => `${label(edge.from)} (${edge.relation})`).join('、'));
-    add('下游', graph.edges.filter(edge => edge.from === node.id).map(edge => `${label(edge.to)} (${edge.relation})`).join('、'));
+    const incoming = graph.edges.filter(edge => edge.to === node.id);
+    const outgoing = graph.edges.filter(edge => edge.from === node.id);
+    if (!incoming.length && !outgoing.length) add('关系', '暂无已登记关系');
+    addRelations(panel, '指向此节点的关系', incoming);
+    addRelations(panel, '从此节点出发的关系', outgoing);
     add('卡点', node.bottleneck);
     add('Facet', node.facets.map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、'));
     const exposures = graph.companies.flatMap(company => company.exposures.filter(exposure => exposure.node === node.id).map(exposure => ({company, exposure})));
@@ -52,7 +76,11 @@
       const badge = document.createElement('span');
       badge.className = `badge ${exposure.role}`;
       badge.textContent = exposure.role === 'direct' ? '直接业务' : '相邻业务';
-      p.append(badge, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of} · ${exposure.verification_status} `));
+      const status = document.createElement('span');
+      status.className = `badge verify ${exposure.verification_status}`;
+      status.textContent = verificationLabels[exposure.verification_status] || exposure.verification_status;
+      status.title = exposure.verification_status;
+      p.append(badge, status, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of} `));
       exposure.evidence.forEach((path, i) => {
         const link = document.createElement('a'); link.href = path; link.textContent = `证据 ${i + 1}`; p.append(link, ' ');
       });

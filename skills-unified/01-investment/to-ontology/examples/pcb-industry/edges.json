@@ -1,0 +1,22 @@
+{"edges": [
+  {"from": "pcb.materials.copper_foil", "to": "pcb.materials.copper_clad_laminate", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.materials.glass_fabric", "to": "pcb.materials.copper_clad_laminate", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.materials.resin", "to": "pcb.materials.copper_clad_laminate", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.materials.copper_clad_laminate", "to": "pcb.fabrication.inner_layer", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.inner_layer", "to": "pcb.fabrication.lamination", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.lamination", "to": "pcb.fabrication.mechanical_drilling", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.mechanical_drilling", "to": "pcb.fabrication.plating", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.laser_drilling", "to": "pcb.fabrication.plating", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.plating", "to": "pcb.fabrication.outer_layer", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.outer_layer", "to": "pcb.fabrication.surface_finish", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.surface_finish", "to": "pcb.fabrication.electrical_test", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.electrical_test", "to": "pcb.assembly.smt", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.assembly.smt", "to": "pcb.assembly.inspection", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "pcb.assembly.inspection", "to": "pcb.assembly.functional_test", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.mechanical_drilling", "to": "pcb.materials.micro_drill", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.laser_drilling", "to": "pcb.fabrication.mechanical_drilling", "relation": "substitute_for", "confidence": "low", "facets": []},
+  {"from": "pcb.fabrication.outer_layer", "to": "pcb.materials.solder_mask", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "pcb.applications.consumer", "to": "pcb.assembly.functional_test", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "pcb.applications.automotive", "to": "pcb.assembly.functional_test", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "pcb.applications.server", "to": "pcb.assembly.functional_test", "relation": "uses", "confidence": "low", "facets": []}
+]}

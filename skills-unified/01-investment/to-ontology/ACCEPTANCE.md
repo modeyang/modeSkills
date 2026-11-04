@@ -15,6 +15,14 @@
 | [#12](https://github.com/modeyang/modeSkills/issues/12) T9 | 注册与安装计划 | 通过 | `tests/skill_harness/test_to_ontology_registration.py` 检查 registry、lock、deploy plan 与缺失注册；本次运行：harness 38 测试全绿，`registry validate` ok、`lock check` diff_count 0（lockfile 在本轮重新生成）。 |
 | [#13](https://github.com/modeyang/modeSkills/issues/13) T10 | 发布包、CI | 通过 | [QUICKSTART.md](QUICKSTART.md)、[LIMITATIONS.md](LIMITATIONS.md)、[DATA-NOTICE.md](DATA-NOTICE.md)、四份 `references/`、本表、`.github/workflows/to-ontology-ci.yml`；`scripts/acceptance.py` 0 failure（文档齐全、两 demo validate/coverage/build、HTML 无外部资源/无宿主路径/安全转义/免责声明）；技能 29 测试全绿；Markdown 源码扫描无宿主路径。 |
 
+## 本轮增量：独立 MVP 与 PCB 示例
+
+- 独立 generic MVP 与三态（已核验 / 未核验 / 来源缺失）写在 [SKILL.md](SKILL.md) 与 [references/acceptance.md](references/acceptance.md)。
+- [examples/pcb-industry](examples/pcb-industry) 是真实 PCB 主题的未核验结构草图：20 节点、20 条低置信度关系、无来源、无公司映射；`coverage` 预期全部节点在 `unmappedNodes`。
+- 可视化语义：`tests/test_viewer_semantics.py` 断言详情面板不再出现「上游/下游」、低置信度边为虚线且带文字、公司业务显示中文「未核验」徽标；浏览器断言在 Chromium 中执行，无 Chromium 时跳过。
+- `tests/test_pcb_example.py` 断言 PCB 示例保持「真实主题 + 来源缺失 + 全部低置信度 + 无公司卡」，构建产物无外部资源与宿主路径。
+- `scripts/acceptance.py` 现在自检三套示例。
+
 ## 本轮可重复验证
 
 从技能目录：
@@ -37,7 +45,7 @@ git diff --check
 
 ## 尚未覆盖的 spec 能力
 
-- Facet 独立筛选、公司级 hash、桥接节点专门语义、关系强弱样式未实现；见 [LIMITATIONS.md](LIMITATIONS.md)。不把这些 spec 愿景写作已交付。
+- Facet 独立筛选、公司级 hash、桥接节点专门语义未实现；关系置信度现在只用实线/虚线区分高/中与低，未做更多分档样式。见 [LIMITATIONS.md](LIMITATIONS.md)。不把这些 spec 愿景写作已交付。
 - PyYAML 安装需要可用依赖源；图谱运行时离线。真实知识库的数据许可、事实与隐私必须由使用者自行核验。
 
 ## 审查后修复（2026-10-28）
