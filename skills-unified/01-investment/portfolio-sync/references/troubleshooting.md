@@ -2,6 +2,10 @@
 
 先保留证据，再动手。证据只进私有通道：不输出密钥、账户标识、原始响应、成交或持仓明细。
 
+**版本前提**：本文登记的 `reason` 词表、`oid+vid` 身份与 `scripts/portfolio_idempotency_migration.sql` 只存在于 INVESTRAG 分支 `integration/portfolio-sync`（提交 `deb416df4`、`5c3f4bb15`、`fbb330925`），不在 `main`。在 `main` 上只会得到统一的 `adapter_unavailable_or_upstream_error`，也没有 `oid+vid` 与迁移脚本。
+
+**远端状态**：本文提到的远端事实（已部署的唯一索引、隔离表内容、`settings.publication_domain`、`quarantined_events` 与 `events` 的 `seq` 分布）均**未核验**，一律当作待确认假设，用只读查询验证后再作判断。
+
 两个脚本的错误可见度不同，先分清：
 
 - 采集器把原因写在 stdout 的 `reason`（同时写入私有库 `runs.status`），退出码 1，可以按原因分支。
@@ -23,7 +27,7 @@
 | 分页或校验失败（`trade_pagination_invalid`、`page_limit_exceeded`、`trade_list_unproven`、`position_upload_time_invalid_or_mismatch`、`position_list_empty_or_unproven`、`invalid_or_duplicate_position_code`、`position_quantity_invalid`、`trade_time_invalid`、`trade_date_invalid`、`trade_code_invalid`、`invalid_upstream_metadata`、`publication_numeric_invalid`、`account_list_changed`、`account_list_unproven`、`account_not_found`、`account_list_empty_unconfirmed`） | 采集器中止整批，`staged` 表只留原始分片，`observed_snapshots`、`observed_trades`、`publication_outbox` 均不新增 | 只读重采一次，核对账户、持仓 `upload_time` 是否为一致的 10 位秒 / 13 位毫秒且非未来、分页 `total/page/max_page/count` 是否自洽、日期与代码格式；确属上游改版则修采集器并补测试 | 不把不完整响应晋升为可信快照；不截断分页（上限每页 200 条、最多 500 页）；不手工补 `staged` 行 |
 | 账户身份格式异常（`ambiguous_accounts`） | 账户列表中某个身份的 `manual_id` 以 JSON 数字返回（实测手工账户），或身份为空/含首尾空白；即使只采另一个账户也会中止 | 改用身份为字符串的账户；确认是稳定上游行为后修采集器或适配器并补测试 | 不要把 `--account` 写成别的适配器的展示 ID；不要手工改私有库里的 `publication_account` |
 | 多账户或账户不匹配（`publication_account_mismatch`） | 本地已绑定账户与本次账户不同；或一个 outbox 里出现多个 `account_id` | 每个账户使用独立的私有数据库与发布库 | 发布域强制单账户：不要合并 outbox，不要改 `publication_account` 或远端域凑成一个账户 |
-| 域不匹配（同步器 `sync_failed`；远端 `publication domain mismatch`） | 只读核对 `settings.publication_domain` 与本地 `HMAC-SHA256(publication.key 原始字节, JSON["account", <account_id>])`；常见原因是密钥字节变了（hex 解码、重编码、换行）、账户 ID 不同，或仍在用旧标签 `["publication-domain", …]` | 找回产生已部署域的那份密钥原始字节；代码侧只接受 `["account", <account_id>]`；确需换域时走独立的迁移与重放方案 | 不要 `UPDATE portfolio_publication.settings`，不要伪造域，不要删除远端事件「重置」域 |
+| 域不匹配（同步器 `sync_failed`；远端 `publication domain mismatch`） | 只读核对 `settings.publication_domain` 与本地 `HMAC-SHA256(publication.key 原始字节, JSON["account", <account_id>])`；常见原因是密钥字节变了（hex 解码、重编码、换行）、账户 ID 不同，或仍在用旧标签 `["publication-domain", …]`（`main` 上的现状，分支已改为 `["account", …]`）；远端当前域值未核验 | 找回产生已部署域的那份密钥原始字节；代码侧只接受 `["account", <account_id>]`（仅 `integration/portfolio-sync`）；确需换域时走独立的迁移与重放方案 | 不要 `UPDATE portfolio_publication.settings`，不要伪造域，不要删除远端事件「重置」域 |
 | 游标指纹不匹配（`key or configuration changed`） | 本地 `portfolio_sync_state.fingerprint` 绑定密钥、配置与目标（主机/端口/库/用户/TLS 模式）；任一变化即停机 | 先备份，核对上次成功发布的目标与字段配置，再决定沿用哪套密钥与配置 | 不要直接改 `cursor` 或 `fingerprint`；不要删表重建；不要用「远端看起来对」代替指纹核对 |
 | 连接失败（`connection failed` / `transaction failed` / `unsupported libpq environment` / `unapproved target or TLS mode`） | 全部表现为 `sync_failed`。逐项核对：`PGPASSWORD` 非空、`PGHOST` 与 `TRADINGBOT_HOST` 逐字符一致、`PGSSLMODE=verify-full`、DNS 与端口、CA 链（必要时 `PGSSLROOTCERT`）、libpq 可加载；存在其他 `PG*` 变量即被拒绝 | 只读修正环境变量或证书，再重跑同一命令 | 不要降级为 `require`/`prefer`，不要改用连接池地址；Supabase CLI 的管理令牌不能当数据库密码；不要打印连接串或密码 |
 | 远端拒收（`event id conflict`、`snapshot revision conflict`、`unsupported * field`、`nested fields are not allowed`、`invalid snapshot`、`quarantined event cannot be republished`、违反 `portfolio_execution_identity_unique`） | 整批回滚，本地游标不推进；`settings` 白名单、事件内容、隔离表三处只读比对 | 按白名单修 `publication.json` 或采集产出；内容冲突说明同一 event ID 被喂了不同内容，核对 outbox 与密钥后人工判断；隔离命中说明该事件已被撤回或重复，保持隔离 | 不改远端白名单去迁就本地，不删隔离行「解锁」重发，不给冲突事件换一个新 ID 重发 |
@@ -34,15 +38,15 @@
 
 **现象**：远端 `portfolio_publication.events` 中，14 条 `execution` 事件（`seq` 50–63）是同一批成交的第二次写入，`published_at` 集中在同一秒（`2026-11-04T12:30:04Z`）。当时库上没有唯一索引，`publish()` 只按 `event_id` 判等，换了密钥或身份派生后 event ID 全变，于是同一笔成交以新 event ID 又插了一遍。
 
-**判定证据**：私有目录中的已移除行备份 `duplicate-events-20261103-20261105000417.json` 恰好 14 行，`kind=execution`，`seq` 50–63；这 14 行的 `payload.execution_id` 互不相同，说明重复发生在事件伪名层（换密钥或换身份派生后重放），而不是同一 ID 的重复提交。远端 `quarantined_events` 保留这些行，`events` 中已无对应 `seq`。备份只含被移除的行，不含被重复的原行；要逐条确认对应关系，需用同源时间与内容比对远端仍保留的事件。
+**判定证据**：私有目录中的已移除行备份 `duplicate-events-20261103-20261105000417.json` 恰好 14 行，`kind=execution`，`seq` 50–63；这 14 行的 `payload.execution_id` 互不相同，说明重复发生在事件伪名层（换密钥或换身份派生后重放），而不是同一 ID 的重复提交。据记录，远端 `quarantined_events` 保留了这些行、`events` 中已无对应 `seq`——**该远端现状未核验**，须只读查询确认。备份只含被移除的行，不含被重复的原行；要逐条确认对应关系，需用同源时间与内容比对远端仍保留的事件。
 
 **恢复步骤**（按顺序，全部先备份）：
 
 1. 只读备份私有 SQLite、密钥与配置，验证可读。
 2. 把重复行从 `events` 迁入 `quarantined_events`（保留 `seq`、`event_id`、`kind`、`source_time`、`payload`、`published_at`，并写 `reason`），不改写其余事件。
-3. 以 owner 身份执行 `scripts/portfolio_idempotency_migration.sql`：它加部分唯一索引 `portfolio_execution_identity_unique`（`kind='execution'` 上的 `payload->>'execution_id'`）与触发器 `reject_quarantined_event`。
-4. 之后同一 `execution_id` 或同一 `event_id` 只要在隔离表中，任何写入都会被拒（`quarantined event cannot be republished`）；再发布同内容只会按 event ID 幂等返回原 `seq`。
+3. 以 owner 身份执行 `scripts/portfolio_idempotency_migration.sql`（分支 `integration/portfolio-sync` 上的文件，`main` 无此文件）：它加部分唯一索引 `portfolio_execution_identity_unique`（`kind='execution'` 上的 `payload->>'execution_id'`）与触发器 `reject_quarantined_event`。索引与隔离表在远端是否已部署**未核验**，执行前先只读确认现状。
+4. 之后同一 `execution_id` 或同一 `event_id` 只要在隔离表中，任何写入都会被拒（`quarantined event cannot be republished`）；再发布同内容只会按 event ID 幂等返回原 `seq`。该行为来自 `scripts/portfolio_publication.sql` 的实现与测试，不含远端部署状态。
 
 **不可越过什么**：不要删除隔离行来让重发通过；不要改 `settings.publication_domain` 或重绑账户域；不要把本地 outbox 序号与远端 `seq` 直接比较——两者是不同序列，数量相等不构成同步成功的证据；不要用「重放一遍看看」来验证修复，重放产生的是新 event ID，只会再造一次重复（这正是本次事故的成因）。
 
-**遗留边界**：`--emit-sql` 渲染的是 outbox 中 seq 最小的前 100 行、且不读本地游标，所以手工通道与直连通道不能混着当「增量」用；发生过手工发布后，先用直连跑到 `processed=0` 让游标与远端对齐，再继续日常增量。
+**遗留边界**：`--emit-sql` 渲染的是 outbox 中 seq 最小的前 100 行（不读 `portfolio_sync_state`，也不推进游标），所以手工通道与直连通道不能混着当「增量」用；发生过手工发布后，先用直连跑到 `processed=0` 让游标与远端对齐，再继续日常增量。
