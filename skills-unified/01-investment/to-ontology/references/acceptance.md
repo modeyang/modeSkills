@@ -23,6 +23,34 @@ uv run --with pyyaml python -m ontology.cli build "${TMPDIR:-/tmp}/pcb-industry"
 
 验收时同时确认：`validate` 和 `build` 成功，`coverage` 无校验错误；HTML 离线打开、节点及缺口可见；逐项状态和缺口与来源一致；低置信度边在图上显示为虚线，关系详情用箭头方向加语义说明，公司业务显示「未核验」等中文状态徽标。低置信度、中置信度与校验通过都不等于已核验；构建成功、覆盖率或颜色都不是事实核验。
 
+## 结构查询与交换格式
+
+在技能目录运行，标准输出可重定向到文件：
+
+```sh
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --downstream --depth 2 --json
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --upstream --json
+python3 -m ontology.cli query examples/pcb-industry --stage mature --json
+python3 -m ontology.cli query examples/pcb-industry --theses --json
+python3 -m ontology.cli query examples/pcb-industry --node pcb.materials.copper_foil --pure-plays --json
+python3 -m ontology.cli simulate-shock examples/pcb-industry --node pcb.materials.copper_foil --depth 2 --json
+python3 -m ontology.cli export examples/pcb-industry --format networkx > graph.json
+python3 -m ontology.cli export examples/pcb-industry --format graphml > graph.graphml
+python3 -m ontology.cli export examples/pcb-industry --format jsonl > triples.jsonl
+```
+
+所有查询均输出 JSON；`--json` 明确机器可读模式。供给方向只使用 `feeds`、`processed_into` 的原方向及 `uses` 的反方向；上游查询反转上述方向。竞争、替代、相邻关系不参与遍历。`nodes` 不含 `origin`，`distance` 是最短边数；`relations` 包含全部最短路径上的关系（包括平行边），保留原始 `from`/`to`，另用 `traversal_from`、`traversal_to` 和 `traversal_direction` 标记实际行进方向。环不重复展开，回边及非最短路径不输出。结合 `--stage` 时，保留匹配节点及其全部最短路径的中间节点和关系；起点由 `origin` 表示，因此关系不会悬空。无方向时阶段只筛选节点。冲击公司包含起点及可达节点的业务 exposure；PCB 草图没有公司，结果为空。结构可达不证明价格或利润传导、公司受损，也不构成投资建议。
+
+`--pure-plays` 明确标记未量化、无法按纯度排序；公司按 ID 和业务 ID 列示，与 direct/adjacent 无关，不推测纯度或收入占比。
+
+三种格式均保存节点、原始关系、公司与业务 exposure，包括相对 evidence 路径；不包含证据文件内容，恢复引用需保留原本体目录中的证据文件。导出会启发式检查记录中的本机绝对路径，并拒绝检测到的路径。多重边不合并。格式和恢复：
+
+- `networkx` 是 NetworkX **3.6** node-link JSON，边数组名为 `edges`；`nx.node_link_graph(json.load(f))` 默认恢复有向多重图，图属性 `companies` 为公司列表。每条边的 `ontology_edge` 保存完整原始边（含 `from`/`to`），其他边属性可直接使用。
+- `graphml` 用 `nx.read_graphml(path, force_multigraph=True)` 恢复有向多重图；节点、边的 `data_json` 和图属性 `companies_json` 分别用 `json.loads` 恢复原始记录，`relation` 可直接用于图算法。GraphML 属性是字符串，需显式解析 JSON。
+- `jsonl` 依次输出 `type` 为 `node`、`edge`、`company` 的记录：节点和公司原始记录在 `data`，边三元组及完整原始边在 `subject`、`predicate`、`object`、`attributes`。可据此重建图；JSONL 本身不是 NetworkX node-link 格式，边界声明写入标准错误。
+
+导出和查询先执行完整校验；错误写标准错误并非零退出，不输出部分图。
+
 ## 覆盖清单（`coverage --json`）
 
 ```sh
@@ -85,3 +113,5 @@ git diff --check
 ```
 
 以上命令全部通过，才算本轮本体工作完成；`coverage` 里的缺口可以存在，但必须被显式记录，不得用「图谱看起来完整」代替。
+
+`query --theses` 无需 `--node`，输出已声明的假说；未声明时返回空列表。`critical_path` 仅是用户声明的节点顺序，未经边连通或因果验证。导出路径检查是启发式的：只覆盖已知宿主根目录、盘符和 UNC 形态，可判别的正常业务文本不拦截；但无法判别的路径字符串（包括未知根目录、拼接或编码后的路径）不能保证被识别，因此不构成全面泄漏防护，敏感信息仍需在写入本体前移除。

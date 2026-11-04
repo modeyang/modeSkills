@@ -12,7 +12,7 @@
     names.push(company.name.toLocaleLowerCase(), (company.ticker || '').toLocaleLowerCase());
     nodeCompanyNames.set(exposure.node, names);
   }));
-  let segment = '', relation = '', selected = '', zoom = 1;
+  let segment = '', relation = '', stage = '', selected = '', zoom = 1;
   const label = id => nodes.get(id)?.name || id;
   // Confidence is a claim about the relation, never a verification result.
   const confidenceLabels = {high: '高置信度', medium: '中置信度', low: '低置信度'};
@@ -32,6 +32,13 @@
       confidence.className = `confidence ${edge.confidence}`;
       confidence.textContent = confidenceLabel(edge.confidence);
       p.append(`${label(edge.from)} → ${label(edge.to)}：${relationText(edge.relation)} · `, confidence);
+      // A substitute edge carries an observable trigger, not a forecast.
+      if (edge.relation === 'substitute_for' && edge.tipping_point) {
+        const tipping = document.createElement('span');
+        tipping.className = 'alignment';
+        tipping.textContent = ` · 替代临界条件：${edge.tipping_point}`;
+        p.append(tipping);
+      }
       panel.append(p);
     });
   }
@@ -51,6 +58,11 @@
   }
   const segmentButtons = filters($('segment-filters'), graph.segments, () => segment, value => segment = value);
   const relationButtons = filters($('relation-filters'), [...new Set(graph.edges.map(edge => edge.relation))].map(id => ({id, label: relationText(id)})), () => relation, value => relation = value);
+  // Undeclared stages are a real category: they appear as 未知 and stay visible by default.
+  const stageItems = [...new Set(graph.nodes.map(node => node.stage).filter(Boolean))]
+    .map(id => ({id, label: graph.stageLabels?.[id] || id}));
+  if (graph.nodes.some(node => !node.stage)) stageItems.push({id: 'unknown', label: '阶段未知'});
+  const stageButtons = filters($('stage-filters'), stageItems, () => stage, value => stage = value);
 
   function details() {
     const panel = $('details');
@@ -76,6 +88,8 @@
     addRelations(panel, '从此节点出发的关系', outgoing);
     add('卡点', node.bottleneck);
     add('Facet', node.facets.map(id => graph.facets.find(facet => facet.id === id)?.label || id).join('、'));
+    add('生命周期阶段', node.stage ? (graph.stageLabels?.[node.stage] || node.stage) : '未知（未填写）');
+    add('全球锚点', node.global_benchmark || '未知（未填写）');
     const exposures = graph.companies.flatMap(company => company.exposures.filter(exposure => exposure.node === node.id).map(exposure => ({company, exposure})));
     if (!exposures.length) { add('公司覆盖缺口', '暂无公司业务映射'); return; }
     const heading = document.createElement('h3'); heading.textContent = '公司业务'; panel.append(heading);
@@ -89,6 +103,12 @@
       status.textContent = verificationLabels[exposure.verification_status] || exposure.verification_status;
       status.title = exposure.verification_status;
       p.append(badge, status, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of} `));
+      if (exposure.global_alignment) {
+        const alignment = document.createElement('span');
+        alignment.className = 'badge alignment';
+        alignment.textContent = `全球对齐：${graph.alignmentLabels?.[exposure.global_alignment] || exposure.global_alignment} `;
+        p.append(alignment);
+      }
       exposure.evidence.forEach((path, i) => {
         const link = document.createElement('a'); link.href = path; link.textContent = `证据 ${i + 1}`; p.append(link, ' ');
       });
@@ -100,6 +120,7 @@
     const matchingEdges = graph.edges.filter(edge => !relation || edge.relation === relation);
     const visible = new Set(graph.nodes.filter(node =>
       (!segment || node.segment === segment) &&
+      (!stage || (stage === 'unknown' ? !node.stage : node.stage === stage)) &&
       (!query || node.id.toLocaleLowerCase().includes(query) || node.name.toLocaleLowerCase().includes(query)
         || (nodeCompanyNames.get(node.id) || []).some(name => name.includes(query))) &&
       (!relation || matchingEdges.some(edge => edge.from === node.id || edge.to === node.id))
@@ -114,7 +135,7 @@
     });
     paths.forEach((path, i) => { const edge = graph.edges[i]; path.style.display = matchingEdges.includes(edge) && visible.has(edge.from) && visible.has(edge.to) ? '' : 'none'; });
     $('empty-state').hidden = visible.size !== 0;
-    segmentButtons(); relationButtons(); details();
+    segmentButtons(); relationButtons(); stageButtons(); details();
     $('graph-svg').style.width = `${zoom * 100}%`;
     // Render at natural size so the company column stays legible; the container scrolls instead.
     const natural = Number($('graph-svg').dataset.naturalWidth) || 1000;
@@ -148,7 +169,7 @@
   $('search').addEventListener('input', render);
   $('zoom-in').addEventListener('click', () => { zoom = Math.min(2, zoom + 0.25); render(); });
   $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.5, zoom - 0.25); render(); });
-  $('reset').addEventListener('click', () => { $('search').value = ''; segment = ''; relation = ''; zoom = 1; select(''); });
+  $('reset').addEventListener('click', () => { $('search').value = ''; segment = ''; relation = ''; stage = ''; zoom = 1; select(''); });
   window.addEventListener('hashchange', restore);
   window.addEventListener('popstate', restore);
   restore();

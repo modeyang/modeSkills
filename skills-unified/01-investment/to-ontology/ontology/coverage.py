@@ -1,7 +1,7 @@
 """Report coverage gaps using the same inputs and validation as the builder."""
 
 KEYS = ('unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-        'invalidEvidence', 'unmigratedCards', 'errors')
+        'invalidEvidence', 'unmigratedCards', 'missingTippingPoints', 'errors')
 
 
 def coverage(data, errors):
@@ -37,6 +37,11 @@ def coverage(data, errors):
         # A node or edge without evidence is a source gap, never a silent pass.
         node_gaps = [n['id'] for n in nodes if isinstance(n, dict)
                      and isinstance(n.get('id'), str) and not n.get('evidence')]
+    result['missingTippingPoints'] = [
+        {'index': i, 'from': e.get('from'), 'to': e.get('to')}
+        for i, e in enumerate(data['edges']) if isinstance(e, dict)
+        and e.get('relation') == 'substitute_for' and e.get('tipping_point') is None
+    ]
     edge_gaps = [{'from': e.get('from'), 'to': e.get('to'), 'relation': e.get('relation')}
                  for e in data['edges'] if isinstance(e, dict) and not e.get('evidence')]
     return {**result, 'missingEvidence': {'nodeCount': len(node_gaps), 'edgeCount': len(edge_gaps),

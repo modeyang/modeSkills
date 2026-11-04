@@ -70,4 +70,6 @@ INVESTRAG 知识库里已有一套旧 PCB 本体（`02_knowledge/concepts/concep
 
 完成来源审计后，按 [references/acceptance.md](../../references/acceptance.md) 的三态（已核验 / 未核验 / 来源缺失）逐项更新，并同时更新本表的缺口与后续行动。不要把 `verification_status` 字段或 `validate` 通过当作核验结果。
 
+钻孔替代边没有可追溯依据确定临界条件，因此 `tipping_point` 未填写，属于未知，coverage 会报告该缺口。
+
 本示例的节点与边都没有填写 `evidence` 路径，`coverage` 的 `missingEvidence` 会显式报告缺证的节点数与边数（当前为 20 个节点、17 条边）；缺证不是通过，补证后该计数才会下降。

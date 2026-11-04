@@ -8,6 +8,19 @@
 
 问题写进 `concept.md` 的正文，节点只在能服务某个问题时才建。
 
+可在 `ontology.yaml` 的可选 `theses` 列表中记录可证伪假说：
+
+```yaml
+theses:
+  - id: supply-constraint
+    statement: 某环节供给约束可能影响后续环节
+    critical_path: [demo.sense.vision, demo.compute.controller]
+    key_drivers: [交付周期]
+    falsification_triggers: [交付周期持续恢复正常]
+```
+
+每个假说的 id 必须唯一且为小写 slug；陈述、关键路径、驱动因素和证伪条件均不能为空，路径节点必须已声明。路径仅记录研究者的假说，不验证边的连接、因果或来源。
+
 ## 2. 来源审计
 
 来源、抽取、知识、判断四层分开，不把模型推断写成来源事实。
@@ -84,7 +97,11 @@ facets:
 
 节点和边可选 `evidence` 字段，写本体内相对来源路径，校验与公司卡同级（必须存在、不得绝对路径或越界）。没有证据时 `coverage` 的 `missingEvidence` 会显式报缺证节点/边数量；有路径也不代表来源已支持该 claim。
 
-拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
+节点可选 `stage`：`R&D`、`0_to_1`、`1_to_10`、`mature`、`declining`，表示技术生命周期阶段；未填写即未知，不推定成熟。节点也可选 `global_benchmark`（非空字符串），记录海外领跑者或标准制定者名称，允许非上市公司；它是研究锚点，仍需来源支持。
+
+`substitute_for` 边可填写非空字符串 `tipping_point`，描述有依据的可观测替代触发条件；它不是对替代时间或结果的预测。缺失或 `null` 表示未知，校验和构建仍可通过，coverage、CLI 和 HTML 会按边序号及两端节点提示缺口；空白或其他类型会报错。其他关系无需此字段。
+
+查询和冲击推演按供给方向遍历：`feeds`、`processed_into` 沿原箭头，`uses` 反向；上游查询反转上述方向。竞争、替代和相邻关系不参与遍历。冲击的关联公司包括起点及可达节点的 exposure，不代表受损；结构可达不证明价格或利润传导。
 
 ## 8. 业务级 Exposure
 
@@ -101,6 +118,7 @@ facets:
 | `evidence` | 本体内相对路径 | 必须存在；不接受越界与绝对路径 |
 | `as_of` | ISO 日期 | 证据对应的时点，不是录入日期 |
 | `verification_status` | unverified / verified / disputed / outdated | 单一非权威来源只能 unverified |
+| `global_alignment` | 可选 `global_supply_chain` / `domestic_substitution` | 分别表示切入海外龙头供应链或对标国产替代；未填写即未知，不自动推断 |
 
 `direct` 判据：公司公告、财报、招股书或产品页能指到该业务产出该节点产品，且收入或产能可归属。
 `adjacent` 判据：同一技术、同一客户或同一产线延伸，但没有独立收入归属证据。
@@ -146,3 +164,5 @@ facets:
    构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
 参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 则是无来源、无公司卡的真实主题草图。
+
+使用 `query <ontology_dir> --theses [--json]` 查看假说；`critical_path` 仅为用户声明的节点顺序，校验只确认节点存在，未验证边连通或因果关系。
