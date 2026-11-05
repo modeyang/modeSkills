@@ -49,7 +49,7 @@ class KeyShapeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
         self.db = self.path / 'ledger.sqlite'
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE publication_outbox (seq INTEGER PRIMARY KEY, record TEXT NOT NULL)')
             db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(self.RECORD),))
         os.chmod(self.db, 0o600)
@@ -113,7 +113,7 @@ class EmitTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
         self.db = self.path / 'ledger.sqlite'
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE publication_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT NOT NULL)')
         os.chmod(self.db, 0o600)
         self.key = self.path / 'key'
@@ -131,7 +131,7 @@ class EmitTest(unittest.TestCase):
                 'execution':{'code':'%06d' % index}}
 
     def fill(self, count):
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.executemany('INSERT INTO publication_outbox(record) VALUES (?)', [(json.dumps(self.record(i)),) for i in range(1, count + 1)])
 
     def emit(self, out):
@@ -144,7 +144,7 @@ class EmitTest(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(json.loads(first.stdout)['emitted'], 100)
         self.assertIn('"code":"000001"', self.out.read_text())
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL, input_fingerprint TEXT)')
             fingerprint = hmac.new(b'k' * 32, json.dumps(['portfolio-sync-input', json.loads(self.config.read_text())], sort_keys=True).encode(), hashlib.sha256).hexdigest()
             db.execute('INSERT INTO portfolio_sync_state VALUES (1,100,?,?)', ('f' * 64, fingerprint))
@@ -159,7 +159,7 @@ class EmitTest(unittest.TestCase):
 
     def test_export_refuses_changed_fingerprint_before_writing(self):
         self.fill(1)
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY, cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL)')
             db.execute('INSERT INTO portfolio_sync_state VALUES (1, 0, ?)', ('f' * 64,))
         result = self.emit(self.out)
@@ -182,6 +182,30 @@ class EmitTest(unittest.TestCase):
                 module.emit_sql(self.db, self.key, self.config, missing)
         self.assertEqual(self.out.read_text(), '-- previous render\n')
         self.assertFalse(missing.exists())
+
+    def test_output_hardlinks_cannot_destroy_inputs(self):
+        self.fill(1)
+        for source in (self.db, self.key, self.config):
+            with self.subTest(source=source.name):
+                before = source.read_bytes()
+                link = self.path / ('hardlink-' + source.name)
+                os.link(source, link)
+                self.assertNotEqual(self.emit(link).returncode, 0)
+                self.assertEqual(source.read_bytes(), before)
+
+    def test_write_failure_preserves_previous_output(self):
+        spec = importlib.util.spec_from_file_location('sync_write', SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.fill(1)
+        self.out.write_text('-- previous\n')
+        os.chmod(self.out, 0o600)
+        for operation in ('fsync', 'replace'):
+            with self.subTest(operation=operation), patch.object(module.os, operation, side_effect=OSError('write failed')):
+                with self.assertRaises(OSError):
+                    module.emit_sql(self.db, self.key, self.config, self.out)
+                self.assertEqual(self.out.read_text(), '-- previous\n')
+                self.assertEqual(list(self.path.glob('.portfolio-sql-*')), [])
 
     def test_emit_output_path_must_be_private_outside_git_and_distinct(self):
         self.fill(1)
@@ -209,7 +233,7 @@ class EmitTest(unittest.TestCase):
         self.assertNotEqual(self.emit(loose).returncode, 0)
         self.assertEqual(loose.read_text(), '-- keep\n')
         self.assertNotEqual(self.emit(self.db).returncode, 0)
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM publication_outbox').fetchone()[0], 1)
 
 
@@ -227,7 +251,7 @@ class SyncTest(unittest.TestCase):
         subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', str(ROOT / 'scripts/portfolio_publication.sql')], env=self.env, check=True, stdout=subprocess.DEVNULL)
         self.sql("UPDATE portfolio_publication.settings SET position_fields=ARRAY['code','quantity'], execution_fields=ARRAY['code','quantity'];")
         self.db = self.path / 'ledger.sqlite'
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE publication_outbox (seq INTEGER PRIMARY KEY, record TEXT NOT NULL)')
         os.chmod(self.db, 0o600)
         self.key = self.path / 'key'
@@ -244,12 +268,51 @@ class SyncTest(unittest.TestCase):
         return subprocess.run(['python3', '-c', "import importlib.util,sys; s=importlib.util.spec_from_file_location('sync',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.sync(*sys.argv[2:5], test_socket=sys.argv[5])", str(SYNC), str(self.db), str(self.key), str(self.config), str(self.path)], env=self.env, text=True, capture_output=True)
 
     def insert(self, record):
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record),))
+
+    def test_verified_acknowledgement_advances_batches_without_password(self):
+        for i in range(101):
+            self.insert(EmitTest.record(self, i + 1))
+        output = self.path / 'batch.sql'
+        command = ['python3', str(SYNC), '--db', str(self.db), '--key', str(self.key), '--config', str(self.config), '--emit-sql', str(output)]
+        ack = ['python3', '-c', "import importlib.util,sys; s=importlib.util.spec_from_file_location('sync',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.acknowledge(*sys.argv[2:6], test_socket=sys.argv[6])", str(SYNC), str(self.db), str(self.key), str(self.config), str(output), str(self.path)]
+        env = dict(self.env)
+        env.pop('PGPASSWORD')
+        self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        original = output.read_text()
+        output.write_text(original + '-- forged acknowledgement\n')
+        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        output.write_text(original)
+        self.assertEqual(subprocess.run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-f', str(output)], env=env, capture_output=True).returncode, 0)
+        self.sql("UPDATE portfolio_publication.events SET payload = payload || '{\"code\":\"999999\"}'::jsonb WHERE seq=1")
+        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        self.sql("UPDATE portfolio_publication.events SET payload = payload || '{\"code\":\"000001\"}'::jsonb WHERE seq=1")
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY, cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL, input_fingerprint TEXT, ack_batch TEXT)')
+            db.execute("CREATE TRIGGER reject_ack BEFORE INSERT ON portfolio_sync_state BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute('SELECT count(*) FROM portfolio_sync_state').fetchone()[0], 0)
+            db.execute('DROP TRIGGER reject_ack')
+        self.assertEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 100)
+        self.assertEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        wrong_target = dict(env, PGUSER='other')
+        self.assertNotEqual(subprocess.run(ack, env=wrong_target, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        self.assertIn('000101', output.read_text())
+        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-f', str(output)], env=env, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 101)
 
     def test_target_and_cursor_are_fail_closed(self):
         self.assertEqual(self.run_sync().returncode, 0)
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             before = db.execute('SELECT * FROM portfolio_sync_state').fetchone()
         self.env['PGPORT'] = '55441'
         self.assertNotEqual(self.run_sync().returncode, 0)
@@ -259,7 +322,7 @@ class SyncTest(unittest.TestCase):
         del self.env['PGHOSTADDR']
         self.env['PGHOST'] = 'example.invalid'
         self.assertNotEqual(self.run_sync().returncode, 0)
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute('SELECT * FROM portfolio_sync_state').fetchone(), before)
         self.env['PGHOST'] = str(self.path)
         self.key.write_bytes(b'x' * 32)
@@ -380,7 +443,7 @@ class SyncTest(unittest.TestCase):
         account['manual'][0]['manual_id'] = 'b'
         self.assertEqual(collect()[1]['reason'], 'publication_account_mismatch')
         other_db = self.path / 'other.sqlite'
-        with sqlite3.connect(other_db) as other:
+        with contextlib.closing(sqlite3.connect(other_db)) as other, other:
             other.execute('CREATE TABLE publication_outbox (seq INTEGER PRIMARY KEY, record TEXT NOT NULL)')
             record = {'kind':'snapshot','source_id':'s','account_id':'b','revision':1,'source_time':'2026-01-01T00:00:00Z','fetched_at':'2026-01-01T00:00:00Z','proof':{'evidence_sha256':'a'*64,'provenance':'observed','date_confirmed':True,'complete':True},'positions':[]}
             other.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record),))
@@ -421,7 +484,7 @@ class SyncTest(unittest.TestCase):
         self.key.write_bytes(b'x' * 32)
         self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
         self.assertFalse(output.exists())
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 1)
 
     def test_emit_sql_is_offline_deterministic_and_executable(self):
@@ -493,7 +556,7 @@ class SyncTest(unittest.TestCase):
         self.insert({'kind':'execution', 'source_id':'t1', 'account_id':'a', 'revision':1, 'source_time':'2026-11-02T01:00:00Z', 'fetched_at':'2026-11-02T02:00:00Z', 'proof':{'evidence_sha256':'a' * 64,'stable_unique_execution_id':True,'complete':True}, 'execution':{'code':'000001'}})
         self.assertEqual(self.run_sync().returncode, 0)
         # Model a crash after PostgreSQL commit and before the SQLite acknowledgement.
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('DELETE FROM portfolio_sync_state')
         self.assertEqual(self.run_sync().returncode, 0)
         self.assertEqual(self.sql('SET ROLE portfolio_reader; SELECT count(*) FROM portfolio_publication.changes(0,100);'), '1')
@@ -504,7 +567,7 @@ class SyncTest(unittest.TestCase):
             proof['evidence_sha256'] = 'a' * 64
             self.insert({'kind':'snapshot', 'source_id':'s', 'account_id':'a', 'revision':1, 'source_time':'2026-10-29T01:00:00Z', 'fetched_at':'2026-11-02T02:00:00Z', 'proof':proof, 'positions':[]})
             self.assertNotEqual(self.run_sync().returncode, 0)
-            with sqlite3.connect(self.db) as db:
+            with contextlib.closing(sqlite3.connect(self.db)) as db, db:
                 db.execute('DELETE FROM publication_outbox')
         self.assertEqual(self.sql('SET ROLE portfolio_reader; SELECT count(*) FROM portfolio_publication.changes(0,100);'), '0')
 

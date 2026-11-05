@@ -118,6 +118,17 @@ print(json.dumps({'ok':True, 'data':{'status':200, 'body':body}}))
                 result = module.collect(db, selected_account='42')
             self.assertEqual(result, 0, output.getvalue())
 
+    def test_json_numeric_account_identifiers_are_validated(self):
+        spec = importlib.util.spec_from_file_location('collector_json_numbers', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for raw, expected in [('42', '42'), ('0', '0'), ('1.0', None), ('1e2', None),
+                              ('-1', None), ('9007199254740992', None), ('true', None),
+                              (json.dumps("x';alert(1)//"), None), ('"safe-1"', 'safe-1')]:
+            with self.subTest(raw=raw):
+                row = json.loads('{"manualid":' + raw + '}', parse_int=module.JsonNumber, parse_float=module.JsonNumber)
+                self.assertEqual(module.account_identity('manual', row), expected)
+
     def test_selected_account_milliseconds_and_zero_positions(self):
         spec = importlib.util.spec_from_file_location('portfolio_collector', SCRIPT)
         assert spec is not None and spec.loader is not None
@@ -641,7 +652,7 @@ if (form.get('page') !== '2' || form.get('count') !== '200' || form.get('manual_
             command('import-holdings', str(source))
             self.assertEqual(command('latest')['snapshots'], [])
             # Simulate previously stored snapshots, including a legacy misclassification.
-            with sqlite3.connect(db) as conn:
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
                 def insert(table, item, index):
                     payload = json.dumps(item)
                     if table == 'imported':

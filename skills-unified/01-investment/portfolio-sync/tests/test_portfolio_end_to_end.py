@@ -224,7 +224,7 @@ class AcceptanceTest(unittest.TestCase):
                 self.assertEqual(json.loads(run.stdout)['reason'], expected)
                 self.assertNotIn('adapter_unavailable_or_upstream_error', run.stdout + run.stderr)
                 self.assertEqual(stat.S_IMODE((directory / 'portfolio.sqlite').stat().st_mode), 0o600)
-                with sqlite3.connect(directory / 'portfolio.sqlite') as db:
+                with contextlib.closing(sqlite3.connect(directory / 'portfolio.sqlite')) as db, db:
                     self.assertEqual(db.execute('SELECT count(*) FROM publication_outbox').fetchone()[0], 0)
                     self.assertEqual(db.execute('SELECT count(*) FROM observed_snapshots').fetchone()[0], 0)
                 emitted, out = self.emit(directory)

@@ -33,10 +33,14 @@ python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --emit-sql "$PORTFOLIO_SQL"
 # 确认当前 linked 项目为预期目标后：
 supabase db query --linked -f "$PORTFOLIO_SQL"
+# 独立只读验证目标与该文件对应的完整批次，再原子推进本地游标：
+python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --acknowledge "$PORTFOLIO_SQL"
 rm -f "$PORTFOLIO_SQL"
 ```
 
-整个文件须同一次执行、同一事务，不能拆开；SQL 是明文 payload 的私有副本。导出读取并校验游标对应的密钥与配置指纹但不推进游标，因此反复导出得到同一批，超过 100 行时需直连成功推进后才能导出后续批次。旧版本地状态没有输入指纹时，导出需要设置与原直连一致的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `PGSSLMODE` 以验证原指纹，无需密码或联网；下一次成功直连后写入输入指纹。执行后只读核验目标、域、事件和 `current_snapshot()`；导出成功不证明远端提交。不得现场改 link 或远端域来绕过目标验证。匿名读取是否开放及实际远端部署状态须现场核实。
+整个文件须同一次执行、同一事务，不能拆开；SQL 是明文 payload 的私有副本。导出本身不推进游标；`--acknowledge` 重新生成当前批次并与文件逐字节比较，通过独立的只读连接验证目标域及每个事件的 ID、类型、时间和完整 payload，成功后在同一个 SQLite 事务中更新游标、目标指纹和批次摘要。同一已确认文件重试为无操作；确认失败时保留文件并重试，成功后再导出下一批。输出文件原子替换，写入失败时旧文件可能仍存在，不得执行失败命令留下的旧文件。
+
+确认连接需要准确的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGSSLMODE=verify-full`，以及 libpq 可使用的认证（例如安全配置的 `.pgpass`）；不要求环境变量 `PGPASSWORD`。数据库角色必须有读取 `portfolio_publication.settings` 和 `events` 的权限，现有 `service_role` 默认没有表读取权限。linked CLI 本身不能为此只读连接提供可验证的确认；如果无法获得独立只读连接或权限，就不能安全推进游标，须保持同一批并寻求合适的认证和授权，不得手改游标。旧版本地状态没有输入指纹时，导出需要设置与原直连一致的连接参数以验证原指纹。两库无法原子提交：远端已提交而本地未更新时，重复执行同一文件并确认是幂等的。执行后还应只读核验 `current_snapshot()`；不得更改 link 或远端域绕过目标验证。
 
 ## 合成测试
 

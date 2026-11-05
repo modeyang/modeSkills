@@ -48,7 +48,8 @@ def connect(path):
     finally:
         os.close(fd)
     db = sqlite3.connect(path)
-    db.executescript('''
+    try:
+        db.executescript('''
     CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, fetched_at TEXT NOT NULL, status TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS staged(run_id INTEGER NOT NULL, kind TEXT NOT NULL, account TEXT, payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS imported(hash TEXT PRIMARY KEY, source TEXT NOT NULL, date TEXT NOT NULL, account TEXT NOT NULL, payload TEXT NOT NULL);
@@ -59,6 +60,9 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS snapshot_publication(account TEXT NOT NULL, source_time TEXT NOT NULL, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, PRIMARY KEY(account, source_time));
     CREATE TABLE IF NOT EXISTS trade_publication(account TEXT NOT NULL, history_id TEXT NOT NULL, PRIMARY KEY(account, history_id));
     ''')
+    except sqlite3.Error:
+        db.close()
+        raise
     return db
 
 
@@ -67,7 +71,7 @@ def opencli_failure(proc):
         code = json.loads(proc.stdout)['error']['code']
     except (ValueError, KeyError, TypeError):
         code = None
-    return OPENCLI_REASONS.get(code) or EXIT_REASONS.get(proc.returncode, 'adapter_failed')
+    return (OPENCLI_REASONS.get(code) if isinstance(code, str) else None) or EXIT_REASONS.get(proc.returncode, 'adapter_failed')
 
 
 def fetch_raw(kind, account=0, page=1):
@@ -228,7 +232,9 @@ def bind_account(db, accounts):
 def account_identity(kind, row):
     fields = ('manual_id', 'manualid') if kind == 'manual' else ('fund_key', 'fundid', 'custid', 'manual_id')
     value = next((row[k] for k in fields if row.get(k) is not None and row[k] != ''), None)
-    if type(value) is int and 0 <= value <= 9007199254740991:
+    if type(value) is JsonNumber:
+        value = str(value) if re.fullmatch(r'(?:0|[1-9][0-9]{0,15})', value) and int(value) <= 9007199254740991 else None
+    elif type(value) is int and 0 <= value <= 9007199254740991:
         value = str(value)
     return value if type(value) is str and re.fullmatch(r'[A-Za-z0-9_.-]+', value) else None
 
@@ -500,6 +506,7 @@ def main():
         parser.error('--preview and --enqueue are mutually exclusive')
     if args.cmd == 'trades' and args.start > args.end:
         parser.error('start must not be later than end')
+    db = None
     try:
         os.umask(0o077)
         db = connect(args.db)
@@ -567,6 +574,9 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         print('collector error: check private database path and permissions', file=sys.stderr)
         return 1
+    finally:
+        if db is not None:
+            db.close()
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -206,7 +207,10 @@ def stored_cursor(db, key, config):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_sync_state'").fetchone():
         return 0
     columns = {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}
-    row = db.execute('SELECT cursor,fingerprint' + (',input_fingerprint' if 'input_fingerprint' in columns else '') + ' FROM portfolio_sync_state WHERE singleton=1').fetchone()
+    if 'input_fingerprint' in columns:
+        row = db.execute('SELECT cursor,fingerprint,input_fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
+    else:
+        row = db.execute('SELECT cursor,fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
     if not row:
         return 0
     if len(row) == 3 and row[2]:
@@ -223,17 +227,25 @@ def stored_cursor(db, key, config):
 def emit_sql(db_path, key_path, config_path, out_path):
     db_path, key_path, config_path = map(private_file, (db_path, key_path, config_path))
     out_path = private_output(out_path)
-    if out_path.resolve() in {path.resolve() for path in (db_path, key_path, config_path)}:
+    if out_path.resolve() in {path.resolve() for path in (db_path, key_path, config_path)} or (
+        out_path.exists() and any(os.path.samefile(out_path, path) for path in (db_path, key_path, config_path))
+    ):
         raise ValueError('output must differ from inputs')
     key, config = secret_file(key_path), config_file(config_path)
     with closing(sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)) as db:
         _, events, domain = pending(db, key, config, stored_cursor(db, key, config))
     # Render first: a failed render must never leave an empty file that psql -f executes with exit 0.
     content = render_sql(events, domain)
-    handle = os.fdopen(os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w')
-    with handle:
-        os.fchmod(handle.fileno(), 0o600)
-        handle.write(content)
+    fd, temporary = tempfile.mkstemp(prefix='.portfolio-sql-', dir=out_path.parent)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, out_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     return len(events)
 
 
@@ -261,8 +273,8 @@ def connection_target(test_socket=None):
     return host, port, database, user, mode
 
 
-def publish(events, domain, target):
-    if not os.environ.get('PGPASSWORD'):
+def publish(events, domain, target, *, verify_only=False):
+    if not verify_only and not os.environ.get('PGPASSWORD'):
         raise ValueError('explicit credentials required')
     library = ctypes.util.find_library('pq')
     if not library:
@@ -280,7 +292,7 @@ def publish(events, domain, target):
     pq.PQconnectdbParams.restype = ctypes.c_void_p
     host, port, database, user, mode = target
     names = (ctypes.c_char_p * 9)(b'host', b'port', b'dbname', b'user', b'sslmode', b'gssencmode', b'connect_timeout', b'password', None)
-    values = (ctypes.c_char_p * 9)(host.encode(), port.encode(), database.encode(), user.encode(), mode.encode(), b'disable', b'10', os.environ['PGPASSWORD'].encode(), None)
+    values = (ctypes.c_char_p * 9)(host.encode(), port.encode(), database.encode(), user.encode(), mode.encode(), b'disable', b'10', os.environ.get('PGPASSWORD', '').encode() or None, None)
     conn = pq.PQconnectdbParams(names, values, 0)
     if not conn:
         raise ValueError('connection failed')
@@ -297,38 +309,56 @@ def publish(events, domain, target):
                     raise ValueError('transaction failed')
             finally:
                 pq.PQclear(result)
-        execute('BEGIN')
+        execute('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' if verify_only else 'BEGIN')
         execute("SET LOCAL log_parameter_max_length_on_error = 0")
-        for statement in publish_statements(events, domain):
-            execute(statement)
+        if verify_only:
+            execute('SELECT 1 / CASE WHEN EXISTS (SELECT 1 FROM portfolio_publication.settings WHERE singleton AND publication_domain IN ($1, $2)) THEN 1 ELSE 0 END', domain)
+            for event_id, kind, source_time, payload in events:
+                execute('SELECT 1 / CASE WHEN EXISTS (SELECT 1 FROM portfolio_publication.events WHERE event_id=$1 AND kind=$2 AND source_time=$3::timestamptz AND payload=$4::jsonb) THEN 1 ELSE 0 END',
+                        (event_id, kind, source_time, json.dumps(payload, ensure_ascii=True, separators=(',', ':'))))
+        else:
+            for statement in publish_statements(events, domain):
+                execute(statement)
         execute('COMMIT')
     finally:
         pq.PQfinish(conn)
 
 
-def sync(db_path, key_path, config_path, *, test_socket=None):
+def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False, batch_path=None):
     target = connection_target(test_socket)
     db_path, key_path, config_path = map(private_file, (db_path, key_path, config_path))
     key, config = secret_file(key_path), config_file(config_path)
     if test_socket is not None and key != b'k' * 32:
         raise ValueError('synthetic key required')
     fingerprint = hmac.new(key, json.dumps([config, target], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    batch = private_file(batch_path).read_bytes() if verify_only else None
+    batch_hash = hmac.new(key, batch, hashlib.sha256).hexdigest() if batch is not None else None
     with closing(sqlite3.connect(str(db_path), timeout=5)) as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('CREATE TABLE IF NOT EXISTS portfolio_sync_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL)')
         if 'input_fingerprint' not in {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}:
             db.execute('ALTER TABLE portfolio_sync_state ADD COLUMN input_fingerprint TEXT')
-        state = db.execute('SELECT cursor,fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
+        if 'ack_batch' not in {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}:
+            db.execute('ALTER TABLE portfolio_sync_state ADD COLUMN ack_batch TEXT')
+        state = db.execute('SELECT cursor,fingerprint,ack_batch FROM portfolio_sync_state WHERE singleton=1').fetchone()
         if state and state[1] != fingerprint:
             raise ValueError('key or configuration changed')
         cursor = state[0] if state else 0
+        if verify_only and state and state[2] and hmac.compare_digest(state[2], batch_hash):
+            return 0
         rows, events, domain = pending(db, key, config, cursor)
+        if verify_only and (not rows or not hmac.compare_digest(render_sql(events, domain).encode(), batch)):
+            raise ValueError('batch mismatch')
         if rows:
-            publish(events, domain, target)
+            publish(events, domain, target, verify_only=verify_only)
             cursor = rows[-1][0]
-        db.execute('INSERT INTO portfolio_sync_state (singleton,cursor,fingerprint,input_fingerprint) VALUES (1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET cursor=excluded.cursor, input_fingerprint=excluded.input_fingerprint', (cursor, fingerprint, input_fingerprint(key, config)))
+        db.execute('INSERT INTO portfolio_sync_state (singleton,cursor,fingerprint,input_fingerprint,ack_batch) VALUES (1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET cursor=excluded.cursor, input_fingerprint=excluded.input_fingerprint, ack_batch=excluded.ack_batch', (cursor, fingerprint, input_fingerprint(key, config), batch_hash))
         db.commit()
     return len(rows)
+
+
+def acknowledge(db_path, key_path, config_path, batch_path, *, test_socket=None):
+    return sync(db_path, key_path, config_path, test_socket=test_socket, verify_only=True, batch_path=batch_path)
 
 
 def main():
@@ -336,7 +366,9 @@ def main():
     parser.add_argument('--db', required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--config', required=True)
-    parser.add_argument('--emit-sql', metavar='FILE')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--emit-sql', metavar='FILE')
+    mode.add_argument('--acknowledge', metavar='FILE')
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -345,7 +377,8 @@ def main():
             emitted = emit_sql(args.db, args.key, args.config, args.emit_sql)
             print(json.dumps({'status': 'ok', 'emitted': emitted}))
             return 0
-        count = sync(args.db, args.key, args.config)
+        count = (acknowledge(args.db, args.key, args.config, args.acknowledge) if args.acknowledge is not None
+                 else sync(args.db, args.key, args.config))
         print(json.dumps({'status': 'ok', 'processed': count}))
         return 0
     except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError, json.JSONDecodeError):
