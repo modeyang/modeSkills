@@ -211,21 +211,12 @@ def stored_cursor(db, key, config):
     """Check the input identity before exporting any post-cursor records."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_sync_state'").fetchone():
         return 0
-    columns = {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}
-    if 'input_fingerprint' in columns:
-        row = db.execute('SELECT cursor,fingerprint,input_fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
-    else:
-        row = db.execute('SELECT cursor,fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
+    row = db.execute('SELECT cursor,fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
     if not row:
         return 0
-    if len(row) == 3 and row[2]:
-        valid = hmac.compare_digest(row[2], input_fingerprint(key, config))
-    else:
-        target = connection_target()
-        expected = hmac.new(key, json.dumps([config, target], sort_keys=True).encode(), hashlib.sha256).hexdigest()
-        valid = hmac.compare_digest(row[1], expected)
-    if not valid:
-        raise ValueError('key or configuration changed')
+    expected = hmac.new(key, json.dumps([config, MANAGEMENT_TARGET], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(row[1], expected):
+        raise ValueError('key, configuration or target changed')
     return row[0]
 
 
@@ -384,12 +375,8 @@ def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False,
         if 'ack_batch' not in {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}:
             db.execute('ALTER TABLE portfolio_sync_state ADD COLUMN ack_batch TEXT')
         state = db.execute('SELECT cursor,fingerprint,ack_batch,input_fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
-        if state and state[1] != fingerprint:
-            # Older direct states were bound to the same fixed host; preserve their fingerprint.
-            if management and state[3] and hmac.compare_digest(state[3], input_fingerprint(key, config)):
-                fingerprint = state[1]
-            else:
-                raise ValueError('key or configuration changed')
+        if state and not hmac.compare_digest(state[1], fingerprint):
+            raise ValueError('key, configuration or target changed')
         cursor = state[0] if state else 0
         if verify_only and state and state[2] and hmac.compare_digest(state[2], batch_hash):
             return 0

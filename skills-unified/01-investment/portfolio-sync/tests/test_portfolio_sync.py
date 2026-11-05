@@ -145,9 +145,9 @@ class EmitTest(unittest.TestCase):
         self.assertEqual(json.loads(first.stdout)['emitted'], 100)
         self.assertIn('"code":"000001"', self.out.read_text())
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:
-            db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL, input_fingerprint TEXT)')
-            fingerprint = hmac.new(b'k' * 32, json.dumps(['portfolio-sync-input', json.loads(self.config.read_text())], sort_keys=True).encode(), hashlib.sha256).hexdigest()
-            db.execute('INSERT INTO portfolio_sync_state VALUES (1,100,?,?)', ('f' * 64, fingerprint))
+            db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL)')
+            fingerprint = hmac.new(b'k' * 32, json.dumps([json.loads(self.config.read_text()), ['supabase-management', 'zedehsvacuononzgwvkk']], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+            db.execute('INSERT INTO portfolio_sync_state VALUES (1,100,?)', (fingerprint,))
         second = self.emit(self.out)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads(second.stdout)['emitted'], 50)
@@ -165,6 +165,56 @@ class EmitTest(unittest.TestCase):
         result = self.emit(self.out)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.out.exists())
+
+    def test_direct_states_are_rejected_before_export_or_management_verification(self):
+        spec = importlib.util.spec_from_file_location('sync_direct_state', SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.fill(2)
+        config = json.loads(self.config.read_text())
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            _, events, domain = module.pending(db, b'k' * 32, config, 1)
+        batch = module.render_sql(events, domain)
+        self.out.write_text(batch)
+        os.chmod(self.out, 0o600)
+        env = {'PGHOST': module.TRADINGBOT_HOST, 'PGPORT': '5432', 'PGUSER': 'writer',
+               'PGDATABASE': 'alternate', 'PGSSLMODE': 'verify-full'}
+        with patch.dict(os.environ, env, clear=True):
+            target = module.connection_target()
+            fingerprint = hmac.new(b'k' * 32, json.dumps([config, target], sort_keys=True).encode(), hashlib.sha256).hexdigest()
+            for legacy in (False, True):
+                with self.subTest(legacy=legacy), contextlib.closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('DROP TABLE IF EXISTS portfolio_sync_state')
+                    db.execute('CREATE TABLE portfolio_sync_state (singleton INTEGER PRIMARY KEY, cursor INTEGER NOT NULL, fingerprint TEXT NOT NULL' + ('' if legacy else ', input_fingerprint TEXT') + ')')
+                    if legacy:
+                        db.execute('INSERT INTO portfolio_sync_state VALUES (1,1,?)', (fingerprint,))
+                    else:
+                        db.execute('INSERT INTO portfolio_sync_state VALUES (1,1,?,?)', (fingerprint, module.input_fingerprint(b'k' * 32, config)))
+                    db.commit()
+                    with self.assertRaises(ValueError):
+                        module.emit_sql(self.db, self.key, self.config, self.out)
+                    with patch.object(module, 'verify_management') as verify, self.assertRaises(ValueError):
+                        module.acknowledge(self.db, self.key, self.config, self.out)
+                    verify.assert_not_called()
+                    self.assertEqual(self.out.read_text(), batch)
+                    self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 1)
+
+    def test_management_two_batches_and_retry(self):
+        spec = importlib.util.spec_from_file_location('sync_management_batches', SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.fill(101)
+        with patch.object(module, 'verify_management') as verify:
+            self.assertEqual(module.emit_sql(self.db, self.key, self.config, self.out), 100)
+            self.assertEqual(module.acknowledge(self.db, self.key, self.config, self.out), 100)
+            self.assertEqual(module.acknowledge(self.db, self.key, self.config, self.out), 0)
+            self.assertEqual(module.emit_sql(self.db, self.key, self.config, self.out), 1)
+            self.assertIn('000101', self.out.read_text())
+            self.assertEqual(module.acknowledge(self.db, self.key, self.config, self.out), 1)
+            self.assertEqual(module.acknowledge(self.db, self.key, self.config, self.out), 0)
+            self.assertEqual([len(call.args[0]) for call in verify.call_args_list], [100, 1])
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 101)
 
     def test_render_failure_does_not_truncate_the_output_file(self):
         spec = importlib.util.spec_from_file_location('sync_emit', SYNC)
@@ -271,7 +321,7 @@ class SyncTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record),))
 
-    def test_verified_acknowledgement_advances_batches_without_password(self):
+    def test_verified_acknowledgement_and_retry_without_password(self):
         for i in range(101):
             self.insert(EmitTest.record(self, i + 1))
         output = self.path / 'batch.sql'
@@ -302,13 +352,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
         wrong_target = dict(env, PGUSER='other')
         self.assertNotEqual(subprocess.run(ack, env=wrong_target, capture_output=True).returncode, 0)
-        self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
-        self.assertIn('000101', output.read_text())
-        self.assertNotEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
-        self.assertEqual(subprocess.run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-f', str(output)], env=env, capture_output=True).returncode, 0)
-        self.assertEqual(subprocess.run(ack, env=env, capture_output=True).returncode, 0)
-        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
-            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 101)
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 100)
 
     def test_management_acknowledgement_verifies_fixed_target_and_remote_contents(self):
         spec = importlib.util.spec_from_file_location('sync_management', SYNC)
@@ -539,8 +585,8 @@ class SyncTest(unittest.TestCase):
         output = self.path / 'batch.sql'
         env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
         command = ['python3', str(SYNC), '--db', str(self.db), '--key', str(self.key), '--config', str(self.config), '--emit-sql', str(output)]
-        self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
-        output.unlink()
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        self.assertFalse(output.exists())
         self.key.write_bytes(b'x' * 32)
         self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
         self.assertFalse(output.exists())

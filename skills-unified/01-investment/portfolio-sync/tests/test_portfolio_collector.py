@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,42 @@ print(json.dumps({'ok':True, 'data':{'status':200, 'body':body}}))
             with patch.object(module, 'fetch_raw', side_effect=fetch), contextlib.redirect_stdout(io.StringIO()) as output:
                 result = module.collect(db, selected_account='42')
             self.assertEqual(result, 0, output.getvalue())
+
+    def test_raw_browser_numeric_account_selected_through_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake = root / 'opencli'
+            adapter = (SCRIPT.parent / 'opencli/tzzb_raw.mjs').as_uri()
+            fake.write_text("""#!/usr/bin/env node
+(async () => {
+const {read} = await import(ADAPTER);
+const args = process.argv;
+const kind = args[args.indexOf('--kind') + 1];
+const account = Number(args[args.indexOf('--account') + 1]);
+const page = Number(args[args.indexOf('--page') + 1]);
+const accounts = {manual: [{manualid: 42, upload_time: '1767225600'}], common: [], rzrq: [], fund: []};
+globalThis.document = {cookie: ''};
+globalThis.fetch = async (url, options) => {
+  let data;
+  if (url.endsWith('account_list')) data = accounts;
+  else {
+    if (options.body.get('manual_id') !== '42') throw Error('wrong account');
+    data = kind === 'positions' ? {upload_time: '1767225600', position: [{code:'000001', count:'1'}]} :
+      {total:'0', page:'1', max_page:'1', count:'200', list:[]};
+  }
+  return {status: 200, text: async () => JSON.stringify({error_code: 0, ex_data: data})};
+};
+const browser = {goto: async () => {}, evaluate: code => eval(code)};
+console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, page})}));
+})().catch(() => process.exit(1));
+""".replace('ADAPTER', json.dumps(adapter)))
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=f'{root}:' + os.environ['PATH'])
+            db = root / 'private' / 'ledger.sqlite'
+            run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect', '--account', '42'], env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute('SELECT account FROM observed_snapshots').fetchone()[0], '42')
 
     def test_json_numeric_account_identifiers_are_validated(self):
         spec = importlib.util.spec_from_file_location('collector_json_numbers', SCRIPT)
