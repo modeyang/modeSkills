@@ -310,6 +310,66 @@ class SyncTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 101)
 
+    def test_management_acknowledgement_verifies_fixed_target_and_remote_contents(self):
+        spec = importlib.util.spec_from_file_location('sync_management', SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.insert(EmitTest.record(self, 1))
+        output = self.path / 'batch.sql'
+        module.emit_sql(self.db, self.key, self.config, output)
+        self.sql(output.read_text())
+        calls = []
+
+        class Response(io.BytesIO):
+            status = 201
+
+        class Opener:
+            def open(inner, request, timeout):
+                calls.append(request.full_url)
+                self.assertEqual(request.get_header('Authorization'), 'Bearer synthetic-token')
+                self.assertEqual(timeout, 30)
+                data = json.loads(request.data)
+                sql = data['query']
+                for index in (3, 2, 1):
+                    literal = "'" + data['parameters'][index - 1].replace("'", "''") + "'"
+                    sql = sql.replace('$' + str(index), literal)
+                return Response(json.dumps([{'verified': self.sql(sql) == 't'}]).encode())
+
+        env = {'SUPABASE_ACCESS_TOKEN': 'synthetic-token', 'SUPABASE_PROJECT_REF': 'wrong',
+               'HTTPS_PROXY': 'http://wrong.invalid', 'SSL_CERT_FILE': '/wrong', 'PGHOST': 'wrong'}
+        with patch.dict(os.environ, env, clear=True), patch.object(module.urllib.request, 'build_opener', return_value=Opener()) as build:
+            self.sql("UPDATE portfolio_publication.settings SET publication_domain='wrong'")
+            with self.assertRaises(ValueError):
+                module.acknowledge(self.db, self.key, self.config, output)
+            self.sql("UPDATE portfolio_publication.settings SET publication_domain='" + module.publication_domain(b'k' * 32, 'a', 'publication-domain') + "'")
+            self.sql("UPDATE portfolio_publication.events SET payload = payload || '{\"code\":\"999999\"}'::jsonb")
+            with self.assertRaises(ValueError):
+                module.acknowledge(self.db, self.key, self.config, output)
+            self.sql("UPDATE portfolio_publication.events SET payload = payload || '{\"code\":\"000001\"}'::jsonb")
+            self.sql("UPDATE portfolio_publication.events SET source_time = '2020-01-01Z'")
+            with self.assertRaises(ValueError):
+                module.acknowledge(self.db, self.key, self.config, output)
+            self.sql("UPDATE portfolio_publication.events SET source_time = '2026-11-02T01:00:00Z'")
+            for result in (b'[]', b'[{"verified":1}]', b'not json'):
+                class BadOpener:
+                    def open(inner, request, timeout):
+                        return Response(result)
+                with patch.object(module.urllib.request, 'build_opener', return_value=BadOpener()):
+                    with self.assertRaises(ValueError):
+                        module.acknowledge(self.db, self.key, self.config, output)
+            with contextlib.closing(sqlite3.connect(self.db)) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='portfolio_sync_state'").fetchone())
+            with patch.object(module.urllib.request, 'build_opener', side_effect=OSError('failure')):
+                with self.assertRaises(OSError):
+                    module.acknowledge(self.db, self.key, self.config, output)
+            self.assertEqual(module.acknowledge(self.db, self.key, self.config, output), 1)
+            self.assertTrue(all(url == 'https://api.supabase.com/v1/projects/zedehsvacuononzgwvkk/database/query/read-only' for url in calls))
+            handlers = build.call_args.args
+            self.assertEqual(handlers[0].proxies, {})
+            self.assertIsNone(handlers[2].redirect_request(None, None, 302, '', {}, 'https://wrong.invalid'))
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT cursor FROM portfolio_sync_state').fetchone()[0], 1)
+
     def test_target_and_cursor_are_fail_closed(self):
         self.assertEqual(self.run_sync().returncode, 0)
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:

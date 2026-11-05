@@ -33,14 +33,14 @@ python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --emit-sql "$PORTFOLIO_SQL"
 # 确认当前 linked 项目为预期目标后：
 supabase db query --linked -f "$PORTFOLIO_SQL"
+# 先在私有环境设置 SUPABASE_ACCESS_TOKEN（需有该项目 Management API 查询权限）
 # 独立只读验证目标与该文件对应的完整批次，再原子推进本地游标：
-python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --acknowledge "$PORTFOLIO_SQL"
-rm -f "$PORTFOLIO_SQL"
+python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG" --acknowledge "$PORTFOLIO_SQL" && rm -f "$PORTFOLIO_SQL"
 ```
 
 整个文件须同一次执行、同一事务，不能拆开；SQL 是明文 payload 的私有副本。导出本身不推进游标；`--acknowledge` 重新生成当前批次并与文件逐字节比较，通过独立的只读连接验证目标域及每个事件的 ID、类型、时间和完整 payload，成功后在同一个 SQLite 事务中更新游标、目标指纹和批次摘要。同一已确认文件重试为无操作；确认失败时保留文件并重试，成功后再导出下一批。输出文件原子替换，写入失败时旧文件可能仍存在，不得执行失败命令留下的旧文件。
 
-确认连接需要准确的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGSSLMODE=verify-full`，以及 libpq 可使用的认证（例如安全配置的 `.pgpass`）；不要求环境变量 `PGPASSWORD`。数据库角色必须有读取 `portfolio_publication.settings` 和 `events` 的权限，现有 `service_role` 默认没有表读取权限。linked CLI 本身不能为此只读连接提供可验证的确认；如果无法获得独立只读连接或权限，就不能安全推进游标，须保持同一批并寻求合适的认证和授权，不得手改游标。旧版本地状态没有输入指纹时，导出需要设置与原直连一致的连接参数以验证原指纹。两库无法原子提交：远端已提交而本地未更新时，重复执行同一文件并确认是幂等的。执行后还应只读核验 `current_snapshot()`；不得更改 link 或远端域绕过目标验证。
+确认使用 `SUPABASE_ACCESS_TOKEN` 调用 Supabase Management API 的只读查询，不需要数据库密码或 CLI link。项目 ref 固定为 `zedehsvacuononzgwvkk`，来自本工具已有的 TradingBot 主机配置；API 地址固定，忽略代理和证书环境覆盖并拒绝重定向。令牌必须有该项目的数据库查询权限；不要打印令牌，确认完成后从环境移除。执行导出的 SQL 时仍须自行确认 CLI 的 linked 项目：若执行到其他项目，确认不会推进游标。API 错误、权限不足、域或事件不匹配均失败并保留游标；已确认文件重试只返回无操作。已有直连状态可用相同密钥与配置确认；新建 Management API 状态不能直接切换到直连发布，须继续使用导出和确认流程。旧版本地状态没有输入指纹时，导出仍需设置与原直连一致的连接参数以验证原指纹。两库无法原子提交：远端已提交而本地未更新时，重复执行同一文件并确认是幂等的。执行后还应只读核验 `current_snapshot()`；不得更改 link 或远端域绕过目标验证。
 
 ## 合成测试
 

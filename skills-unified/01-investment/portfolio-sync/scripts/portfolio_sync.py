@@ -10,14 +10,19 @@ import json
 import os
 import re
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from contextlib import closing
 from pathlib import Path
 
 # TradingBot direct database host verified via Supabase MCP list_projects.
 TRADINGBOT_HOST = 'db.zedehsvacuononzgwvkk.supabase.co'
+TRADINGBOT_REF = TRADINGBOT_HOST.removeprefix('db.').removesuffix('.supabase.co')
+MANAGEMENT_TARGET = ('supabase-management', TRADINGBOT_REF)
 
 FIELDS = {'execution_fields': {'code', 'quantity', 'price', 'amount', 'fees', 'side'},
           'position_fields': {'code', 'quantity', 'cost', 'price', 'market_value'},
@@ -324,8 +329,46 @@ def publish(events, domain, target, *, verify_only=False):
         pq.PQfinish(conn)
 
 
+def verify_management(events, domains):
+    token = os.environ.get('SUPABASE_ACCESS_TOKEN', '')
+    if not token or not re.fullmatch(r'[A-Za-z0-9_.-]+', token):
+        raise ValueError('management access token required')
+    query = """SELECT EXISTS (
+        SELECT 1 FROM portfolio_publication.settings
+        WHERE singleton AND publication_domain IN ($1, $2)
+    ) AND NOT EXISTS (
+        SELECT 1 FROM jsonb_to_recordset($3::jsonb)
+            AS expected(event_id text, kind text, source_time timestamptz, payload jsonb)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM portfolio_publication.events e
+            WHERE e.event_id=expected.event_id AND e.kind=expected.kind
+              AND e.source_time=expected.source_time AND e.payload=expected.payload
+        )
+    ) AS verified"""
+    expected = [dict(event_id=i, kind=k, source_time=t, payload=p) for i, k, t, p in events]
+    body = json.dumps({'query': query, 'parameters': [*domains, json.dumps(expected)]}).encode()
+    request = urllib.request.Request(
+        'https://api.supabase.com/v1/projects/' + TRADINGBOT_REF + '/database/query/read-only',
+        data=body, headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, method='POST')
+    # Ignore proxy and CA environment overrides; never send the token to a redirect target.
+    paths = ssl.get_default_verify_paths()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=paths.openssl_cafile, capath=paths.openssl_capath)
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
+    with opener.open(request, timeout=30) as response:
+        result = json.load(response)
+        if (response.status not in (200, 201) or not isinstance(result, list) or len(result) != 1
+                or not isinstance(result[0], dict) or set(result[0]) != {'verified'}
+                or result[0]['verified'] is not True):
+            raise ValueError('remote verification failed')
+
+
 def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False, batch_path=None):
-    target = connection_target(test_socket)
+    management = verify_only and test_socket is None
+    target = MANAGEMENT_TARGET if management else connection_target(test_socket)
     db_path, key_path, config_path = map(private_file, (db_path, key_path, config_path))
     key, config = secret_file(key_path), config_file(config_path)
     if test_socket is not None and key != b'k' * 32:
@@ -340,9 +383,13 @@ def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False,
             db.execute('ALTER TABLE portfolio_sync_state ADD COLUMN input_fingerprint TEXT')
         if 'ack_batch' not in {row[1] for row in db.execute('PRAGMA table_info(portfolio_sync_state)')}:
             db.execute('ALTER TABLE portfolio_sync_state ADD COLUMN ack_batch TEXT')
-        state = db.execute('SELECT cursor,fingerprint,ack_batch FROM portfolio_sync_state WHERE singleton=1').fetchone()
+        state = db.execute('SELECT cursor,fingerprint,ack_batch,input_fingerprint FROM portfolio_sync_state WHERE singleton=1').fetchone()
         if state and state[1] != fingerprint:
-            raise ValueError('key or configuration changed')
+            # Older direct states were bound to the same fixed host; preserve their fingerprint.
+            if management and state[3] and hmac.compare_digest(state[3], input_fingerprint(key, config)):
+                fingerprint = state[1]
+            else:
+                raise ValueError('key or configuration changed')
         cursor = state[0] if state else 0
         if verify_only and state and state[2] and hmac.compare_digest(state[2], batch_hash):
             return 0
@@ -350,7 +397,10 @@ def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False,
         if verify_only and (not rows or not hmac.compare_digest(render_sql(events, domain).encode(), batch)):
             raise ValueError('batch mismatch')
         if rows:
-            publish(events, domain, target, verify_only=verify_only)
+            if management:
+                verify_management(events, domain)
+            else:
+                publish(events, domain, target, verify_only=verify_only)
             cursor = rows[-1][0]
         db.execute('INSERT INTO portfolio_sync_state (singleton,cursor,fingerprint,input_fingerprint,ack_batch) VALUES (1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET cursor=excluded.cursor, input_fingerprint=excluded.input_fingerprint, ack_batch=excluded.ack_batch', (cursor, fingerprint, input_fingerprint(key, config), batch_hash))
         db.commit()
@@ -381,7 +431,7 @@ def main():
                  else sync(args.db, args.key, args.config))
         print(json.dumps({'status': 'ok', 'processed': count}))
         return 0
-    except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError, json.JSONDecodeError):
+    except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError, urllib.error.URLError, json.JSONDecodeError):
         print(json.dumps({'status': 'error', 'reason': 'emit_failed' if args.emit_sql is not None else 'sync_failed'}), file=sys.stderr)
         return 1
 
