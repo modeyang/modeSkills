@@ -12,10 +12,10 @@ The required `paths` mapping selects locations relative to that root:
 | `extracted` | Directory for extracted records; contents are not parsed. | Existing directory |
 | `companies` | Directory containing company Markdown cards with YAML frontmatter; only immediate `*.md` files are read. | Existing directory (may be empty) |
 | `concept` | Human-readable ontology documentation; nodes are defined in `ontology.yaml`, not parsed from this file. | Existing file |
-| `edges` | JSON file containing an `edges` array with `from`, `to`, `relation`, `confidence`, and `facets`. | Existing file |
+| `edges` | JSON file containing an `edges` array with `from`, `to`, `relation`, `confidence`, and `facets`; optional `evidence` list of source paths. | Existing file |
 | `output` | Default output directory; `build` writes `index.html` there. | Created by build if absent |
 
-All configured paths must be nonempty relative paths without `..` or backslashes; symlinks must resolve inside the ontology root. `build --out` may choose another output file, but it must stay inside the ontology root. Company `evidence` entries are nonempty lists of existing files relative to the root, subject to the same containment restrictions; they need not be under `extracted`. The output links are relative to the output file, so evidence must accompany a moved graph for links to work.
+All configured paths must be nonempty relative paths without `..` or backslashes; symlinks must resolve inside the ontology root. `build --out` may choose another output file, but it must stay inside the ontology root. Company, node, and edge `evidence` entries are nonempty lists of existing files relative to the root, subject to the same containment restrictions; they need not be under `extracted`. Nodes and edges may omit `evidence`, but `coverage` then reports them under `missingEvidence`. The output links are relative to the output file, so evidence must accompany a moved graph for links to work.
 
 A company card declares `company_id`, `name`, `ticker`, and `exposures`. Each exposure declares a unique `business_id` within its company, `node`, `role` (`direct` or `adjacent`), `facets`, `commercial` (null, `研发`, `验证`, `试产`, or `在售`), `revenue_disclosed`, a quoted ISO `as_of` date, `verification_status` (`unverified`, `verified`, `disputed`, `outdated`), and `evidence`. Node and facet references must exist in the configuration. Optional legacy `chain_nodes` and `chain_adjacent` must agree with exposures.
 
@@ -23,7 +23,7 @@ The Python interface is `GenericAdapter(directory, paths, errors)`: `paths` hold
 
 ## INVESTRAG adapter
 
-`adapter: investrag` reads an existing INVESTRAG knowledge base rooted at the directory passed to the CLI. `paths` takes the generic keys plus two required directories:
+`adapter: investrag` reads an existing INVESTRAG knowledge base rooted at the directory passed to the CLI. It is a layout reader only: the legacy graph generator, its entry point, and its outputs live in the external knowledge base, not in this repository. `paths` takes the generic keys plus two required directories:
 
 | Field | INVESTRAG location |
 | --- | --- |
@@ -44,7 +44,7 @@ Company cards may sit directly in the companies directory or one level deep (`02
 
 Legacy-only cards (no `exposures`/`chain_exposures`) stay read-only: their `chain_nodes`/`chain_adjacent` become direct/adjacent records with no evidence, and `coverage` lists their `company_id` under `unmigratedCards`. Cards without mappings for the selected root are not included. Cards with no mappings to any industry appear as `unmappedCards` in coverage and trigger a graph warning: their industry is unknown, so they require review. Other-industry mappings in a selected card are excluded from this graph and their business details are validated when that industry is selected; unknown nodes in the selected root still fail validation. Ordinary Markdown notes without frontmatter are ignored; files named like company cards or containing company-card fields must have valid frontmatter.
 
-Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, `unquantifiedExposures`, and `errors`; INVESTRAG also reports `unmappedCards`. `unquantifiedExposures` lists direct business records with no `revenue_exposure_pct`: a gap to research, not a failure and not a zero share.
+Coverage manifest categories: `unmappedNodes`, `unresolved`, `staleAssignments`, `missingAssignments`, `invalidEvidence`, `unmigratedCards`, `unquantifiedExposures`, `missingEvidence` (node/edge source gaps with counts), `missingTippingPoints`, and `errors`; INVESTRAG also reports `unmappedCards`. `unquantifiedExposures` lists direct business records with no `revenue_exposure_pct`: a gap to research, not a failure and not a zero share.
 
 A synthetic INVESTRAG-layout fixture lives in `tests/fixtures/investrag-kb`; it contains no real company, research, position, or personal data.
 

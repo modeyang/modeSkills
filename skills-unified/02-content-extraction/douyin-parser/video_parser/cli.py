@@ -73,6 +73,9 @@ def _print_parse_result(payload: dict[str, Any]) -> None:
                 if png_url:
                     print(f"     png={png_url}")
 
+    if payload.get("image_warning"):
+        print(f"ℹ️ {payload['image_warning']}")
+
     if payload.get("fallback_reason"):
         print(f"ℹ️ 兜底原因: {payload['fallback_reason']}")
 

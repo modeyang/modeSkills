@@ -1,7 +1,5 @@
 import json
-from html.parser import HTMLParser
 import os
-from pathlib import Path
 import re
 import runpy
 import shutil
@@ -9,11 +7,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
+from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / 'examples/demo-ontology'
+
+
+def graph_payload(text):
+    match = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)
+    assert match is not None
+    return match.group(1)
 
 
 class CliTest(unittest.TestCase):
@@ -42,7 +48,7 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('build', self.demo, '--out', out, shim=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        graph = json.loads(graph_payload(text))
         self.assertEqual((len(graph['nodes']), len(graph['edges'])), (3, 2))
         self.assertIn('<svg', text)
         self.assertIn('tabindex="0"', text)
@@ -55,7 +61,7 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        graph = json.loads(graph_payload(text))
         companies = graph['companies']
         self.assertEqual({c['name'] for c in companies}, {'示例感知科技', '示例系统公司'})
         exposures = [e for c in companies for e in c['exposures']]
@@ -145,7 +151,7 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        payload = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1]
+        payload = graph_payload(text)
         self.assertNotIn('<', payload)
         self.assertNotIn('\u2028', payload)
         self.assertNotIn('\u2029', payload)
@@ -188,7 +194,7 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('build', self.demo, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        graph = json.loads(graph_payload(text))
         companies = graph['companies']
         self.assertEqual({c['name'] for c in companies}, {'示例感知科技', '示例系统公司'})
         exposures = [e for c in companies for e in c['exposures']]
@@ -204,8 +210,8 @@ class CliTest(unittest.TestCase):
     def test_invalid_evidence_and_reconciliation(self):
         card = self.demo / 'companies/alpha.md'
         original = card.read_text()
-        for replacement in ('../outside.md', '/tmp/outside.md', '/unusual', r'C:\private\secret',
-                            r'\\server\share\secret', 'extracted/missing.md'):
+        for replacement in ('../outside.md', str(self.base / 'outside.md'), '/tmp/outside.md', '/unusual',
+                            r'C:\private\secret', r'\\server\share\secret', 'extracted/missing.md'):
             with self.subTest(evidence=replacement):
                 card.write_text(original.replace('extracted/demo-alpha-vision.md', replacement))
                 out = self.demo / 'dist/invalid.html'
@@ -227,6 +233,49 @@ class CliTest(unittest.TestCase):
         for value in ('示例感知科技', 'demo.sense.vision', 'chain_nodes'):
             self.assertIn(value, result.stderr)
 
+    def test_node_and_edge_evidence_paths_are_validated_and_counted(self):
+        def manifest():
+            result = self.run_cli('coverage', self.demo, '--json')
+            return result, json.loads(result.stdout)
+
+        result, data = manifest()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((data['missingEvidence']['nodeCount'], data['missingEvidence']['edgeCount']), (3, 2))
+
+        def write_evidence(node_evidence, edge_evidence):
+            self.config(lambda d: d['nodes'][0].update(evidence=node_evidence))
+            path = self.demo / 'edges.json'
+            edges = json.loads(path.read_text())
+            edges['edges'][0]['evidence'] = edge_evidence
+            path.write_text(json.dumps(edges))
+
+        write_evidence(['sources/README.md'], ['extracted/demo-alpha-vision.md'])
+        self.assertEqual(self.run_cli('validate', self.demo).returncode, 0)
+        result, data = manifest()
+        self.assertEqual((data['missingEvidence']['nodeCount'], data['missingEvidence']['edgeCount']), (2, 1))
+        self.assertEqual(data['missingEvidence']['edges'], [{'from': 'demo.compute.controller', 'to': 'demo.act.motion',
+                                                             'relation': 'feeds'}])
+        out = self.demo / 'dist/graph.html'
+        self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 0)
+
+        for bad in (['../outside.md'], [str(self.base / 'outside.md')], ['extracted/missing.md'], [], ''):
+            with self.subTest(node_evidence=bad):
+                write_evidence(bad, ['extracted/demo-alpha-vision.md'])
+                result = self.run_cli('validate', self.demo)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('demo.sense.vision', result.stderr)
+                self.assertIn('evidence', result.stderr)
+        write_evidence(['sources/README.md'], [str(self.base / 'outside.md')])
+        result = self.run_cli('validate', self.demo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('edges[0].evidence', result.stderr)
+        result, data = manifest()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('edges[0].evidence', str(data['invalidEvidence']))
+        out = self.demo / 'dist/invalid.html'
+        self.assertEqual(self.run_cli('build', self.demo, '--out', out).returncode, 1)
+        self.assertFalse(out.exists())
+
     def test_coverage_warns_when_successful_build_has_missing_mapping(self):
         card = self.demo / 'companies/alpha.md'
         parts = card.read_text().split('---', 2)
@@ -239,7 +288,8 @@ class CliTest(unittest.TestCase):
         manifest = json.loads(result.stdout)
         self.assertEqual(set(manifest), {'unmappedNodes', 'unresolved', 'staleAssignments',
                                          'missingAssignments', 'invalidEvidence',
-                                         'unmigratedCards', 'unquantifiedExposures', 'errors'})
+                                         'unmigratedCards', 'unquantifiedExposures',
+                                         'missingEvidence', 'missingTippingPoints', 'errors'})
         self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
         out = self.demo / 'dist/graph.html'
         result = self.run_cli('build', self.demo, '--out', out)

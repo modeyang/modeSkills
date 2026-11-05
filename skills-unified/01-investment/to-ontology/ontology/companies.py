@@ -105,6 +105,21 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
     return companies
 
 
+def check_evidence_paths(directory, values, context, errors):
+    """Shared strict check for evidence lists: existing files relative to the ontology root."""
+    if not isinstance(values, list) or not values:
+        errors.append(f'{context}.evidence: expected nonempty list')
+        return
+    for value in values:
+        if (not isinstance(value, str) or not value or Path(value).is_absolute()
+            or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
+            or '\0' in value or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
+            or not (directory / value).resolve().is_relative_to(directory.resolve())
+            or not (directory / value).is_file()):
+            detail = '' if isinstance(value, str) and '\0' in value else f' {value!r}'
+            errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
+
+
 def validate_business_exposure(exposure, context, directory, errors):
     if exposure.get('commercial') not in (None, '研发', '验证', '试产', '在售') or 'commercial' not in exposure:
         errors.append(f'{context}.commercial: invalid')
@@ -119,18 +134,7 @@ def validate_business_exposure(exposure, context, directory, errors):
     if exposure.get('verification_status') not in ('unverified', 'verified', 'disputed', 'outdated'):
         errors.append(f'{context}.verification_status: invalid')
     check_quantitative_exposure(exposure, context, errors)
-    evidence = exposure.get('evidence')
-    if not isinstance(evidence, list) or not evidence:
-        errors.append(f'{context}.evidence: expected nonempty list')
-        return
-    for value in evidence:
-        if (not isinstance(value, str) or not value or Path(value).is_absolute()
-            or PureWindowsPath(value).is_absolute() or PureWindowsPath(value).drive
-            or '\0' in value or '..' in Path(value.replace('\\', '/')).parts or '\\' in value
-            or not (directory / value).resolve().is_relative_to(directory.resolve())
-            or not (directory / value).is_file()):
-            detail = '' if isinstance(value, str) and '\0' in value else f' {value!r}'
-            errors.append(f'{context}.evidence: invalid or missing{detail}; use an existing file within the ontology directory')
+    check_evidence_paths(directory, exposure.get('evidence'), context, errors)
 
 
 def check_quantitative_exposure(exposure, context, errors):
@@ -194,9 +198,9 @@ def validate_chain_grade(company, label, nodes, declared, errors):
 
 # shortcut: free text cannot distinguish every path from a label; use explicit path fields for strict validation.
 HOST_PATH = re.compile(
-    r"(?<![A-Za-z0-9_./~\\-])(?:~[/\\]|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\\\s]+|"
-    r"(?<!\w)/(?:Users|home|root|tmp|private|var|etc|opt|mnt|media|Volumes|usr|srv|dev|proc|sys)(?=/|$|[\s<>\"'])|"
-    r"(?<!\w)/[^/\s<>\"']+/[^/\s<>\"']+)"
+    r'(?:/(?:Users|home|root|Volumes|private|tmp|etc|var|opt|mnt|srv|usr|media|run|用户)(?:/|\b)'
+    r'|~[/\\]|[A-Za-z]:[/\\]|\\\\[^\s\\]+\\[^\s\\]+'
+    r'|(?<![\w.])/(?=[^\s/]*[A-Za-z0-9])[^\s/]+/[^\s/]+)'
 )
 URL_OR_CLOSING_TAG = re.compile(r"https?://[^\s<>\"']+|</[A-Za-z][A-Za-z0-9:-]*\s*>", re.IGNORECASE)
 
@@ -205,6 +209,8 @@ def check_no_host_paths(value, label, errors, field=''):
     """Reject host paths without exposing their contents in diagnostics."""
     if isinstance(value, dict):
         for index, (key, child) in enumerate(value.items()):
+            if key == 'evidence':
+                continue
             key_field = f'{field}[key {index}]'
             check_no_host_paths(key, label, errors, key_field)
             child_field = f'{field}.{key}' if isinstance(key, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) else key_field

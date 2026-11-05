@@ -1,0 +1,145 @@
+schema_version: 1
+id: pcb-industry
+root: pcb
+title: PCB 产业链（未核验结构草图）
+subtitle: 真实行业主题 · 来源缺失 · 无公司映射 · 关系均为低置信度
+adapter: generic
+segments:
+  - {id: materials, label: 材料, short: 材料}
+  - {id: fabrication, label: 制造, short: 制造}
+  - {id: assembly, label: 装联, short: 装联}
+  - {id: applications, label: 应用, short: 应用}
+facets:
+  - {id: 'form:material', label: 材料}
+  - {id: 'form:process', label: 工序}
+  - {id: 'form:market', label: 应用市场}
+  - {id: 'grade:standard', label: 常规等级}
+  - {id: 'grade:highspeed', label: 高频高速}
+nodes:
+  - id: pcb.materials.copper_foil
+    name: 铜箔
+    segment: materials
+    summary: 来源缺失 · 覆铜板导电层原材料，高频高速板要求低轮廓与低粗糙度。
+    bottleneck: 低轮廓（HVLP）铜箔的粗糙度控制与供应集中度
+    facets: ['form:material', 'grade:highspeed']
+  - id: pcb.materials.glass_fabric
+    name: 电子级玻纤布
+    segment: materials
+    summary: 来源缺失 · 覆铜板增强骨架，介电与厚度均匀性决定板材等级。
+    bottleneck: 低介电（Low-Dk）超薄布的织造均匀性与良率
+    facets: ['form:material', 'grade:highspeed']
+  - id: pcb.materials.resin
+    name: 树脂
+    segment: materials
+    summary: 来源缺失 · 覆铜板粘结与介电主体，含环氧、PPO、碳氢与 PTFE。
+    bottleneck: 高频配方介电损耗一致性与验证周期
+    facets: ['form:material', 'grade:highspeed']
+  - id: pcb.materials.copper_clad_laminate
+    name: 覆铜板（CCL）
+    segment: materials
+    summary: 来源缺失 · 铜箔、玻纤布与树脂压合而成的 PCB 直接基材。
+    bottleneck: 高等级高速材料认证周期与批次良率
+    facets: ['form:material', 'grade:highspeed']
+  - id: pcb.materials.solder_mask
+    name: 阻焊油墨
+    segment: materials
+    summary: 来源缺失 · 覆盖线路的绝缘保护层，影响细间距与可靠性。
+    bottleneck: 感光分辨率与高可靠场景一致性
+    facets: ['form:material', 'grade:standard']
+  - id: pcb.materials.micro_drill
+    name: 微钻
+    segment: materials
+    summary: 来源缺失 · 机械钻孔耗材，孔径越小对寿命与精度要求越高。
+    bottleneck: 微孔加工寿命与孔位精度
+    facets: ['form:material', 'grade:standard']
+  - id: pcb.fabrication.inner_layer
+    name: 内层图形转移
+    segment: fabrication
+    summary: 来源缺失 · 经曝光、显影与蚀刻在内层铜箔形成线路。
+    bottleneck: 细线宽下的对位精度与良率
+    facets: ['form:process', 'grade:highspeed']
+  - id: pcb.fabrication.lamination
+    name: 压合
+    segment: fabrication
+    summary: 来源缺失 · 把多层芯板与半固化片压合成多层板。
+    bottleneck: 层间对位、树脂流动与板厚均匀性
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.fabrication.mechanical_drilling
+    name: 机械钻孔
+    segment: fabrication
+    summary: 来源缺失 · 数控钻机加工通孔，常规多层板主要成孔方式。
+    bottleneck: 高厚径比与微孔加工的断刀和孔位偏差
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.fabrication.laser_drilling
+    name: 激光钻孔
+    segment: fabrication
+    summary: 来源缺失 · 激光加工盲孔与微孔，HDI 增层的主要成孔方式。
+    bottleneck: 微孔孔径一致性与能量控制
+    facets: ['form:process', 'grade:highspeed']
+  - id: pcb.fabrication.plating
+    name: 孔金属化与电镀
+    segment: fabrication
+    summary: 来源缺失 · 孔壁金属化与电镀，形成层间电气连接。
+    bottleneck: 深孔电镀均匀性与填孔能力
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.fabrication.outer_layer
+    name: 外层线路与阻焊
+    segment: fabrication
+    summary: 来源缺失 · 形成外层图形并覆盖阻焊，决定阻抗与可焊区域。
+    bottleneck: 阻抗控制与细间距阻焊对位
+    facets: ['form:process', 'grade:highspeed']
+  - id: pcb.fabrication.surface_finish
+    name: 表面处理
+    segment: fabrication
+    summary: 来源缺失 · 以 ENIG、OSP、沉银或沉锡保护焊盘并保证可焊性。
+    bottleneck: 镍金厚度、可焊性与成本平衡
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.fabrication.electrical_test
+    name: 电测与检验
+    segment: fabrication
+    summary: 来源缺失 · 飞针或夹具电测加外观检验，筛出开短路与缺陷。
+    bottleneck: 高密度板测试覆盖率与夹具成本
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.assembly.smt
+    name: SMT 贴装
+    segment: assembly
+    summary: 来源缺失 · 经锡膏印刷、贴片与回流把元器件装到 PCB 上。
+    bottleneck: 细间距贴装精度与多品种换线效率
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.assembly.inspection
+    name: 焊点检测
+    segment: assembly
+    summary: 来源缺失 · 用 AOI 与 X-ray 检查焊点与隐藏连接。
+    bottleneck: BGA 等隐藏焊点的识别率与误报率
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.assembly.functional_test
+    name: 功能测试
+    segment: assembly
+    summary: 来源缺失 · 对整板做功能与老化测试，确认装联后表现。
+    bottleneck: 测试覆盖率与测试时间成本
+    facets: ['form:process', 'grade:standard']
+  - id: pcb.applications.consumer
+    name: 消费电子
+    segment: applications
+    summary: 来源缺失 · 手机、可穿戴与家电等大批量应用，价格敏感。
+    bottleneck: 价格压力与快速换型
+    facets: ['form:market', 'grade:standard']
+  - id: pcb.applications.automotive
+    name: 汽车电子
+    segment: applications
+    summary: 来源缺失 · 车身控制、功率与 ADAS 等应用，强调车规可靠性。
+    bottleneck: 车规认证周期与宽温可靠性
+    facets: ['form:market', 'grade:standard']
+  - id: pcb.applications.server
+    name: 服务器与数据中心
+    segment: applications
+    summary: 来源缺失 · 高多层、高速与高散热需求集中，对板材等级要求最高。
+    bottleneck: 高多层良率与高速材料供应
+    facets: ['form:market', 'grade:highspeed']
+paths:
+  sources: sources
+  extracted: extracted
+  companies: companies
+  output: dist
+  concept: concept.md
+  edges: edges.json
