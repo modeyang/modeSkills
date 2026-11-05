@@ -16,9 +16,10 @@
 | Facet 只能看不能筛 | 多维比较要逐个点节点看 | 详情面板展示 facet；独立 facet 筛选控件未实现 |
 | 浏览器级断言需要 Chromium | 无 Chromium 环境该用例自动跳过 | `tests/browser-assertions.js`；`scripts/acceptance.py` 提供静态替代检查 |
 | 依赖 PyYAML | 无 PyYAML 时 CLI 直接失败 | `uv run --with pyyaml` 或 `pip install pyyaml`；无其他第三方依赖 |
-| 单一 HTML 单文件 | 节点很多时页面变长、首屏变慢 | 仅验证过示例规模（3 节点）；百级以上未做性能测试，更大规模需要分片或工作台（未实现） |
+| 单一 HTML 单文件 | 节点很多时页面变长、首屏变慢 | 已验证到 20 节点 / 17 条边的示例规模；百级以上未做性能测试，更大规模需要分片或工作台（未实现） |
 | 布局是固定泳道 | 环节特别多时横向滚动 | 可横向滚动与缩放，不做自动布局优化 |
 | `coverage` 部分类别是启发式 | `unresolved`/`invalidEvidence` 靠错误文本归类 | 已知债务：结构化错误分类未做 |
+| 节点/边证据是可选字段 | 不填 evidence 也能 `validate`/`build` 通过 | `coverage.missingEvidence` 显式报缺证节点/边数与清单；校验只查路径存在、相对且不越界，不判断来源是否支持结论 |
 | 中文优先文档 | 非中文读者门槛高 | 首版不做完整本地化 |
 | INVESTRAG legacy 卡只读 | 旧卡片没有证据链接、不会迁移 | 报告中标 `unmigratedCards`，需人工迁移 |
 | 浏览器测试依赖本机 Chrome 路径探测 | CI 里可能跳过而非失败 | 静态检查兜底，见 [references/acceptance.md](references/acceptance.md) |
@@ -33,14 +34,16 @@
 | 双写冲突 | exposure 与 legacy `chain_nodes` 不一致 | 以 exposure 为准补齐或删除 legacy 字段 |
 | 越界/缺失证据 | 构建报错点名公司卡与路径 | 证据移进本体目录，用相对路径 |
 | 「构建成功」当验收 | 图能打开但缺一半公司 | 以 `coverage` 为准，`unmappedNodes` 必须显式记录 |
+| 缺证当无事 | 节点与边都没有来源，图仍然生成 | 看 `coverage.missingEvidence` 的缺证节点/边数，补 `evidence` 相对路径或如实记为来源缺失 |
 | 把拓扑当因果 | 用 `feeds` 推演涨价传导 | 逐边标 `confidence` 并补证据，见 [references/method.md](references/method.md) |
 | 伪代际拆解 | 用「一代/二代」一条线解释所有竞争 | 改为正交 facet 家族 |
 | 重复计数 | 同一业务在多个节点各算一次 | 一条 exposure 只挂一个节点，跨环节就拆成两条业务记录 |
 
 ## 安全与隐私
 
-- 技能内所有示例均为虚构公司、虚构代码、虚构证据，不含真实研报原文、持仓、账户或个人信息。
-- 产物不含宿主机绝对路径；证据链接仅接受本体目录内相对路径。
+- `examples/demo-*` 是虚构公司、虚构代码、虚构证据；`examples/pcb-industry` 是真实主题但无来源、无公司映射的草图。两者都不含真实研报原文、持仓、账户或个人信息。
+- 证据和配置中的显式路径必须通过目录边界等严格校验；证据链接仅接受本体目录内存在的相对文件。
+- 导出元数据的自由文本检查是启发式：识别常见系统根目录、从边界开始的多层绝对路径、Windows 盘符和 UNC 路径，并跳过 HTTP(S) URL。路径与普通标签可能形似：未知根目录的单层路径可能漏检，多层标签也可能误报；不要依赖该检查清除所有敏感路径，发布前应人工审查内容。
 - 不要把你的私有知识库原文提交进本技能仓库；接入私有库请放在本仓库外的目录，用 `adapter: generic` 或 `adapter: investrag` 指向它。
 
 细节见 [DATA-NOTICE.md](DATA-NOTICE.md)。

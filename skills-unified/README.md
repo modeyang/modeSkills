@@ -27,6 +27,7 @@
 | [invest-master](./01-investment/invest-master) | The ultimate investment infrastructure skill. Combines real-time market data, semantic stock selection, historical analysis, and automated trading execution into a unified system. |
 | [jvquant](./01-investment/jvquant) | jvQuant 量化交易接口技能，提供 A 股/美股/港股的实时行情 (Level 1/2/10)、历史数据查询及智能语义搜索功能。 |
 | [pywencai-skill](./01-investment/pywencai-skill) | 暂无描述 |
+| [quant-stock-selection](./01-investment/quant-stock-selection) | 可复用A股量化选股管线：固定股票池与时间锚，执行可替换的技术形态策略，再叠加财报、行业和消息复核。Use when用户要求量化选股、按图形扫描全市场、固化选股条件、比较选股策略，或需要把候选股转成可验证的研究排序。 |
 | [review](./01-investment/review) | 周期性复盘分析。当用户说"复盘"、"回顾"、"验证"、"总结"、"这周怎么样"时使用此skill。 |
 | [scan](./01-investment/scan) | 市场扫描与标的推荐。当用户说"有什么机会"、"推荐"、"扫描市场"、"找标的"、"看看AI/半导体/新能源"时使用此skill。 |
 | [sector-hotness-analysis](./01-investment/sector-hotness-analysis) | 暂无描述 |

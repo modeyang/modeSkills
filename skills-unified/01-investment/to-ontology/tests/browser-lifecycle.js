@@ -1,0 +1,42 @@
+(async () => {
+  const errors = window.testErrors;
+  const check = (condition, message) => { if (!condition) throw Error(message); };
+  const $ = id => document.getElementById(id);
+  const visible = () => [...document.querySelectorAll('[data-node]')].filter(n => getComputedStyle(n).display !== 'none').map(n => n.dataset.node);
+  const clickFilter = (id, value) => [...$(id).children].find(button => button.dataset.value === value).click();
+  const wait = () => new Promise(resolve => setTimeout(resolve, 80));
+  try {
+    const details = $('details').textContent;
+    check(details.includes('生命周期阶段') && details.includes('0→1'), 'stage shown in details');
+    check(details.includes('全球锚点') && details.includes('海外示例感知实验室'), 'global benchmark shown');
+    check(details.includes('替代临界条件') && details.includes('单位成本降至'), 'tipping point shown on substitute edge');
+    check(details.includes('全球对齐') && details.includes('对标国产替代'), 'global alignment on direct exposure');
+    clickFilter('stage-filters', '0_to_1');
+    check(visible().join() === 'demo.sense.vision', 'stage 0_to_1 filter: ' + visible().join());
+    clickFilter('segment-filters', 'sense'); clickFilter('relation-filters', 'substitute_for');
+    $('search').value = '示例感知科技'; $('search').dispatchEvent(new Event('input'));
+    check(visible().join() === 'demo.sense.vision', 'combined stage, segment, relation and company search');
+    check(getComputedStyle(document.querySelector('[data-companies-for="demo.sense.vision"]')).display !== 'none', 'visible company column');
+    check(getComputedStyle(document.querySelector('[data-companies-for="demo.compute.controller"]')).display === 'none', 'hidden company column');
+    $('reset').click();
+    clickFilter('stage-filters', '1_to_10');
+    check(visible().join() === 'demo.compute.controller', 'stage 1_to_10 filter: ' + visible().join());
+    clickFilter('stage-filters', 'unknown');
+    check(visible().join() === 'demo.act.motion', 'unknown stage filter: ' + visible().join());
+    document.querySelector('[data-node="demo.act.motion"]').dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    check($('details').textContent.includes('未知（未填写）'), 'undeclared stage reads as unknown');
+    clickFilter('stage-filters', '');
+    check(visible().length === 3, 'all stages restored');
+    clickFilter('stage-filters', '0_to_1');
+    $('reset').click();
+    check(visible().length === 3 && !location.hash, 'reset clears stage filter');
+    const pressed = [...$('stage-filters').children].filter(button => button.getAttribute('aria-pressed') === 'true');
+    check(pressed.length === 1 && pressed[0].textContent === '全部', 'stage filter state after reset');
+    await wait();
+    document.querySelector('[data-node="demo.compute.controller"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    check($('details').textContent.includes('全球对齐') && $('details').textContent.includes('切入海外龙头供应链'), 'global supply chain alignment shown');
+    check(document.documentElement.scrollWidth <= innerWidth, '390px horizontal overflow');
+    check(errors.length === 0, 'script errors: ' + errors.join(', '));
+    document.body.dataset.testResult = 'PASS';
+  } catch (error) { document.body.dataset.testResult = 'FAIL: ' + error.message; }
+})();

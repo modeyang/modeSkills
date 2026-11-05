@@ -4,7 +4,7 @@
     "default": {
       "adapter": "agents",
       "path": "~/.agents/skills",
-      "profile": "agent/default",
+      "profile": "agent/global",
       "strategy": "symlink"
     },
     "codex-user": {

@@ -1,0 +1,92 @@
+schema_version: 1
+id: aipharma
+root: aiph
+title: AI制药与CXO产业链本体
+subtitle: 外包环节结构 · 技术模态与AI渗透层正交 · 不含估值、订单与BD快照
+adapter: investrag
+edge_kind: aipharma-ontology-edges
+segments:
+- id: mat
+  label: 上游原料与试剂
+  short: 原料
+- id: tool
+  label: 设备耗材与辅料
+  short: 工具
+- id: disc
+  label: 药物发现外包
+  short: 发现
+- id: pre
+  label: 临床前外包
+  short: 临床前
+- id: clin
+  label: 临床外包
+  short: 临床
+- id: cdmo
+  label: 商业化生产
+  short: CDMO
+- id: pharma
+  label: 创新药企业
+  short: 药企
+- id: sales
+  label: 流通与零售
+  short: 流通
+facets:
+- id: mod:small
+  label: 小分子
+  short: 小分子
+- id: mod:biologic
+  label: 大分子抗体
+  short: 大分子
+- id: mod:adc
+  label: ADC
+  short: ADC
+- id: mod:peptide
+  label: 多肽 / GLP-1
+  short: 多肽
+- id: mod:cgt
+  label: 细胞与基因治疗
+  short: CGT
+- id: mod:mrna
+  label: mRNA / 核酸
+  short: mRNA
+- id: ai:platform
+  label: AI 平台层
+  short: AI平台
+- id: ai:wetlab
+  label: AI 外溢的湿实验层
+  short: AI湿实验
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_AI制药与CXO产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: AI制药与CXO从原料试剂、设备耗材、药物发现、临床前、临床、商业化生产到药企与流通的节点关系图
+search_placeholder: 搜索公司、环节或节点 ID…
+grade_term: 模态/AI层
+grade_hint: mod:* 是技术模态（不同产能互不替代），ai:* 是 AI 渗透位置；两组正交，可叠在同一节点
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+related:
+- healthcare
+index_meta:
+  title: AI制药与CXO产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 医药·CXO
+  tags:
+  - AI制药
+  - CXO
+  - CRO
+  - CDMO
+  - ontology
+  - 交互图谱
+  summary: 交互查看AI制药与CXO的原料、工具、发现、临床前、临床、CDMO、药企与流通节点及公司归属，区分技术模态与AI渗透层。

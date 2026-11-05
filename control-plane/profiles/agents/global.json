@@ -1,0 +1,20 @@
+{
+  "$schema": "../../schemas/agent-profile.schema.json",
+  "constraints": {
+    "enforce_lockfile": true,
+    "enforce_policies": true
+  },
+  "extends": [
+    "agent/base"
+  ],
+  "include_skills": [
+    "mode/setup-glab-env"
+  ],
+  "defaults": {
+    "lockfile": "control-plane/skills.lock.json",
+    "policies": "control-plane/policies.json",
+    "project_profile": "project/modeskills",
+    "registry": "control-plane/registry.json"
+  },
+  "profile_id": "agent/global"
+}

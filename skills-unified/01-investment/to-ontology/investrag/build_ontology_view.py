@@ -263,9 +263,13 @@ ONTOLOGIES: dict[str, dict] = {
             {"id": "route:polymer", "label": "聚合物电解质路线", "short": "聚合物"},
             {"id": "phase:semi_solid", "label": "半固态过渡阶段", "short": "半固态"},
             {"id": "phase:all_solid", "label": "全固态终极形态", "short": "全固态"},
+            {"id": "form:prismatic", "label": "方壳封装", "short": "方壳"},
+            {"id": "form:cylindrical", "label": "圆柱封装", "short": "圆柱"},
+            {"id": "form:pouch", "label": "软包封装", "short": "软包"},
+            {"id": "form:blade", "label": "刀片封装", "short": "刀片"},
         ],
-        "grade_term": "技术路线/阶段",
-        "grade_hint": "路线标记可正交叠加，代表材料体系或产业化成熟阶段；未标记表示未限定或适用所有体系",
+        "grade_term": "技术路线/阶段/形态",
+        "grade_hint": "route/phase/form 三族正交可叠加（材料体系 × 产业化阶段 × 封装形态）；未标记表示未限定或适用所有体系",
         "relation_labels": {
             "feeds": "供给 / 传导", "processed_into": "加工产出",
             "uses": "使用", "competes_with": "竞争", "substitute_for": "替代",
@@ -775,7 +779,7 @@ def attach_thermal_exposures(nodes: list[dict], node_ids: set[str]) -> tuple[lis
         except (ValueError, yaml.YAMLError) as exc:
             frontmatter = text.split('---', 2)[1] if text.startswith('---') else ''
             if 'thermal.' in frontmatter:
-                errors.append(f'{source}: invalid card ({exc})')
+                errors.append(f'{source}: invalid card ({type(exc).__name__})')
             continue
         raw = fm.get('chain_exposures')
         thermal_hint = any('thermal.' in str(fm.get(field)) for field in ('chain_nodes', 'chain_adjacent', 'chain_exposures', 'chain_grade'))
@@ -1062,7 +1066,9 @@ def coverage_manifest() -> dict:
                     for bucket in ("directCompanies", "adjacentCompanies") for c in n[bucket]
                     for ref in ([] if "businesses" in c else c["evidence"]) if not ref["href"]}),
             }
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except yaml.YAMLError:
+            result[slug] = {"error": "invalid YAML"}
+        except (OSError, ValueError) as exc:
             result[slug] = {"error": str(exc)}
     return result
 

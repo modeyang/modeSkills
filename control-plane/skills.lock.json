@@ -1,5 +1,5 @@
 {
-  "hash": "ecc127ec953a6e552617ad066b5e6ad7604e884cdd0b1f0f8d82327cfa1d4c94",
+  "hash": "42d59fcb3b9061b67703462493f01b30ac64db67d66c1c354ff7fdbc294f3c2e",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -35,8 +35,35 @@
       ],
       "total_tokens": 45
     },
+    "agent/global": {
+      "hash": "b815a3d051e1322819e896ba9c11e13e7fe401d4a6124d3700a710ee4094cf14",
+      "selected_count": 2,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 45,
+          "tree_sha256": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41",
+          "id": "mode/setup-glab-env",
+          "install_name": "setup-glab-env",
+          "path": "skills-unified/06-utilities/setup-glab-env",
+          "token_estimate": 350,
+          "tree_sha256": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41"
+        }
+      ],
+      "total_tokens": 395
+    },
     "project/modeskills": {
-      "hash": "4abc5c2a5fa30ddd9ec3737f58debefedf16e1868618e658fbe832ddb49d0f2e",
+      "hash": "de62d1f579316d2faa94992044001cbc7c6dea30100eb803556f796625de9721",
       "selected_count": 6,
       "skills": [
         {
@@ -52,12 +79,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "dbc361e985edffd1a271845391a7dd6f72c7b465a82d9cce18c57fef3b2a7eca",
+          "hash": "554135d6da0dd9c0ea0fc8494c5855297ed45660dda4ca4f57a1d8095d25f2eb",
           "id": "mode/to-ontology",
           "install_name": "to-ontology",
           "path": "skills-unified/01-investment/to-ontology",
-          "token_estimate": 630,
-          "tree_sha256": "dbc361e985edffd1a271845391a7dd6f72c7b465a82d9cce18c57fef3b2a7eca"
+          "token_estimate": 756,
+          "tree_sha256": "554135d6da0dd9c0ea0fc8494c5855297ed45660dda4ca4f57a1d8095d25f2eb"
         },
         {
           "active_core": false,
@@ -100,9 +127,9 @@
           "tree_sha256": "d33d8e23ab56721a8603fed18f27e2bc9a0434c379ef61f593b20a65896126c6"
         }
       ],
-      "total_tokens": 3871
+      "total_tokens": 3997
     }
   },
-  "registry_hash": "de4ea6357564322fa0a133bb601b50badb809250e26a199c64afc237beea0444",
+  "registry_hash": "5c60dc211a157a7c52019632fc49b93bea3f767feaf09e66b90d17445067ce83",
   "version": 1
 }

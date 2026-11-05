@@ -415,7 +415,7 @@ def test_cli_blogger_add_default_sync_days_is_30():
 
 
 def test_cli_initial_sync_new_blogger_window_and_save(monkeypatch, tmp_path):
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from types import SimpleNamespace
 
     monkeypatch.setenv("DOUYIN_MONITOR_HOME", str(tmp_path))
@@ -446,11 +446,13 @@ def test_cli_initial_sync_new_blogger_window_and_save(monkeypatch, tmp_path):
     sqlite = FakeSqlite()
     result = cli._initial_sync_new_blogger(FakeService(), sqlite, "MS4w.new", 30)
 
-    # 窗口：[今天 - 29 天, 明天)，含今天；2026-08-23 → 2026-07-25 ~ 2026-08-24
-    assert captured["start_date"] == datetime(2026, 7, 25)
-    assert captured["end_date"] == datetime(2026, 8, 24)
+    # 窗口：[今天 - 29 天, 明天)，含今天；按运行当天的日期推导，避免写死日期后过期
+    today = datetime.now().date()
+    start = today - timedelta(days=29)
+    assert captured["start_date"] == datetime.combine(start, datetime.min.time())
+    assert captured["end_date"] == datetime.combine(today + timedelta(days=1), datetime.min.time())
     assert captured["blogger_keys"] == ["MS4w.new"]
-    assert result == {"window": "2026-07-25 ~ 2026-08-23", "synced_videos": 2}
+    assert result == {"window": f"{start} ~ {today}", "synced_videos": 2}
     assert sqlite.upserts == [("MS4w.new", 2)]
 
 

@@ -8,6 +8,19 @@
 
 问题写进 `concept.md` 的正文，节点只在能服务某个问题时才建。
 
+可在 `ontology.yaml` 的可选 `theses` 列表中记录可证伪假说：
+
+```yaml
+theses:
+  - id: supply-constraint
+    statement: 某环节供给约束可能影响后续环节
+    critical_path: [demo.sense.vision, demo.compute.controller]
+    key_drivers: [交付周期]
+    falsification_triggers: [交付周期持续恢复正常]
+```
+
+每个假说的 id 必须唯一且为小写 slug；陈述、关键路径、驱动因素和证伪条件均不能为空，路径节点必须已声明。路径仅记录研究者的假说，不验证边的连接、因果或来源。
+
 ## 2. 来源审计
 
 来源、抽取、知识、判断四层分开，不把模型推断写成来源事实。
@@ -40,7 +53,17 @@
 
 节点粒度判据：**能不能被两家公司以不同方式竞争**。能，就够细；不能，就并入上层。
 
-每个节点写 `summary`（定义）与 `bottleneck`（卡点）。卡点要能被证伪：写「识别精度受限于标定与算力」，不写「技术壁垒高」。
+粒度不能从任何一份现成分层直接抄。二手行业整理、行业报告目录和已有公司名单的分层都不是产业树：它们的分段通常停在上游/中游/下游或三五个大环节，按那种分层建节点，之后无论怎么找公司都会发现无处可挂。正确顺序是先展开产业自己的交付物边界，再去找公司：
+
+1. 展开材料家族：同一功能下的并行路线各自成节点（如玻纤砂与布、普通布与低介电布与石英布、球形填料与熔融填料、环氧与 PPE 与碳氢与 PTFE）。
+2. 展开代际与路线：代际不进 id，用 facet 表达；把“某代之后的路线分叉”当并行节点，不写成线性升级。
+3. 展开工艺与设备：按工序拆，不要把钻孔、曝光、电镀、蚀刻、检测塑成一个“装备”节点。
+4. 展开交付物：同一类终端产品下按板型与用途拆（多层、HDI、高多层背板、厚铜与电源板、软板、软硬结合、封装基板、消费电子板、定制小批量），并注明某个维度是交付物、用途还是订单模式。
+5. 展开需求侧：终端应用单独成段，明确它是需求侧 sink，不能把板厂应用条目当供给业务写进去。
+
+每个节点写 `summary`（定义）与 `bottleneck`（卡点）。`summary` 要写清“它是什么、不是什么”，把容易混的相邻节点当场分开；卡点要能被证伪：写「识别精度受限于标定与算力」，不写「技术壁垒高」。节点定义在拿到标准、工艺手册或发行人披露前是结构假说，应在文本里标明。
+
+自查：若行业从业者能立刻举出三个你图上没有的细分，说明节点树层级不够，先补树而不是补公司。
 
 ## 6. 正交拆解与 facet
 
@@ -72,7 +95,13 @@ facets:
 
 每条边标 `confidence`（high/medium/low）。桥接节点（指向另一个本体）用 `adjacent_to`，不挂公司映射。
 
-拓扑是导航结构，不是利润传导证明：`feeds` 不等于涨价可传导，`competes_with` 不等于份额互斥。
+节点和边可选 `evidence` 字段，写本体内相对来源路径，校验与公司卡同级（必须存在、不得绝对路径或越界）。没有证据时 `coverage` 的 `missingEvidence` 会显式报缺证节点/边数量；有路径也不代表来源已支持该 claim。
+
+节点可选 `stage`：`R&D`、`0_to_1`、`1_to_10`、`mature`、`declining`，表示技术生命周期阶段；未填写即未知，不推定成熟。节点也可选 `global_benchmark`（非空字符串），记录海外领跑者或标准制定者名称，允许非上市公司；它是研究锚点，仍需来源支持。
+
+`substitute_for` 边可填写非空字符串 `tipping_point`，描述有依据的可观测替代触发条件；它不是对替代时间或结果的预测。缺失或 `null` 表示未知，校验和构建仍可通过，coverage、CLI 和 HTML 会按边序号及两端节点提示缺口；空白或其他类型会报错。其他关系无需此字段。
+
+查询和冲击推演按供给方向遍历：`feeds`、`processed_into` 沿原箭头，`uses` 反向；上游查询反转上述方向。竞争、替代和相邻关系不参与遍历。冲击的关联公司包括起点及可达节点的 exposure，不代表受损；结构可达不证明价格或利润传导。
 
 ## 8. 业务级 Exposure
 
@@ -89,6 +118,17 @@ facets:
 | `evidence` | 本体内相对路径 | 必须存在；不接受越界与绝对路径 |
 | `as_of` | ISO 日期 | 证据对应的时点，不是录入日期 |
 | `verification_status` | unverified / verified / disputed / outdated | 单一非权威来源只能 unverified |
+| `global_alignment` | 可选 `global_supply_chain` / `domestic_substitution` | 分别表示切入海外龙头供应链或对标国产替代；未填写即未知，不自动推断 |
+| `revenue_exposure_pct` | 0–100 数值或 `[下限, 上限]` | 可选；未知就不写，不填 0 |
+| `profit_contribution_pct` | 同 `revenue_exposure_pct` | 可选；估算要能指回证据 |
+| `supply_tier` | tier_1 / tier_2 / sub_contractor | 可选；没有供应层级证据就不写 |
+| `customer_anchors` | 客户名列表 | 可选；只写有证据的绑定，不把“潜在客户”写进来 |
+
+量化字段是**可选**的规模刻画，不是入图前置条件。缺失或写 `null` 都表示未知，必须在 `coverage` 的 `unquantifiedExposures` 里显示为缺口，不得用行业均值或其他公司的占比填充。`0` 只在确实确认占比为零时使用，因为它会被当成已量化数据。区间用于表达未披露情况下的估算范围，写入时必须与 `evidence` 指向的材料一致；`verification_status` 不是 `verified` 时，界面按估算显示。
+
+节点可选经济属性：`bom_share_pct`（终端 BOM 成本占比）、`market_size`（`value` 正数、`unit`、`as_of` 在 1900–2100 的年度）、`cr3_cr5`（集中度，具体是 CR3 还是 CR5 需在本体里写明）、`capex_intensity`（high/medium/low，资本开支强度）。边的可选属性：`pricing_power`（cost_pass_through 可顺价 / absorbed 自我消化 / squeezed 双向承压）与 `cost_sensitivity`（上游占成本比重）。
+
+这些字段都**没有单项证据链接**，只能作为结构参考：本体级的节点/边经济属性不带来源，不能当作已核实的市场数据，也不能证明利润传导。要支撑投资结论，仍需另外的价格、订单、毛利率与份额证据。
 
 `direct` 判据：公司公告、财报、招股书或产品页能指到该业务产出该节点产品，且收入或产能可归属。
 `adjacent` 判据：同一技术、同一客户或同一产线延伸，但没有独立收入归属证据。
@@ -113,7 +153,7 @@ facets:
 
 ## 新增行业的最小步骤
 
-只改配置和内容，不改 Python。示例数据均为虚构。
+只改配置和内容，不改 Python。`examples/demo-*` 是虚构数据；`examples/pcb-industry` 是真实主题的未核验草图，且刻意不复用知识库里的旧 PCB 本体。
 
 1. 复制一个示例，保留原示例：
 
@@ -133,4 +173,6 @@ facets:
 
    构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
-参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据。
+参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 则是无来源、无公司卡的真实主题草图。
+
+使用 `query <ontology_dir> --theses [--json]` 查看假说；`critical_path` 仅为用户声明的节点顺序，校验只确认节点存在，未验证边连通或因果关系。

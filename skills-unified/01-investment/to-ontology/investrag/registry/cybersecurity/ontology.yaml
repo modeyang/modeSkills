@@ -1,0 +1,91 @@
+schema_version: 1
+id: cybersecurity
+root: sec
+title: 网络安全产业链本体
+subtitle: 结构关系可视化 · 防御闭环拓扑与多维业务映射 · 不含盘中行情与订单快照
+adapter: investrag
+edge_kind: cybersecurity-ontology-edges
+segments:
+- id: edge
+  label: 边界与流量安全
+  short: 边界
+- id: end
+  label: 终端与工作负载
+  short: 终端
+- id: secops
+  label: 安全运营与分析
+  short: 运营
+- id: data
+  label: 数据安全与商密
+  short: 数据
+- id: cloud
+  label: 云原生与零信任
+  short: 云/身份
+- id: app_ai
+  label: 内容与AI安全
+  short: 内容AI
+- id: serv
+  label: 安全服务与取证
+  short: 服务
+facets:
+- id: form:box
+  label: 硬件一体机
+  short: 硬件
+- id: form:sw
+  label: 纯软件系统
+  short: 软件
+- id: form:saas
+  label: 云交付SaaS/订阅
+  short: SaaS
+- id: form:service
+  label: 专业安全服务
+  short: 服务
+- id: arch:zerotrust
+  label: 零信任架构
+  short: 零信任
+- id: arch:cloudnative
+  label: 云原生架构
+  short: 云原生
+- id: ai:multimodal
+  label: 多模态视听AI
+  short: 视听AI
+- id: ai:stat_ml
+  label: 统计机器学习/UEBA
+  short: 行为ML
+- id: ai:agent
+  label: 安全Agent/AI编排
+  short: Agent
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_网络安全产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: 网络安全从边界、端点、安全运营、数据密码、云与零信任、内容安全到服务的节点关系图
+search_placeholder: 搜索公司、产品或节点 ID…
+grade_term: 形态/路线
+grade_hint: 正交维度标记（交付形态、架构范式与智能演进）；未标记表示未限定或适用通用环境
+relation_labels:
+  feeds: 供给 / 输入
+  processed_into: 演进产出
+  uses: 编排 / 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: 网络安全产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 计算机·网络安全
+  tags:
+  - 网络安全
+  - 数据安全
+  - 零信任
+  - 密码学
+  - 内容安全
+  - ontology
+  - 交互图谱
+  summary: 交互查看网络安全边界、端点、安全运营、数据密码、云与零信任、内容安全及安全服务节点与公司业务映射。

@@ -70,6 +70,8 @@ class RecordingChannel(BskBrowserChannel):
         return self._available
 
     def start(self) -> str:
+        if not self.session_id:
+            self._navigated = False
         self.session_id = "test-session"
         return self.session_id
 
@@ -241,6 +243,55 @@ def test_capture_retries_before_giving_up(monkeypatch):
 
     assert channel.capture_signed_urls(SEC_UID) == ["signed-url"]
     assert len(calls) == 3
+
+
+def test_capture_restarts_once_after_failure_and_between_captures(monkeypatch):
+    channel = RecordingChannel(urls=[], retry_wait_seconds=0)
+    events = []
+    monkeypatch.setattr(channel, "close", lambda: (events.append("restart"), setattr(channel, "session_id", None)))
+    monkeypatch.setattr(channel, "_navigate", lambda sec: events.append(sec))
+    responses = iter([[], [{"url": _signed_url(SEC_UID), "status": 200}],
+                      [{"url": _signed_url(SEC_UID), "status": 200}]])
+    monkeypatch.setattr(channel, "_read_network", lambda cursor: (next(responses), 0))
+
+    assert channel.capture_signed_urls(SEC_UID) == [_signed_url(SEC_UID)]
+    assert channel.capture_signed_urls(SEC_UID) == [_signed_url(SEC_UID)]
+    assert events == [SEC_UID, "restart", SEC_UID, "restart", SEC_UID]
+
+
+@pytest.mark.parametrize("setting,expected", [("", False), ("1", True), ("YES", True)])
+def test_capture_blank_reset_setting(monkeypatch, setting, expected):
+    monkeypatch.setenv("DOUYIN_BLANK_RESET", setting)
+    channel = RecordingChannel(urls=[_signed_url(SEC_UID)])
+    calls = []
+    monkeypatch.setattr(channel, "_open_blank", lambda: calls.append(True))
+
+    assert channel.capture_signed_urls(SEC_UID) == [_signed_url(SEC_UID)]
+    assert bool(calls) is expected
+
+
+def test_capture_retries_if_restart_fails(monkeypatch):
+    channel = RecordingChannel(urls=[_signed_url(SEC_UID)], retry_wait_seconds=0)
+    starts = iter([True, False, True])
+
+    def start():
+        if channel.session_id:
+            return channel.session_id
+        if not next(starts):
+            raise MonitorError("browser_error", "start failed")
+        channel.session_id = "s"
+        channel._navigated = False
+        return "s"
+
+    monkeypatch.setattr(channel, "start", start)
+    attempts = iter([MonitorError("browser_error", "navigation failed"), None])
+    def navigate(_sec):
+        error = next(attempts)
+        if error:
+            raise error
+    monkeypatch.setattr(channel, "_navigate", navigate)
+
+    assert channel.capture_signed_urls(SEC_UID) == [_signed_url(SEC_UID)]
 
 
 def test_capture_gives_up_after_max_attempts(monkeypatch):

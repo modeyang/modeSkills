@@ -11,6 +11,7 @@ Handoff / onboarding docs are **indexed here** so a fresh agent can find them wi
 | Repo-wide — unified Skill distribution / harness / token optimization | [docs/skill-harness-handoff.md](docs/skill-harness-handoff.md) | 2026-07-25 | Verified baseline, safety findings, next-phase constraints; authoritative design artifacts under `control-plane/`. |
 | `skills-unified/02-content-extraction/douyin-monitor` — dashboard rework | [HANDOFF_DOUYIN_DASHBOARD.md](skills-unified/02-content-extraction/douyin-monitor/HANDOFF_DOUYIN_DASHBOARD.md) | 2026-09-18 | Four confirmed requirements, page/tab structure, API list, cache layout, acceptance results, screenshot index. |
 | `skills-unified/02-content-extraction/douyin-monitor` — weekly ops | [HANDOFF_WEEKLY_20260920.md](skills-unified/02-content-extraction/douyin-monitor/HANDOFF_WEEKLY_20260920.md) | 2026-09-20 | Argus anti-bot outage timeline, browser signature channel, 18 lessons learned, open backfill risk. |
+| `skills-unified/02-content-extraction/douyin-parser` — image notes | [HANDOFF_IMAGE_NOTE.md](skills-unified/02-content-extraction/douyin-parser/HANDOFF_IMAGE_NOTE.md) | 2026-11-04 | Live acceptance status, browser prototype findings, and remaining implementation work. |
 
 **Conventions**
 
