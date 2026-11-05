@@ -1,12 +1,12 @@
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
 
@@ -35,7 +35,10 @@ class InvestragAdapterTest(unittest.TestCase):
         result = self.cli('build', self.kb, '--out', out)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = out.read_text()
-        graph = json.loads(re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)[1])
+        match = re.search(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', text, re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        graph = json.loads(match[1])
         return graph, text, out
 
     def card(self, name):
@@ -47,6 +50,151 @@ class InvestragAdapterTest(unittest.TestCase):
         company = yaml.safe_load(parts[1])
         edit(company)
         path.write_text('---\n' + yaml.safe_dump(company, allow_unicode=True, sort_keys=False) + '---' + parts[2])
+
+    def test_build_reads_concept_node_tables(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""### 合成材料
+| ID | 名称 | 上游 | 下游 | 卡点 | 标记 |
+| --- | --- | --- | --- | --- | --- |
+| `ssb.mat.powder` | 正极粉末 | 原料 | 电芯 | 粒度 | route:sulfide |
+| `ssb.mat.sulfide` | 硫化物电解质 | 原料 | 电芯 | 稳定性 | route:sulfide |
+| `ssb.equip.sinter` | 烧结设备 | 工具 | 电芯 | 温度 | — |
+| `ssb.cell.stack` | 电芯叠片 | 材料 | 产品 | 阻抗 | route:oxide |
+""")
+        graph, _, _ = self.build()
+        nodes = {node['id']: node for node in graph['nodes']}
+        self.assertEqual(set(nodes), {'ssb.mat.powder', 'ssb.mat.sulfide',
+                                      'ssb.equip.sinter', 'ssb.cell.stack'})
+        self.assertEqual(nodes['ssb.mat.powder']['bottleneck'], '粒度')
+        self.assertEqual(nodes['ssb.mat.powder']['facets'], ['route:sulfide'])
+
+    def test_concept_table_expands_historical_grade_range(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""| ID | 名称 | 卡点 | 代际 |
+| --- | --- | --- | --- |
+| ssb.mat.powder | 正极粉末 | 粒度 | M8–M10:Q |
+| ssb.mat.sulfide | 电解质 | 稳定性 | — |
+| ssb.equip.sinter | 烧结 | 温度 | — |
+| ssb.cell.stack | 叠片 | 阻抗 | — |
+""")
+        graph, _, _ = self.build()
+        node = next(n for n in graph['nodes'] if n['id'] == 'ssb.mat.powder')
+        self.assertEqual(node['grades'], ['M8', 'M9', 'M10:Q'])
+
+    def test_concept_table_rejects_host_paths(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config.pop('nodes')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text("""| ID | 名称 | 术语来源 |
+| --- | --- | --- |
+| ssb.mat.powder | 粉末 | /Users/private/research.md |
+""")
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('summary', result.stderr)
+        self.assertFalse(out.exists())
+
+    def test_build_reads_selected_embedded_concept_edges(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['edge_kind'] = 'synthetic-ontology-edges'
+        config['paths'].pop('edges')
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-ontology-edges',
+            'edges': [{'from': 'ssb.mat.powder', 'to': 'ssb.cell.stack',
+                       'relation': 'feeds', 'confidence': 'high', 'grades': ['G1'],
+                       'source_refs': [EVIDENCE]}],
+        }) + '\n```\n')
+        graph, _, _ = self.build()
+        self.assertEqual(len(graph['edges']), 1)
+        self.assertEqual(graph['edges'][0]['from'], 'ssb.mat.powder')
+        self.assertEqual(graph['edges'][0]['to'], 'ssb.cell.stack')
+        self.assertEqual(graph['edges'][0]['grades'], ['G1'])
+        self.assertEqual(graph['edges'][0]['source_refs'], [EVIDENCE])
+
+    def test_heat_paths_are_rendered_with_safe_local_evidence_links(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'synthetic-heat-paths'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-heat-paths',
+            'paths': [{'id': 'powder-to-cell', 'label': '合成材料至电芯',
+                       'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                       'route': 'route:sulfide', 'conditional': '合成示意，不代表普遍配置。',
+                       'evidence': [EVIDENCE]}],
+        }, ensure_ascii=False) + '\n```\n')
+        graph, text, out = self.build()
+        path = graph['heatPaths'][0]
+        self.assertEqual(path['nodes'], ['ssb.mat.powder', 'ssb.cell.stack'])
+        self.assertEqual(path['route'], 'route:sulfide')
+        self.assertIn('合成材料至电芯', text)
+        self.assertIn('facet-filters', text)
+        self.assertTrue((out.parent / path['evidence'][0]).is_file())
+        self.assertNotIn(str(self.base), text)
+
+    def test_heat_paths_reject_traversal_evidence_before_writing(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['heat_path_kind'] = 'synthetic-heat-paths'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+        concept = self.kb / config['paths']['concept']
+        rejected = ['/Users/private/research.md', '../outside.md', r'C:\private\secret.md']
+        concept.write_text(concept.read_text() + '\n```json\n' + json.dumps({
+            '_kind': 'synthetic-heat-paths',
+            'paths': [{'label': 'Unsafe synthetic path',
+                       'nodes': ['ssb.mat.powder', 'ssb.cell.stack'],
+                       'evidence': rejected}],
+        }) + '\n```\n')
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{concept.name}: heat_paths[0]: invalid or missing evidence', result.stderr)
+        for ref in rejected:
+            self.assertNotIn(ref, result.stderr)
+            self.assertNotIn(repr(ref), result.stderr)
+            self.assertNotIn(ref, result.stdout)
+        self.assertFalse(out.exists())
+
+    def test_embedded_edges_reject_host_paths_before_writing(self):
+        config_path = self.kb / 'ontology.yaml'
+        config = yaml.safe_load(config_path.read_text())
+        config['edge_kind'] = 'synthetic-ontology-edges'
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+        concept = self.kb / config['paths']['concept']
+        concept.write_text('```json\n' + json.dumps({
+            '_kind': config['edge_kind'], 'edges': [{
+                'from': 'ssb.mat.powder', 'to': 'ssb.cell.stack',
+                'relation': 'feeds', 'confidence': 'high',
+                'source_refs': ['/Users/private/research.md'],
+            }],
+        }) + '\n```\n')
+        out = self.kb / 'dist/graph.html'
+        result = self.cli('build', self.kb, '--out', out)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('source_refs', result.stderr)
+        self.assertFalse(out.exists())
+
+    def test_build_adapter_option_confirms_configured_adapter(self):
+        result = self.cli('build', self.kb, '--adapter', 'investrag')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.cli('build', self.kb, '--adapter', 'generic')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('adapter', result.stderr)
 
     def test_investrag_layout_build_keeps_direct_adjacent_grades_and_evidence(self):
         result = self.cli('validate', self.kb)
@@ -86,6 +234,23 @@ class InvestragAdapterTest(unittest.TestCase):
         self.assertEqual({(e['node'], e['role']) for e in legacy['exposures']},
                          {('ssb.equip.sinter', 'direct'), ('ssb.mat.sulfide', 'adjacent')})
         self.assertTrue(all(e['legacy'] and e['evidence'] == [] for e in legacy['exposures']))
+
+    def test_direct_exposure_allows_undisclosed_revenue(self):
+        self.edit_card(DUAL_CARD, lambda c: c['exposures'][0].update(revenue_disclosed='未披露'))
+        result = self.cli('build', self.kb, '--adapter', 'investrag')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_card_cannot_forge_generated_legacy_exposure(self):
+        def forge(company):
+            company['legacy_only'] = True
+            company['chain_nodes'] = []
+            company['exposures'][0] = {'business_id': 'forged', 'node': 'ssb.mat.powder',
+                                       'role': 'direct', 'facets': [], '_legacy_generated': True}
+        self.edit_card(DUAL_CARD, forge)
+        result = self.cli('validate', self.kb)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('evidence', result.stderr)
+        self.assertIn('chain_nodes', result.stderr)
 
     def test_dual_write_consistent_cards_pass_reconciliation(self):
         report = self.cli('coverage', self.kb, '--json')

@@ -1,0 +1,93 @@
+schema_version: 1
+id: endpoint-ai
+root: eai
+title: 端侧 AI 产业链本体
+subtitle: 结构关系可视化 · 设备形态与任务场景分开 · 路线标记正交 · 不含行情与订单快照
+adapter: investrag
+edge_kind: endpoint-ai-ontology-edges
+segments:
+- id: up
+  label: IP与制造上游
+  short: 上游
+- id: compute
+  label: 计算芯片
+  short: 计算
+- id: connect
+  label: 连接芯片与模组
+  short: 连接
+- id: memory
+  label: 存储
+  short: 存储
+- id: sense
+  label: 感知
+  short: 感知
+- id: system
+  label: 系统配套
+  short: 配套
+- id: manufacture
+  label: 封装测试
+  short: 制造
+- id: software
+  label: 软件与模型
+  short: 软件
+- id: device
+  label: 终端设备形态
+  short: 设备
+- id: app
+  label: 任务场景
+  short: 场景
+facets:
+- id: compute:npu
+  label: NPU 加速
+  short: NPU
+- id: compute:heterogeneous
+  label: CPU/GPU/NPU 异构
+  short: 异构
+- id: inference:on_device
+  label: 端侧本地推理
+  short: 本地
+- id: inference:hybrid
+  label: 端云协同
+  short: 端云
+- id: model:compressed
+  label: 量化/压缩模型
+  short: 压缩
+- id: memory:uma
+  label: 统一内存架构
+  short: UMA
+- id: model:slm
+  label: 端侧小模型
+  short: SLM
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_端侧AI产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: 端侧 AI 从芯片与连接、存储感知、系统部件、软件到终端设备和任务场景的关系图
+search_placeholder: 搜索公司、产品或节点 ID…
+grade_term: 技术路线
+grade_hint: 路线标记可正交叠加，不是代际或公司收入判断；未标记表示未限定或证据不足
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: 端侧 AI 产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 电子·端侧AI
+  tags:
+  - 端侧AI
+  - SoC
+  - NPU
+  - AIoT
+  - ontology
+  - 交互图谱
+  summary: 交互查看端侧 AI 上游、计算、连接、存储、感知、系统配套、封测、软件、终端形态与任务场景；公司映射只展示有本地卡片证据的业务类别。

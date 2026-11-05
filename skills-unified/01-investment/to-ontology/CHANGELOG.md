@@ -2,6 +2,13 @@
 
 本技能遵循 [Semantic Versioning](https://semver.org/)。首版为 `0.1.0`，是开源发布包版本，接口仍可能小幅调整。
 
+## Unreleased — 适配器迁移与投资研究字段（issue #28 / #29 / #30）
+
+- `validate`, `coverage` and `build` accept `--config` for configurations outside the knowledge-base root; `build --adapter` verifies the configured adapter. Ten legacy registry configurations are included for migration.
+- INVESTRAG reads selected-industry company mappings, legacy edge defaults and optional embedded edges, node table headers `ID`/`节点`, and spaced historical ranges. Production company and rendering parity remain incomplete; the legacy builder remains the supported production path.
+- **量化暴露度**（#29）：exposure 新增可选 `revenue_exposure_pct`、`profit_contribution_pct`、`supply_tier`、`customer_anchors`，区间需升序且在 0–100 内。缺失表示未知，并在 `coverage` 新增的 `unquantifiedExposures` 中列为缺口，不填 0。
+- **节点经济属性**（#30）：节点新增可选 `bom_share_pct`、`market_size`、`cr3_cr5`、`capex_intensity`；边新增可选 `pricing_power`、`cost_sensitivity`。详情面板展示这些字段，并保留“结构关系不证明利润传导”的声明。
+
 ## 未发布 — 结构查询、导出与冲击推演
 
 - 新增可校验的可选 `theses`，以及按有向边、防环和深度限制的查询与冲击推演；关联公司仅反映 exposure，结构可达不代表受损或利润传导。

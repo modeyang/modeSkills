@@ -1,0 +1,85 @@
+schema_version: 1
+id: solid-state-battery
+root: ssb
+title: 固态电池产业链本体
+subtitle: 结构关系可视化 · 电解质技术路线横比 · 制造重构与高阶应用场景 · 不含行情与短期预期
+adapter: investrag
+edge_kind: ssb-ontology-edges
+segments:
+- id: mat
+  label: 核心原材料与前驱体
+  short: 原料
+- id: elem
+  label: 电解质与电极活性物质
+  short: 材料
+- id: equip
+  label: 核心重构专用制造设备
+  short: 设备
+- id: cell
+  label: 电芯制造与系统集成
+  short: 电芯
+- id: app
+  label: 高阶终端应用场景
+  short: 应用
+facets:
+- id: route:sulfide
+  label: 硫化物电解质路线
+  short: 硫化物
+- id: route:oxide
+  label: 氧化物电解质路线
+  short: 氧化物
+- id: route:polymer
+  label: 聚合物电解质路线
+  short: 聚合物
+- id: phase:semi_solid
+  label: 半固态过渡阶段
+  short: 半固态
+- id: phase:all_solid
+  label: 全固态终极形态
+  short: 全固态
+- id: form:prismatic
+  label: 方壳封装
+  short: 方壳
+- id: form:cylindrical
+  label: 圆柱封装
+  short: 圆柱
+- id: form:pouch
+  label: 软包封装
+  short: 软包
+- id: form:blade
+  label: 刀片封装
+  short: 刀片
+paths:
+  sources: 01_sources/raw
+  source_index: 01_sources/source_index
+  extracted: 01_sources/extracted
+  companies: 02_knowledge/companies
+  concepts: 02_knowledge/concepts
+  concept: 02_knowledge/concepts/concept_固态电池产业链本体.md
+  output: deliverables/dashboards/knowledge
+graph_aria: 固态电池从原材料、电解质与电极活性材料、专用设备、电芯制造到终端应用的节点关系图
+search_placeholder: 搜索公司、材料、设备或节点 ID…
+grade_term: 技术路线/阶段/形态
+grade_hint: route/phase/form 三族正交可叠加（材料体系 × 产业化阶段 × 封装形态）；未标记表示未限定或适用所有体系
+relation_labels:
+  feeds: 供给 / 传导
+  processed_into: 加工产出
+  uses: 使用
+  competes_with: 竞争
+  substitute_for: 替代
+index_meta:
+  title: 固态电池产业链本体交互图谱
+  type: 产业链研究
+  asset:
+  - 产业链多标的
+  sectors:
+  - 新能源·固态电池
+  tags:
+  - 固态电池
+  - 硫化物
+  - 氧化物
+  - 硅碳负极
+  - 干法电极
+  - ontology
+  - 交互图谱
+  summary: 交互查看固态电池核心原料、电解质、正负极、制造设备、电芯总成与高阶应用节点及公司归属，区分直接业务与相邻配套关系。

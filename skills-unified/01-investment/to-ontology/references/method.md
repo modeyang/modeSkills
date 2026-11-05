@@ -119,6 +119,16 @@ facets:
 | `as_of` | ISO 日期 | 证据对应的时点，不是录入日期 |
 | `verification_status` | unverified / verified / disputed / outdated | 单一非权威来源只能 unverified |
 | `global_alignment` | 可选 `global_supply_chain` / `domestic_substitution` | 分别表示切入海外龙头供应链或对标国产替代；未填写即未知，不自动推断 |
+| `revenue_exposure_pct` | 0–100 数值或 `[下限, 上限]` | 可选；未知就不写，不填 0 |
+| `profit_contribution_pct` | 同 `revenue_exposure_pct` | 可选；估算要能指回证据 |
+| `supply_tier` | tier_1 / tier_2 / sub_contractor | 可选；没有供应层级证据就不写 |
+| `customer_anchors` | 客户名列表 | 可选；只写有证据的绑定，不把“潜在客户”写进来 |
+
+量化字段是**可选**的规模刻画，不是入图前置条件。缺失或写 `null` 都表示未知，必须在 `coverage` 的 `unquantifiedExposures` 里显示为缺口，不得用行业均值或其他公司的占比填充。`0` 只在确实确认占比为零时使用，因为它会被当成已量化数据。区间用于表达未披露情况下的估算范围，写入时必须与 `evidence` 指向的材料一致；`verification_status` 不是 `verified` 时，界面按估算显示。
+
+节点可选经济属性：`bom_share_pct`（终端 BOM 成本占比）、`market_size`（`value` 正数、`unit`、`as_of` 在 1900–2100 的年度）、`cr3_cr5`（集中度，具体是 CR3 还是 CR5 需在本体里写明）、`capex_intensity`（high/medium/low，资本开支强度）。边的可选属性：`pricing_power`（cost_pass_through 可顺价 / absorbed 自我消化 / squeezed 双向承压）与 `cost_sensitivity`（上游占成本比重）。
+
+这些字段都**没有单项证据链接**，只能作为结构参考：本体级的节点/边经济属性不带来源，不能当作已核实的市场数据，也不能证明利润传导。要支撑投资结论，仍需另外的价格、订单、毛利率与份额证据。
 
 `direct` 判据：公司公告、财报、招股书或产品页能指到该业务产出该节点产品，且收入或产能可归属。
 `adjacent` 判据：同一技术、同一客户或同一产线延伸，但没有独立收入归属证据。

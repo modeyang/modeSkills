@@ -10,7 +10,7 @@ from .config import STAGE_LABELS
 
 # shortcut: known roots, drive letters, UNC and slash-leading ASCII tokens are detectable; unclassifiable path-like prose can only be approximated, so this is not a guarantee against leaks.
 HOST_PATH = re.compile(
-    r'(?:/(?:Users|home|root|Volumes|private|tmp|etc|var|opt|mnt|srv|usr|media|run)(?:/|\b)'
+    r'(?:/(?:Users|home|root|Volumes|private|tmp|etc|var|opt|mnt|srv|usr|media|run|用户)(?:/|\b)'
     r'|~[/\\]|[A-Za-z]:[/\\]|\\\\[^\s\\]+\\[^\s\\]+'
     # Slash-leading ASCII token: Chinese prose such as 材料/设备/工艺 never starts a segment here.
     r'|(?<![\w.])/(?=[^\s/]*[A-Za-z0-9])[^\s/]+/[^\s/]+)')

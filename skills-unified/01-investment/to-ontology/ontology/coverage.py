@@ -1,7 +1,8 @@
 """Report coverage gaps using the same inputs and validation as the builder."""
 
 KEYS = ('unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-        'invalidEvidence', 'unmigratedCards', 'missingTippingPoints', 'errors')
+        'invalidEvidence', 'unmigratedCards', 'unquantifiedExposures',
+        'missingTippingPoints', 'errors')
 
 
 def coverage(data, errors):
@@ -13,6 +14,8 @@ def coverage(data, errors):
     result['invalidEvidence'] = [error for error in errors if '.evidence:' in error]
     if not data:
         return {**result, 'missingEvidence': {'nodeCount': 0, 'edgeCount': 0, 'nodes': [], 'edges': []}}
+    if data['config'].get('adapter') == 'investrag':
+        result['unmappedCards'] = data.get('unmapped_cards', [])
     result['unmigratedCards'] = [company.get('company_id') for company in data['companies']
                                  if company.get('legacy_only')]
     mapped = set()
@@ -20,6 +23,13 @@ def coverage(data, errors):
         exposures = company.get('exposures')
         if not isinstance(exposures, list):
             continue
+        for exposure in exposures:
+            if isinstance(exposure, dict) and exposure.get('role') == 'direct' \
+                    and not exposure.get('legacy') \
+                    and exposure.get('revenue_exposure_pct') is None:
+                result['unquantifiedExposures'].append(
+                    {'company': company.get('company_id'), 'business': exposure.get('business_id'),
+                     'node': exposure.get('node')})
         for role, field in (('direct', 'chain_nodes'), ('adjacent', 'chain_adjacent')):
             assigned = {e['node'] for e in exposures if isinstance(e, dict)
                         and e.get('role') == role and isinstance(e.get('node'), str)}
