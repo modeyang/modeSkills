@@ -1,10 +1,10 @@
 # 数据契约与暴露面
 
-实现与权威契约都在 INVESTRAG 仓库（`scripts/portfolio_collector.py`、`scripts/portfolio_sync.py`、`scripts/portfolio_publication.sql`、`scripts/portfolio_idempotency_migration.sql` 及其 `docs/portfolio-*.md`）。本文只登记本技能需要的判据，并把最容易忽略的暴露面写在最前面。
+实现与权威契约位于本技能目录的 `scripts/`。本文登记本技能需要的判据，并把暴露面写在最前面。
 
 ## 暴露面（先读这一节）
 
-**所有通过 `portfolio_publication.publish()` 写入的内容，最终都可能被匿名只读 RPC 读到。** 发布库默认不开放，但 owner 一旦按 `docs/portfolio-publication.md` 的做法把 schema 暴露到 API、并给 `anon` 授予 schema usage 与函数 EXECUTE，互联网上的匿名调用者就能：
+**所有通过 `portfolio_publication.publish()` 写入的内容，最终都可能被匿名只读 RPC 读到。** 发布库默认不开放，但 owner 一旦按部署方的授权配置把 schema 暴露到 API、并给 `anon` 授予 schema usage 与函数 EXECUTE，互联网上的匿名调用者就能：
 
 - 用 `changes(after, limit)` 逐个游标翻完整事件流（包括历史与已被取代的版本、`reconstructed`/`unknown` 快照）；
 - 用 `executions(from, to, …)` / `snapshots(from, to, …)` 按日期区间检索；
@@ -14,7 +14,7 @@
 
 1. **发布即公开**：一条事件进入 `events` 就等价于进入只读互联网（在该部署已开放匿名读的前提下）。不要把「以后再说」的字段先发布出去。
 2. **收窄字段不等于召回**：`settings.*_fields` 只影响投影，读者看到的是**当前**白名单；收窄或撤销匿名授权能阻止后续读取，但已被读者复制的数据无法召回。删除/隔离事件也一样——它们可能已在别人手里。
-3. **匿名读者看不到写入侧与配置**：`portfolio_reader` 只有 `changes`、`executions`、`snapshots`、`current_snapshot` 四个函数的 EXECUTE，对 `events`、`quarantined_events`、`settings` 均无权限（`permission denied` 是预期）。核对 `settings.publication_domain`、`settings.*_fields` 需要 owner 或 `service_role` 视角。
+3. **匿名读者看不到写入侧与配置**：`portfolio_reader` 只有 `changes`、`executions`、`snapshots`、`current_snapshot` 四个函数的 EXECUTE，对 `events`、`quarantined_events`、`settings` 均无权限（`permission denied` 是预期）。核对 `settings.publication_domain`、`settings.*_fields` 需要有表权限的 owner 视角。
 
 匿名可见的字段由远端 `settings` 决定，本地只能用子集（代码侧强制）。默认三个数组都是空，即只暴露契约元数据。
 
@@ -51,7 +51,7 @@
 - 快照必须整份（一个 `positions` 数组），不得是部分集合；`observed` 需 `date_confirmed=true`、`complete=true`。
 - 投影后读者可见：`execution_id`/`snapshot_id`、`revision`、`fetched_at`、`source`（固定 `ledger`）、`source_consistency`、`completeness`、`schema_version`，以及 `settings` 当前放行的业务字段。
 - 事件流是**commit 顺序**（`seq`），不是来源时间顺序；历史回填会出现在较新的 `seq` 上。分页上限 1000。
-- 单账户：服务端以 `HMAC-SHA256(<判定后的密钥材料>, JSON["account", <account_id>])` 作为发布域，首次事件时事务绑定，之后不同域一律 `publication domain mismatch`。`settings.publication_domain` 为 `NULL` 且 `events` 非空时拒绝写入（`existing publication domain requires manual migration`）。
+- 单账户：首次发布使用 `HMAC-SHA256(key, JSON["publication-domain", account_id])`；已绑定旧域时，事务内仅在域不匹配时尝试 `JSON["account", account_id]`，两者均不匹配则整批失败。`settings.publication_domain` 为 `NULL` 且 `events` 非空时拒绝写入（`existing publication domain requires manual migration`）。
 
 ## 游标与计数
 
