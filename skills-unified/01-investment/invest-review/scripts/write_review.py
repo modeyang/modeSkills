@@ -176,7 +176,7 @@ def daily_path(root):
     return path
 
 
-def existing_date(daily):
+def existing_date(daily, incoming_day):
     links = [daily / 'latest_holdings.md', daily / 'latest_holdings.json']
     if not any(os.path.lexists(p) for p in links):
         return None
@@ -197,12 +197,51 @@ def existing_date(daily):
     try:
         with (directory / 'holdings.json').open(encoding='utf-8') as stream:
             holdings = json_load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError('latest holdings JSON is invalid') from exc
     if not isinstance(holdings, dict):
         raise ValueError('latest holdings JSON is invalid')
     if day > dt.datetime.now(SHANGHAI).date():
         raise ValueError('latest holdings date is in the future')
+    if holdings.get('date') != day.isoformat():
+        raise ValueError('latest holdings date is inconsistent')
+    if day < incoming_day:
+        records = [holdings]
+        if 'snapshot' in holdings:
+            if not isinstance(holdings['snapshot'], dict) or holdings['snapshot'].get('date') != day.isoformat():
+                raise ValueError('latest snapshot date is inconsistent')
+            records.append(holdings['snapshot'])
+        for record in records:
+            if ('account' in record and not isinstance(record['account'], dict)) or (
+                    'positions' in record and (not isinstance(record['positions'], list)
+                    or not all(isinstance(row, dict) for row in record['positions']))):
+                raise ValueError('latest holdings structure is invalid')
+            if 'source_time' in record:
+                try:
+                    timestamp = dt.datetime.fromisoformat(record['source_time'])
+                    if timestamp.utcoffset() is None or timestamp.astimezone(SHANGHAI).date() != day:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ValueError('latest source time is inconsistent') from None
+            conflicts_valid(record)
+        if 'historical_eod_evidence' in holdings:
+            evidence_valid(holdings['historical_eod_evidence'], day)
+        if 'snapshot' in holdings:
+            snapshot = holdings['snapshot']
+            for key in ('positions', 'account_id', 'source_time', 'fetched_at', 'provenance',
+                        'date_confirmed', 'completeness', 'verification_status'):
+                if key in holdings and key in snapshot and not same_json(holdings[key], snapshot[key]):
+                    raise ValueError('latest holdings has inconsistent ' + key)
+            if 'account' in holdings and 'account' in snapshot:
+                account = holdings['account']
+                source_account = snapshot['account']
+                if (not isinstance(account, dict) or not isinstance(source_account, dict)
+                        or any(key not in account or not same_json(account[key], value)
+                               for key, value in source_account.items())
+                        or ('account_id' in account and 'account_id' in snapshot
+                            and account['account_id'] != snapshot['account_id'])):
+                    raise ValueError('latest holdings has inconsistent account')
+        return day
     if day < dt.datetime.now(SHANGHAI).date() or 'historical_eod_evidence' in holdings:
         evidence_valid(holdings.get('historical_eod_evidence'), day)
     conflicts_valid(holdings)
@@ -259,7 +298,7 @@ def main():
             raise ValueError('input must be a JSON object')
         day, outputs = prepare(payload)
         daily = daily_path(args.root)
-        previous = existing_date(daily)
+        previous = existing_date(daily, day)
         destination = daily / day.isoformat()
         if destination.is_symlink():
             raise ValueError('symlink in date directory')

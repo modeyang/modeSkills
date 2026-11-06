@@ -43,7 +43,7 @@ description: 执行 A 股盘后持仓与交易复盘；用数据质量门将结�
 01_sources/research/daily/<YYYY-MM-DD>/trade_review.md
 ```
 
-仅当目标日快照来源时间属于目标日、`provenance=observed`、`date_confirmed=true`、`completeness=complete`，且 `holdings.md/json` 核验通过时，才有资格更新以下相对软链接；历史日还须有可核验的日终证据。结果门未通过不影响资格，结果评价记为 N/A。更新前核验现有两个链接指向同一日期的持仓文件及其 JSON 来源信息：若现有链接指向更新日期的有效持仓，保留它们；若现有链接无效、无法核验或两者不一致，停止更新并报告，不猜测其日期。仅在没有入口或现有有效日期不晚于目标日时更新：
+仅当目标日快照来源时间属于目标日、`provenance=observed`、`date_confirmed=true`、`completeness=complete`，且 `holdings.md/json` 核验通过时，才有资格更新以下相对软链接；历史日还须有可核验的日终证据。结果门未通过不影响资格，结果评价记为 N/A。现有入口必须为指向同一日期目录下普通文件的规范相对链接，JSON 日期须一致；拒绝越界、符号链接目标、无效或冲突数据。现有日期严格早于已验证目标日时，旧版 JSON 可缺少来源或历史日终证据，仅用于比较日期，不作为历史分析证据；日期等于或晚于目标日时仍须满足完整证据契约，否则停止。较新有效入口须保留；无入口或现有有效日期不晚于目标日时更新：
 
 ```text
 01_sources/research/daily/latest_holdings.md

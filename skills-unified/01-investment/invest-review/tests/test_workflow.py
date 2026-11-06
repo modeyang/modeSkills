@@ -111,6 +111,85 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(os.readlink(self.daily / ('latest_holdings.' + ext)),
                              f"{newer['date']}/holdings.{ext}")
 
+    def test_older_legacy_without_evidence_is_superseded_and_preserved(self):
+        older = self.day - dt.timedelta(days=1)
+        directory = self.daily / str(older)
+        directory.mkdir(parents=True)
+        original = {'date': str(older), 'account': {'name': 'synthetic'}, 'positions': []}
+        (directory / 'holdings.md').write_text('legacy synthetic holdings')
+        (directory / 'holdings.json').write_text(json.dumps(original))
+        for ext in ('md', 'json'):
+            (self.daily / ('latest_holdings.' + ext)).symlink_to(f'{older}/holdings.{ext}')
+        result = self.run_cli(self.data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('updated', result.stdout)
+        self.assertIn('结果：N/A', (self.daily / str(self.day) / 'trade_review.md').read_text())
+        self.assertEqual((directory / 'holdings.md').read_text(), 'legacy synthetic holdings')
+        self.assertEqual(json.loads((directory / 'holdings.json').read_text()), original)
+        for ext in ('md', 'json'):
+            self.assertEqual(os.readlink(self.daily / ('latest_holdings.' + ext)),
+                             f'{self.day}/holdings.{ext}')
+
+    def test_legacy_same_or_newer_requires_full_evidence(self):
+        for offset in (0, 1):
+            with self.subTest(offset=offset), tempfile.TemporaryDirectory() as tmp:
+                self.root = Path(tmp).resolve()
+                self.daily = self.root / '01_sources/research/daily'
+                old_day = self.day + dt.timedelta(days=offset)
+                directory = self.daily / str(old_day)
+                directory.mkdir(parents=True)
+                (directory / 'holdings.md').write_text('legacy')
+                (directory / 'holdings.json').write_text(json.dumps({'date': str(old_day)}))
+                for ext in ('md', 'json'):
+                    (self.daily / ('latest_holdings.' + ext)).symlink_to(f'{old_day}/holdings.{ext}')
+                self.assertNotEqual(self.run_cli(self.data).returncode, 0)
+                self.assertEqual(os.readlink(self.daily / 'latest_holdings.json'), f'{old_day}/holdings.json')
+                self.assertEqual((directory / 'holdings.md').read_text(), 'legacy')
+
+    def test_older_legacy_unsafe_entries_are_rejected(self):
+        for case in ('bad_json', 'wrong_date', 'nested_date', 'conflict', 'bad_evidence',
+                     'bad_time', 'bad_structure', 'traversal', 'mismatched_links', 'directory_symlink', 'target_symlink'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                self.root = Path(tmp).resolve()
+                self.daily = self.root / '01_sources/research/daily'
+                older = self.day - dt.timedelta(days=1)
+                directory = self.daily / str(older)
+                directory.mkdir(parents=True)
+                (directory / 'holdings.md').write_text('legacy')
+                contents = {'date': str(older)}
+                if case == 'wrong_date':
+                    contents['date'] = str(self.day)
+                elif case == 'nested_date':
+                    contents['snapshot'] = {'date': str(self.day)}
+                elif case == 'bad_time':
+                    contents['source_time'] = str(self.day) + 'T15:00:00+08:00'
+                elif case == 'bad_structure':
+                    contents['positions'] = 'invalid'
+                elif case == 'conflict':
+                    contents['provenance'] = 'imported'
+                elif case == 'bad_evidence':
+                    contents['historical_eod_evidence'] = {'date': str(self.day)}
+                (directory / 'holdings.json').write_text('{' if case == 'bad_json' else json.dumps(contents))
+                if case == 'target_symlink':
+                    (directory / 'holdings.md').unlink()
+                    (directory / 'holdings.md').symlink_to(directory / 'holdings.json')
+                if case == 'directory_symlink':
+                    actual = self.daily / 'actual'
+                    directory.rename(actual)
+                    directory.symlink_to(actual, target_is_directory=True)
+                for ext in ('md', 'json'):
+                    target = f'{older}/holdings.{ext}'
+                    if case == 'traversal':
+                        target = f'../daily/{target}'
+                    elif case == 'mismatched_links' and ext == 'md':
+                        target = f'{self.day}/holdings.md'
+                    (self.daily / ('latest_holdings.' + ext)).symlink_to(target)
+                result = self.run_cli(self.data)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.daily / str(self.day)).exists())
+                self.assertEqual((directory / 'holdings.json').read_text(),
+                                 '{' if case == 'bad_json' else json.dumps(contents))
+
     def test_second_link_failure_restores_previous_pair(self):
         self.assertEqual(self.run_cli(self.data).returncode, 0)
         newer = payload(self.day + dt.timedelta(days=1))
@@ -217,7 +296,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(self.run_cli(self.data).returncode, 0)
         path = self.daily / str(self.day) / 'holdings.json'
         original = json.loads(path.read_text())
-        newer = payload(self.day + dt.timedelta(days=1))
+        newer = payload(self.day - dt.timedelta(days=1))
         variants = []
         for field in ('date', 'account', 'positions', 'snapshot_date_confirmed', 'source',
                       'query_time', 'account_updated_at', 'gaps', 'historical_eod_evidence'):
