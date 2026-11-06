@@ -7,7 +7,7 @@
 ### invest-review — 盘后复盘迁移
 
 - **需求**：将盘后复盘迁入项目并复用 portfolio-sync，见 [Issue #53](https://github.com/modeyang/modeSkills/issues/53)。
-- **实现**：迁入手动触发的 [复盘技能](skills-unified/01-investment/invest-review/SKILL.md)，成交接口明确返回覆盖证据不足和冲突数量；证据不足时按影响阻塞或降级。
+- **实现**：迁入手动触发的 [复盘技能](skills-unified/01-investment/invest-review/SKILL.md)，成交接口明确返回覆盖证据不足和冲突数量；明确冲突记录的局限、最新入口资格及历史复盘不得回退较新入口。
 - **验证与限制**：合成测试覆盖无数据、采集成功但零成交及成交冲突；当前采集器缺少可核验的日期覆盖、完整账户摘要和历史日终证据。提示词驱动的复盘产物和链接行为尚未进行端到端验收。
 
 ### 项目级技能变更记录

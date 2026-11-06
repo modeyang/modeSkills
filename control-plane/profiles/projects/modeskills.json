@@ -13,7 +13,7 @@
     "mode/a-share-stock-dossier"
   ],
   "max_skills": 80,
-  "max_tokens": 7000,
+  "max_tokens": 4850,
   "name": "modeSkills",
   "policies": "control-plane/policies.json",
   "profile_id": "project/modeskills",
