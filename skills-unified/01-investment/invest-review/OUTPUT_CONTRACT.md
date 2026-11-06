@@ -5,10 +5,10 @@
 将下面的 JSON 对象通过标准输入交给 `python3 <本技能目录>/scripts/write_review.py --root <知识库绝对路径>`；不要将含账户信息的输入写入公共临时文件或命令行参数：
 
 - `date`：目标日 `YYYY-MM-DD`；`trading_day`：核验后的布尔值，必须为 `true`。
-- `snapshot`：从 portfolio-sync 返回的单个原始快照对象，包含 `date`、带时区的 `source_time`、`fetched_at`、`provenance`、`date_confirmed`、`completeness`、`account`、`positions`；不要改写数值或升级证据状态。
+- `snapshot`：从 portfolio-sync 返回的单个原始快照对象，包含 `date`、带时区的 `source_time`、`fetched_at`、`provenance`、`date_confirmed`、`completeness`、`account_id`、`account`、`positions`；不要改写数值或升级证据状态。
 - 历史日提供 `historical_eod_evidence` 对象，包含目标 `date`、可追溯的 `source` 和说明日终依据的 `description`；脚本只检查字段，Agent 必须核实其真实性和日期。
 - `result_reconciled`：依据结果门核验的布尔值；为 `false` 时复盘必须含 `结果：N/A（数据不可对账）`。
-- `outputs`：键为以下四个文件名，值为 Agent 编写并校验的完整 UTF-8 文本。`holdings.json` 顶层必须包含与 `snapshot` 完全一致的 `snapshot`、`account_updated_at`（缺失用 null）和 `gaps` 字符串数组。其余文件须包含符合 SCHEMA 的真实内容；不得用模板或占位内容冒充分析。
+- `outputs`：键为以下四个文件名，值为 Agent 编写并校验的完整 UTF-8 文本。`holdings.json` 顶层必须包含与输入完全一致的 `snapshot`、`date`、`positions`、`snapshot_date_confirmed=true`，以及与快照账户字段一致并补入 `account_id` 的 `account`；还须包含非空 `source`、独立查询时实际记录的带时区 `query_time`（与采集时间 `fetched_at` 不同）、`account_updated_at`（缺失用 null）和 `gaps` 字符串数组。历史日须原样保留 `historical_eod_evidence`。这些顶层字段兼容 portfolio-sync 的 `import-holdings`，导入仍为未核验状态。其余文件须包含符合 SCHEMA 的真实内容；不得用模板或占位内容冒充分析。
 
-脚本拒绝覆盖已存在的日期目录或普通 latest 文件；失败后按报错检查，不自动删除已有内容。两个链接各自通过原子替换更新，但不能作为一组原子更新；第二次替换失败会尽力恢复，若恢复失败须人工检查两个链接。脚本不防护并发写入或系统崩溃，执行时需要独占该输出目录。
+日期目录可已存在，但四个目标文件必须全部不存在；逐个独占创建失败时仅回滚本次创建的文件。脚本拒绝符号链接日期目录或普通 latest 文件。旧版扁平 holdings JSON 只有明确包含完整、已确认的观察证据时才能用于判断现有 latest 日期；证据不足或冲突时停止，保留原文件和链接。两个链接各自通过原子替换更新，但不能作为一组原子更新；第二次替换失败会尽力恢复，若恢复失败须人工检查两个链接。脚本不防护并发写入或系统崩溃，执行时需要独占该输出目录。
 

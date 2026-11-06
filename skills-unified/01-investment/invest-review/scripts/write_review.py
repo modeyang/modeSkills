@@ -40,6 +40,46 @@ def snapshot_valid(snapshot, day):
         raise ValueError('snapshot is not confirmed, complete and observed for target date')
 
 
+def same_json(left, right):
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+
+
+def holdings_valid(holdings, snapshot, day, evidence):
+    if not isinstance(holdings, dict) or not same_json(holdings.get('snapshot'), snapshot):
+        raise ValueError('holdings JSON must contain the supplied snapshot unchanged')
+    if any(not isinstance(row.get('code'), str) or not row['code'] for row in snapshot['positions']):
+        raise ValueError('snapshot positions require codes')
+    account = dict(snapshot['account'])
+    account_id = snapshot.get('account_id')
+    if not isinstance(account_id, str) or not account_id.strip():
+        raise ValueError('snapshot account_id required')
+    if 'account_id' in account and account['account_id'] != account_id:
+        raise ValueError('snapshot account ID mismatch')
+    account['account_id'] = account_id
+    for key, value in (('date', day.isoformat()), ('account', account),
+                       ('positions', snapshot['positions']), ('snapshot_date_confirmed', True)):
+        if key not in holdings or not same_json(holdings[key], value):
+            raise ValueError('holdings JSON has inconsistent ' + key)
+    if not isinstance(holdings.get('source'), str) or not holdings['source'].strip():
+        raise ValueError('holdings JSON requires source')
+    try:
+        query = dt.datetime.fromisoformat(holdings['query_time'])
+        fetched = dt.datetime.fromisoformat(snapshot['fetched_at'])
+        if query.utcoffset() is None or query == fetched:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('a separate timezone-aware query_time is required') from None
+    if evidence is not None and not same_json(holdings.get('historical_eod_evidence'), evidence):
+        raise ValueError('holdings JSON must retain historical end-of-day evidence')
+    if ('account_updated_at' not in holdings
+            or (holdings['account_updated_at'] is not None
+                and (not isinstance(holdings['account_updated_at'], str)
+                     or not holdings['account_updated_at'].strip()))
+            or not isinstance(holdings.get('gaps'), list)
+            or not all(isinstance(gap, str) and gap.strip() for gap in holdings['gaps'])):
+        raise ValueError('holdings JSON requires account_updated_at and gaps')
+
+
 def prepare(payload):
     day = date_value(payload.get('date'))
     today = dt.datetime.now(SHANGHAI).date()
@@ -62,15 +102,7 @@ def prepare(payload):
         holdings = json.loads(outputs['holdings.json'])
     except json.JSONDecodeError as exc:
         raise ValueError('holdings JSON is invalid') from exc
-    if not isinstance(holdings, dict) or holdings.get('snapshot') != snapshot:
-        raise ValueError('holdings JSON must contain the supplied snapshot unchanged')
-    if ('account_updated_at' not in holdings
-            or (holdings['account_updated_at'] is not None
-                and (not isinstance(holdings['account_updated_at'], str)
-                     or not holdings['account_updated_at'].strip()))
-            or not isinstance(holdings.get('gaps'), list)
-            or not all(isinstance(gap, str) and gap.strip() for gap in holdings['gaps'])):
-        raise ValueError('holdings JSON requires account_updated_at and gaps')
+    holdings_valid(holdings, snapshot, day, payload.get('historical_eod_evidence'))
     review = outputs['trade_review.md']
     for section in ('数据质量门', '结果评价', '过程评分', '事实', '计算', '推断', '流程改进'):
         if section not in review:
@@ -121,7 +153,22 @@ def existing_date(daily):
         raise ValueError('latest holdings JSON is invalid') from exc
     if not isinstance(holdings, dict):
         raise ValueError('latest holdings JSON is invalid')
-    snapshot_valid(holdings.get('snapshot'), day)
+    snapshot = holdings.get('snapshot')
+    if snapshot is None:
+        # A flat legacy file is usable only when it explicitly carries the same evidence.
+        snapshot = dict(holdings)
+        if (('date_confirmed' in holdings and holdings['date_confirmed'] is not True)
+                or ('verification_status' in holdings and holdings['verification_status'] != 'observed')
+                or holdings.get('positions_are_calculated') is True
+                or ('snapshot_date_status' in holdings
+                    and holdings['snapshot_date_status'] not in ('observed', 'confirmed'))):
+            raise ValueError('conflicting legacy evidence')
+        snapshot['date_confirmed'] = holdings.get('snapshot_date_confirmed')
+        snapshot_valid(snapshot, day)
+    else:
+        snapshot_valid(snapshot, day)
+        if any(key in holdings for key in ('date', 'account', 'positions', 'snapshot_date_confirmed')):
+            holdings_valid(holdings, snapshot, day, holdings.get('historical_eod_evidence'))
     return day
 
 
@@ -136,7 +183,7 @@ def update_links(daily, day):
                 staged = Path(tmp) / 'link'
                 staged.symlink_to(f'{day.isoformat()}/{target}')
                 os.replace(staged, daily / name)
-            changed.append(name)
+                changed.append(name)
     except OSError as exc:
         try:
             for name in reversed(changed):
@@ -165,17 +212,29 @@ def main():
         daily = daily_path(args.root)
         previous = existing_date(daily)
         destination = daily / day.isoformat()
-        destination.mkdir(mode=0o700)  # Never overwrite existing user files or a pre-existing directory.
+        if destination.is_symlink():
+            raise ValueError('symlink in date directory')
+        destination.mkdir(mode=0o700, exist_ok=True)
+        if not destination.is_dir():
+            raise ValueError('invalid date directory')
+        created = []
         try:
             for name in NAMES:
-                fd = os.open(destination / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                path = destination / name
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                created.append(path)
                 with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                     stream.write(outputs[name])
             for name in NAMES:
                 if (destination / name).read_text(encoding='utf-8') != outputs[name]:
-                    raise ValueError('output verification failed; inspect date directory')
-        except OSError as exc:
-            raise ValueError('output write failed; inspect incomplete date directory') from exc
+                    raise ValueError('output verification failed')
+        except (OSError, ValueError) as exc:
+            try:
+                for path in reversed(created):
+                    path.unlink()
+            except OSError as rollback:
+                raise ValueError('output write and rollback failed; inspect date directory') from rollback
+            raise ValueError('output write failed; created files removed') from exc
         if previous is None or previous <= day:
             update_links(daily, day)
             status = 'updated'

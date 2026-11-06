@@ -9,21 +9,26 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/write_review.py'
+COLLECTOR = SCRIPT.parents[2] / 'portfolio-sync/scripts/portfolio_collector.py'
 NAMES = ('holdings.md', 'holdings.json', 'trades.md', 'trade_review.md')
 
 
 def payload(day):
     date = day.isoformat()
     snapshot = {'date': date, 'source_time': date + 'T15:00:00+08:00',
-                'fetched_at': date + 'T16:00:00+08:00', 'provenance': 'observed',
+                'fetched_at': date + 'T16:00:00+08:00', 'provenance': 'observed', 'account_id': 'synthetic-account',
                 'date_confirmed': True, 'completeness': 'complete',
                 'account': {'name': 'synthetic'}, 'positions': [{'code': '000001', 'quantity': '2'}]}
+    evidence = {'date': date, 'source': 'synthetic archive', 'description': 'synthetic end-of-day record'}
     return {'date': date, 'trading_day': True, 'snapshot': snapshot,
-            'historical_eod_evidence': {'date': date, 'source': 'synthetic archive',
-                                        'description': 'synthetic end-of-day record'},
+            'historical_eod_evidence': evidence,
             'result_reconciled': False,
             'outputs': {'holdings.md': '# 持仓\n合成持仓 000001',
-                        'holdings.json': json.dumps({'snapshot': snapshot, 'account_updated_at': None,
+                        'holdings.json': json.dumps({'snapshot': snapshot, 'date': date,
+                                                     'account': {**snapshot['account'], 'account_id': snapshot['account_id']},
+                                                     'positions': snapshot['positions'], 'source': 'synthetic source',
+                                                     'snapshot_date_confirmed': True, 'query_time': date + 'T17:00:00+08:00',
+                                                     'historical_eod_evidence': evidence, 'account_updated_at': None,
                                                      'gaps': ['账户更新时间缺失']}),
                         'trades.md': '# 成交\n覆盖不足，不能认定无成交',
                         'trade_review.md': '# 数据质量门\n费用缺失\n# 结果评价\n结果：N/A（数据不可对账）\n'
@@ -142,6 +147,124 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (destination / 'holdings.md').write_text('existing')
         self.assertNotEqual(self.run_cli(self.data).returncode, 0)
         self.assertEqual((destination / 'holdings.md').read_text(), 'existing')
+
+    def test_existing_date_directory_and_collision_rollback(self):
+        destination = self.daily / str(self.day)
+        destination.mkdir(parents=True)
+        (destination / 'other.md').write_text('unrelated')
+        (destination / 'trades.md').write_text('existing')
+        self.assertNotEqual(self.run_cli(self.data).returncode, 0)
+        self.assertEqual(sorted(p.name for p in destination.iterdir()), ['other.md', 'trades.md'])
+        self.assertEqual((destination / 'trades.md').read_text(), 'existing')
+        (destination / 'trades.md').unlink()
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        self.assertEqual((destination / 'other.md').read_text(), 'unrelated')
+
+    def test_flat_legacy_latest_evidence(self):
+        newer = payload(self.day + dt.timedelta(days=1))
+        destination = self.daily / newer['date']
+        destination.mkdir(parents=True)
+        (destination / 'holdings.md').write_text('legacy')
+        flat = dict(newer['snapshot'])
+        flat['snapshot_date_confirmed'] = flat.pop('date_confirmed')
+        (destination / 'holdings.json').write_text(json.dumps(flat))
+        for ext in ('md', 'json'):
+            (self.daily / ('latest_holdings.' + ext)).symlink_to(f"{newer['date']}/holdings.{ext}")
+        unknown = dict(flat, provenance='unknown')
+        (destination / 'holdings.json').write_text(json.dumps(unknown))
+        self.assertNotEqual(self.run_cli(self.data).returncode, 0)
+        self.assertFalse((self.daily / str(self.day)).exists())
+        (destination / 'holdings.json').write_text(json.dumps(dict(flat, verification_status='unconfirmed')))
+        self.assertNotEqual(self.run_cli(self.data).returncode, 0)
+        (destination / 'holdings.json').write_text(json.dumps(flat))
+        result = self.run_cli(self.data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('preserved newer links', result.stdout)
+
+    def test_query_time_snapshot_and_historical_evidence_validation(self):
+        for change in ('missing_query', 'same_query', 'bad_query', 'boolean', 'evidence'):
+            item = copy.deepcopy(self.data)
+            holdings = json.loads(item['outputs']['holdings.json'])
+            if change == 'missing_query':
+                del holdings['query_time']
+            elif change == 'same_query':
+                holdings['query_time'] = item['snapshot']['fetched_at']
+            elif change == 'bad_query':
+                holdings['query_time'] = 'synthetic'
+            elif change == 'boolean':
+                holdings['snapshot']['date_confirmed'] = 1
+            else:
+                holdings['historical_eod_evidence']['description'] = 'different'
+            item['outputs']['holdings.json'] = json.dumps(holdings)
+            with self.subTest(change=change):
+                self.assertNotEqual(self.run_cli(item).returncode, 0)
+                self.assertFalse(self.daily.exists())
+
+    def test_stored_snapshot_mismatch_rejected(self):
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        path = self.daily / str(self.day) / 'holdings.json'
+        holdings = json.loads(path.read_text())
+        holdings['snapshot_date_confirmed'] = 1
+        path.write_text(json.dumps(holdings))
+        result = self.run_cli(payload(self.day + dt.timedelta(days=1)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.daily / str(self.day + dt.timedelta(days=1))).exists())
+
+    def test_collector_snapshot_to_writer_and_import_preview(self):
+        db = self.root / 'synthetic.sqlite'
+        base = [sys.executable, str(COLLECTOR), '--db', str(db)]
+        fake = self.root / 'opencli'
+        timestamp = str(int(dt.datetime.combine(self.day, dt.time(15), dt.timezone(dt.timedelta(hours=8))).timestamp()))
+        fake.write_text("""#!/usr/bin/env python3
+import json, sys
+kind = sys.argv[sys.argv.index('--kind') + 1]
+timestamp = TIMESTAMP
+values = {'accounts': {'manual': [{'manual_id': 'synthetic-account', 'upload_time': timestamp}], 'common': [], 'rzrq': [], 'fund': []},
+          'positions': {'upload_time': timestamp, 'position': [{'code': '000001', 'count': '2'}]},
+          'trades': {'total': '0', 'page': '1', 'max_page': '1', 'count': '200', 'list': []}}
+print(json.dumps({'ok': True, 'data': {'status': 200, 'body': json.dumps({'error_code': 0, 'ex_data': values[kind]})}}))
+""".replace('TIMESTAMP', repr(timestamp)))
+        fake.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH'])
+        subprocess.run(base + ['collect'], check=True, capture_output=True, text=True, env=env)
+        result = subprocess.run(base + ['snapshots', '--date', str(self.day)], check=True, capture_output=True, text=True)
+        snapshot = json.loads(result.stdout)['snapshots'][0]
+        self.data['snapshot'] = snapshot
+        holdings = json.loads(self.data['outputs']['holdings.json'])
+        holdings.update(snapshot=snapshot, account={**snapshot['account'], 'account_id': snapshot['account_id']},
+                        positions=snapshot['positions'], query_time=dt.datetime.now(dt.timezone.utc).isoformat())
+        self.data['outputs']['holdings.json'] = json.dumps(holdings)
+        result = self.run_cli(self.data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = self.daily / str(self.day) / 'holdings.json'
+        result = subprocess.run(base + ['import-holdings', str(path), '--preview'], check=True, capture_output=True, text=True)
+        imported = json.loads(result.stdout)
+        self.assertEqual(imported['position_count'], 1)
+        self.assertTrue(imported['source_evidence']['query_time'])
+        self.assertTrue(imported['source_evidence']['snapshot_date_confirmed'])
+        self.assertFalse(imported['date_confirmed'])
+
+    def test_link_temp_cleanup_failure_restores_previous_pair(self):
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        runner = """import runpy, sys, tempfile
+cleanup = tempfile.TemporaryDirectory.cleanup
+calls = 0
+def fail_once(self):
+    global calls
+    calls += 1
+    cleanup(self)
+    if calls == 1:
+        raise OSError('synthetic cleanup failure')
+tempfile.TemporaryDirectory.cleanup = fail_once
+sys.argv = [sys.argv[1], '--root', sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-c', runner, str(SCRIPT), str(self.root)],
+                                input=json.dumps(payload(self.day + dt.timedelta(days=1))), text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('previous links restored', result.stderr)
+        for ext in ('md', 'json'):
+            self.assertEqual(os.readlink(self.daily / ('latest_holdings.' + ext)), f'{self.day}/holdings.{ext}')
 
     def test_symlinked_output_directory_rejected(self):
         outside = self.root / 'outside'
