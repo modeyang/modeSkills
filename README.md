@@ -57,8 +57,9 @@ GitLab 工程环境配置见 [setup-glab-env](skills-unified/06-utilities/setup-
 
 ## 🛠️ 开发与贡献
 
-如果您想添加新的 Skill：
-1. 在 `skills-unified` 下选择合适的分类目录（或新建分类）。
-2. 创建一个新的 Skill 目录。
-3. 在该目录下添加 `SKILL.md` 描述文件和相关代码。
+如果您想添加或维护 Skill：
+
+1. 按 [技能生命周期流程](docs/agents/skill-lifecycle.md) 明确需求、实现、测试与注册。
+2. 在 `skills-unified` 下选择分类并维护技能目录、`SKILL.md` 和相关代码。
+3. 在项目 [CHANGELOG.md](CHANGELOG.md) 中记录需求、实现和验证状态；已有技能级变更记录时同步更新。
 4. 先运行 `python3 deploy_skills.py` 检查计划，再按需执行 `python3 deploy_skills.py --apply`。
