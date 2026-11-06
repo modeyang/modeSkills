@@ -108,6 +108,8 @@ import puppeteer from 'puppeteer-core';
 
 ## Skill Creation Guidelines
 
+For every skill addition, feature, behavior change, fix, or deprecation, update the root [CHANGELOG.md](CHANGELOG.md) in the same change with the requirement, implementation, verification status, limitations, and relevant Issue/PR links. Update an existing skill-level changelog for detailed history. Never include secrets or private data. Follow the full workflow in [skill-lifecycle.md](docs/agents/skill-lifecycle.md).
+
 ### Directory Structure
 ```
 skill-name/
