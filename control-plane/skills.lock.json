@@ -1,5 +1,5 @@
 {
-  "hash": "cafaf0bf65ef3660961ab92eeeae3ca9932baddd513e801dba1c47add44e4657",
+  "hash": "73cfc0348ad223f477b4679aef20e4fbd2564423a3179e0ac60771717accdc82",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -63,7 +63,7 @@
       "total_tokens": 395
     },
     "project/modeskills": {
-      "hash": "9c6c4f5989a6ca3a95e33677518bf0182e467804e91a609c6320a92baa7d1a21",
+      "hash": "d80111dbeb0aa927999edf00dcbcf97f5ae16552bc5e1a7df39f0418c92a8ac7",
       "selected_count": 7,
       "skills": [
         {
@@ -79,12 +79,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "9e4c54a0b94eed8fef6a90d5c553c48f600002d5017b4e9b47d2bff819dc4068",
+          "hash": "31a50ebc197ecfdcc27721ced9dfd34321de6c6fc7e6b34e3a62bd9900789980",
           "id": "mode/invest-review",
           "install_name": "invest-review",
           "path": "skills-unified/01-investment/invest-review",
           "token_estimate": 835,
-          "tree_sha256": "9e4c54a0b94eed8fef6a90d5c553c48f600002d5017b4e9b47d2bff819dc4068"
+          "tree_sha256": "31a50ebc197ecfdcc27721ced9dfd34321de6c6fc7e6b34e3a62bd9900789980"
         },
         {
           "active_core": false,
@@ -140,6 +140,6 @@
       "total_tokens": 4832
     }
   },
-  "registry_hash": "90135c51383b2e875ccb91c2e2245dfd618334f9b63a512f518a6a637124f162",
+  "registry_hash": "ed7f4b1a654869db9744d2e20909583dc80c0bf24403917584b52b52c24fc50e",
   "version": 1
 }
