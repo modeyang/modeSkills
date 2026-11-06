@@ -2,7 +2,9 @@
 """Validate an agent-prepared review and write it to a private knowledge base."""
 import argparse
 import datetime as dt
+import io
 import json
+import math
 import os
 import re
 import sys
@@ -17,6 +19,43 @@ def date_value(value):
     if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
         raise ValueError('invalid date')
     return dt.date.fromisoformat(value)
+
+
+def json_load(stream):
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError('non-finite JSON number')
+        return number
+
+    def reject_constant(value):
+        raise ValueError('non-finite JSON number')
+
+    return json.load(stream, parse_float=finite_float, parse_constant=reject_constant)
+
+
+def evidence_valid(evidence, day):
+    if (not isinstance(evidence, dict) or evidence.get('date') != day.isoformat()
+            or not all(isinstance(evidence.get(k), str) and evidence[k].strip()
+                       for k in ('source', 'description'))):
+        raise ValueError('historical end-of-day evidence required')
+
+
+def conflicts_valid(record):
+    for key, expected in (('provenance', 'observed'), ('verification_status', 'observed'),
+                          ('date_confirmed', True), ('snapshot_date_confirmed', True),
+                          ('completeness', 'complete'), ('complete', True),
+                          ('positions_are_calculated', False)):
+        if key in record and not same_json(record[key], expected):
+            raise ValueError('conflicting evidence: ' + key)
+    if ('snapshot_date_status' in record
+            and record['snapshot_date_status'] not in ('observed', 'confirmed')):
+        raise ValueError('conflicting snapshot date status')
+    for row in record.get('positions', []):
+        marker = row.get('quantity_source') if isinstance(row, dict) else None
+        if marker is not None and (not isinstance(marker, str) or any(
+                word in marker.lower() for word in ('reconstruct', 'calculat', '重建', '推算'))):
+            raise ValueError('conflicting quantity source')
 
 
 def snapshot_valid(snapshot, day):
@@ -38,6 +77,14 @@ def snapshot_valid(snapshot, day):
         valid = False
     if not valid:
         raise ValueError('snapshot is not confirmed, complete and observed for target date')
+    conflicts_valid(snapshot)
+    account_id = snapshot.get('account_id')
+    if not isinstance(account_id, str) or not account_id.strip():
+        raise ValueError('snapshot account_id required')
+    if 'account_id' in snapshot['account'] and snapshot['account']['account_id'] != account_id:
+        raise ValueError('snapshot account ID mismatch')
+    if any(not isinstance(row.get('code'), str) or not row['code'].strip() for row in snapshot['positions']):
+        raise ValueError('snapshot positions require codes')
 
 
 def same_json(left, right):
@@ -47,8 +94,11 @@ def same_json(left, right):
 def holdings_valid(holdings, snapshot, day, evidence):
     if not isinstance(holdings, dict) or not same_json(holdings.get('snapshot'), snapshot):
         raise ValueError('holdings JSON must contain the supplied snapshot unchanged')
-    if any(not isinstance(row.get('code'), str) or not row['code'] for row in snapshot['positions']):
-        raise ValueError('snapshot positions require codes')
+    conflicts_valid(holdings)
+    for key in ('source_time', 'fetched_at', 'provenance', 'date_confirmed',
+                'completeness', 'verification_status'):
+        if key in holdings and (key not in snapshot or not same_json(holdings[key], snapshot[key])):
+            raise ValueError('holdings JSON has inconsistent ' + key)
     account = dict(snapshot['account'])
     account_id = snapshot.get('account_id')
     if not isinstance(account_id, str) or not account_id.strip():
@@ -56,6 +106,8 @@ def holdings_valid(holdings, snapshot, day, evidence):
     if 'account_id' in account and account['account_id'] != account_id:
         raise ValueError('snapshot account ID mismatch')
     account['account_id'] = account_id
+    if 'account_id' in holdings and holdings['account_id'] != account_id:
+        raise ValueError('holdings account ID mismatch')
     for key, value in (('date', day.isoformat()), ('account', account),
                        ('positions', snapshot['positions']), ('snapshot_date_confirmed', True)):
         if key not in holdings or not same_json(holdings[key], value):
@@ -87,19 +139,15 @@ def prepare(payload):
         raise ValueError('future or non-trading day')
     snapshot = payload.get('snapshot')
     snapshot_valid(snapshot, day)
-    if day < today:
-        evidence = payload.get('historical_eod_evidence')
-        if (not isinstance(evidence, dict) or evidence.get('date') != day.isoformat()
-                or not all(isinstance(evidence.get(k), str) and evidence[k].strip()
-                           for k in ('source', 'description'))):
-            raise ValueError('historical end-of-day evidence required')
+    if day < today or 'historical_eod_evidence' in payload:
+        evidence_valid(payload.get('historical_eod_evidence'), day)
     outputs = payload.get('outputs')
     if not isinstance(outputs, dict) or set(outputs) != set(NAMES):
         raise ValueError('four output files are required')
     if not all(isinstance(outputs[n], str) and outputs[n].strip() for n in NAMES):
         raise ValueError('outputs must be non-empty text')
     try:
-        holdings = json.loads(outputs['holdings.json'])
+        holdings = json_load(io.StringIO(outputs['holdings.json']))
     except json.JSONDecodeError as exc:
         raise ValueError('holdings JSON is invalid') from exc
     holdings_valid(holdings, snapshot, day, payload.get('historical_eod_evidence'))
@@ -148,28 +196,29 @@ def existing_date(daily):
             raise ValueError('latest target is invalid')
     try:
         with (directory / 'holdings.json').open(encoding='utf-8') as stream:
-            holdings = json.load(stream)
+            holdings = json_load(stream)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError('latest holdings JSON is invalid') from exc
     if not isinstance(holdings, dict):
         raise ValueError('latest holdings JSON is invalid')
-    snapshot = holdings.get('snapshot')
-    if snapshot is None:
-        # A flat legacy file is usable only when it explicitly carries the same evidence.
+    if day > dt.datetime.now(SHANGHAI).date():
+        raise ValueError('latest holdings date is in the future')
+    if day < dt.datetime.now(SHANGHAI).date() or 'historical_eod_evidence' in holdings:
+        evidence_valid(holdings.get('historical_eod_evidence'), day)
+    conflicts_valid(holdings)
+    if 'snapshot' not in holdings:
         snapshot = dict(holdings)
-        if (('date_confirmed' in holdings and holdings['date_confirmed'] is not True)
-                or ('verification_status' in holdings and holdings['verification_status'] != 'observed')
-                or holdings.get('positions_are_calculated') is True
-                or ('snapshot_date_status' in holdings
-                    and holdings['snapshot_date_status'] not in ('observed', 'confirmed'))):
-            raise ValueError('conflicting legacy evidence')
         snapshot['date_confirmed'] = holdings.get('snapshot_date_confirmed')
         snapshot_valid(snapshot, day)
     else:
+        snapshot = holdings['snapshot']
         snapshot_valid(snapshot, day)
-        if any(key in holdings for key in ('date', 'account', 'positions', 'snapshot_date_confirmed')):
-            holdings_valid(holdings, snapshot, day, holdings.get('historical_eod_evidence'))
+        holdings_valid(holdings, snapshot, day, holdings.get('historical_eod_evidence'))
     return day
+
+
+class LinksRestoredError(ValueError):
+    pass
 
 
 def update_links(daily, day):
@@ -197,7 +246,7 @@ def update_links(daily, day):
                         os.replace(staged, daily / name)
         except OSError as rollback:
             raise ValueError('link update and rollback failed; inspect both links') from rollback
-        raise ValueError('link update failed; previous links restored') from exc
+        raise LinksRestoredError('link update failed; previous links restored') from exc
 
 
 def main():
@@ -205,7 +254,7 @@ def main():
     parser.add_argument('--root', required=True, type=Path)
     args = parser.parse_args()
     try:
-        payload = json.load(sys.stdin)
+        payload = json_load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError('input must be a JSON object')
         day, outputs = prepare(payload)
@@ -236,7 +285,15 @@ def main():
                 raise ValueError('output write and rollback failed; inspect date directory') from rollback
             raise ValueError('output write failed; created files removed') from exc
         if previous is None or previous <= day:
-            update_links(daily, day)
+            try:
+                update_links(daily, day)
+            except LinksRestoredError as exc:
+                try:
+                    for path in reversed(created):
+                        path.unlink()
+                except OSError as rollback:
+                    raise ValueError('links restored but output rollback failed; inspect date directory') from rollback
+                raise ValueError('link update failed; previous links restored and created files removed') from exc
             status = 'updated'
         else:
             status = 'preserved newer links'

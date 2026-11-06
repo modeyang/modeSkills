@@ -131,9 +131,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                                 input=json.dumps(newer), text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('previous links restored', result.stderr)
+        self.assertEqual(list((self.daily / newer['date']).iterdir()), [])
+        self.assertEqual(self.run_cli(newer).returncode, 0)
         for ext in ('md', 'json'):
             self.assertEqual(os.readlink(self.daily / ('latest_holdings.' + ext)),
-                             f'{self.day}/holdings.{ext}')
+                             f"{newer['date']}/holdings.{ext}")
 
     def test_unsafe_paths_and_existing_date_protected(self):
         self.daily.mkdir(parents=True)
@@ -167,6 +169,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (destination / 'holdings.md').write_text('legacy')
         flat = dict(newer['snapshot'])
         flat['snapshot_date_confirmed'] = flat.pop('date_confirmed')
+        flat['historical_eod_evidence'] = newer['historical_eod_evidence']
         (destination / 'holdings.json').write_text(json.dumps(flat))
         for ext in ('md', 'json'):
             (self.daily / ('latest_holdings.' + ext)).symlink_to(f"{newer['date']}/holdings.{ext}")
@@ -209,6 +212,130 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         result = self.run_cli(payload(self.day + dt.timedelta(days=1)))
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.daily / str(self.day + dt.timedelta(days=1))).exists())
+
+    def test_existing_latest_requires_complete_contract_and_consistent_evidence(self):
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        path = self.daily / str(self.day) / 'holdings.json'
+        original = json.loads(path.read_text())
+        newer = payload(self.day + dt.timedelta(days=1))
+        variants = []
+        for field in ('date', 'account', 'positions', 'snapshot_date_confirmed', 'source',
+                      'query_time', 'account_updated_at', 'gaps', 'historical_eod_evidence'):
+            item = copy.deepcopy(original)
+            del item[field]
+            variants.append(item)
+        for location in ('top', 'snapshot', 'position'):
+            for field, value in [('verification_status', 'unconfirmed'), ('positions_are_calculated', True),
+                                 ('snapshot_date_status', 'reconstructed_from_trades')]:
+                if location == 'position':
+                    continue
+                item = copy.deepcopy(original)
+                (item if location == 'top' else item['snapshot'])[field] = value
+                variants.append(item)
+            item = copy.deepcopy(original)
+            target = item['positions'][0] if location == 'top' else item['snapshot']['positions'][0]
+            target['quantity_source'] = 'reconstructed'
+            variants.append(item)
+        item = copy.deepcopy(original)
+        item['source_time'] = '2000-01-01T15:00:00+08:00'
+        variants.append(item)
+        for field, value in [('account_id', 'other'), ('account_id', ''), ('positions', [{'quantity': '1'}])]:
+            item = copy.deepcopy(original)
+            item['snapshot'][field] = value
+            variants.append(item)
+        flat = dict(self.data['snapshot'], snapshot_date_confirmed=True,
+                    historical_eod_evidence=self.data['historical_eod_evidence'])
+        for mutation in ('missing_account', 'missing_evidence', 'bad_evidence', 'quantity', 'conflict'):
+            item = copy.deepcopy(flat)
+            if mutation == 'missing_account':
+                del item['account_id']
+            elif mutation == 'missing_evidence':
+                del item['historical_eod_evidence']
+            elif mutation == 'bad_evidence':
+                item['historical_eod_evidence']['date'] = '2000-01-01'
+            elif mutation == 'quantity':
+                item['positions'][0]['quantity_source'] = 'reconstructed'
+            else:
+                item['verification_status'] = 'unconfirmed'
+            variants.append(item)
+        for item in variants:
+            with self.subTest(item=item):
+                path.write_text(json.dumps(item))
+                self.assertNotEqual(self.run_cli(newer).returncode, 0)
+                self.assertFalse((self.daily / newer['date']).exists())
+                self.assertEqual(os.readlink(self.daily / 'latest_holdings.md'), f'{self.day}/holdings.md')
+        path.write_text(json.dumps(original))
+        self.assertEqual(self.run_cli(newer).returncode, 0)
+
+    def test_nonfinite_numbers_rejected_everywhere(self):
+        for value in ('NaN', 'Infinity', '-Infinity', '1e999'):
+            with self.subTest(value=value):
+                raw = json.dumps(self.data)[:-1] + ', "unused": ' + value + '}'
+                result = subprocess.run([sys.executable, str(SCRIPT), '--root', str(self.root)],
+                                        input=raw, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                item = copy.deepcopy(self.data)
+                item['outputs']['holdings.json'] = item['outputs']['holdings.json'][:-1] + ', "unused": ' + value + '}'
+                self.assertNotEqual(self.run_cli(item).returncode, 0)
+                self.assertFalse(self.daily.exists())
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        path = self.daily / str(self.day) / 'holdings.json'
+        path.write_text(path.read_text()[:-1] + ', "unused": NaN}')
+        self.assertNotEqual(self.run_cli(payload(self.day + dt.timedelta(days=1))).returncode, 0)
+
+    def test_failed_link_restoration_preserves_outputs_for_inspection(self):
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        newer = payload(self.day + dt.timedelta(days=1))
+        runner = """import os, runpy, sys
+replace = os.replace
+calls = 0
+def fail_after_first(src, dst):
+    global calls
+    calls += 1
+    if calls >= 2:
+        raise OSError('synthetic failure')
+    return replace(src, dst)
+os.replace = fail_after_first
+sys.argv = [sys.argv[1], '--root', sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-c', runner, str(SCRIPT), str(self.root)],
+                                input=json.dumps(newer), text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('inspect both links', result.stderr)
+        for name in NAMES:
+            self.assertEqual((self.daily / newer['date'] / name).read_text(), newer['outputs'][name])
+
+    def test_failed_output_rollback_reports_manual_inspection(self):
+        self.assertEqual(self.run_cli(self.data).returncode, 0)
+        newer = payload(self.day + dt.timedelta(days=1))
+        runner = """import os, pathlib, runpy, sys
+replace = os.replace
+calls = 0
+def fail_second(src, dst):
+    global calls
+    calls += 1
+    if calls == 2:
+        raise OSError('synthetic link failure')
+    return replace(src, dst)
+def fail_unlink(self, *args, **kwargs):
+    if self.name == 'trade_review.md':
+        raise OSError('synthetic output cleanup failure')
+    return unlink(self, *args, **kwargs)
+unlink = pathlib.Path.unlink
+os.replace = fail_second
+pathlib.Path.unlink = fail_unlink
+sys.argv = [sys.argv[1], '--root', sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-c', runner, str(SCRIPT), str(self.root)],
+                                input=json.dumps(newer), text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('inspect date directory', result.stderr)
+        for name in NAMES:
+            self.assertEqual((self.daily / newer['date'] / name).read_text(), newer['outputs'][name])
+        for ext in ('md', 'json'):
+            self.assertEqual(os.readlink(self.daily / ('latest_holdings.' + ext)), f'{self.day}/holdings.{ext}')
 
     def test_collector_snapshot_to_writer_and_import_preview(self):
         db = self.root / 'synthetic.sqlite'
