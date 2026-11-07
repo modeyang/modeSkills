@@ -177,6 +177,24 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/invest-review",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "invest-review",
+        "skill_name": "invest-review"
+      },
+      "metadata_hash": "sha256:d67cb30c82761fc81cd96c7b520d8669e84c27dc95f579cb2045217fb4ea0f53",
+      "source": {
+        "path": "skills-unified/01-investment/invest-review",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
       "id": "mode/portfolio-sync",
       "kind": "skill",
       "load_policy": "on_demand",
@@ -185,7 +203,7 @@
         "display_name": "portfolio-sync",
         "skill_name": "portfolio-sync"
       },
-      "metadata_hash": "sha256:f76ef4fd170519854173b7ebd1ea4fd57fe872a8a4aaec984dfdcb9b15cd7795",
+      "metadata_hash": "sha256:5a534850ebe19d4a0946930e67927ecd4ce7ef6f931b6efd51f074989ba6547d",
       "source": {
         "path": "skills-unified/01-investment/portfolio-sync",
         "type": "local"
