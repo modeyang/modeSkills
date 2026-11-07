@@ -5,6 +5,7 @@
     "agent/default"
   ],
   "include_skills": [
+    "mode/invest-review",
     "mode/to-ontology",
     "mode/mx-finsearch",
     "mode/mx-macrodata",
@@ -12,7 +13,7 @@
     "mode/a-share-stock-dossier"
   ],
   "max_skills": 80,
-  "max_tokens": 4000,
+  "max_tokens": 4850,
   "name": "modeSkills",
   "policies": "control-plane/policies.json",
   "profile_id": "project/modeskills",

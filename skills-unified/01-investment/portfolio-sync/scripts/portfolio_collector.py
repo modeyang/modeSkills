@@ -568,7 +568,9 @@ def main():
         else:
             rows = db.execute('SELECT fetched_at,payload FROM observed_trades WHERE account=? AND date BETWEEN ? AND ? ORDER BY date, history_id', (args.account, args.start.isoformat(), args.end.isoformat()))
             records = [{'fetched_at': fetched, 'verification': 'observed', 'source_consistency': 'best_effort', 'trade': json.loads(payload)} for fetched, payload in rows]
-            result = {'trades': records, 'status': 'observed' if records else 'no_confirmed_or_imported_trades'}
+            conflicts = db.execute('SELECT COUNT(*) FROM trade_conflicts WHERE account=? AND date BETWEEN ? AND ?', (args.account, args.start.isoformat(), args.end.isoformat())).fetchone()[0]
+            # Pagination is checked during collection, but date coverage is not persisted.
+            result = {'trades': records, 'status': 'observed' if records else 'no_confirmed_or_imported_trades', 'coverage': 'unproven', 'conflicts': conflicts}
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
