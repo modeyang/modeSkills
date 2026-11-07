@@ -75,6 +75,7 @@ This document defines the authoritative 6-stage lifecycle for all Skills inside 
   - Register in `control-plane/registry.json`:
     - Define unique ID: `mode/<skill-id>`.
     - Provide paths, license, profiles, and description.
+  - For each new skill, feature, behavior change, fix, or deprecation, update the repository-root [CHANGELOG.md](../../CHANGELOG.md) in the same change. Record the skill, requirement or problem, implemented behavior, verification and known limitations, and link the Issue/PR and relevant skill documentation when available. Mark work that is not yet implemented or verified explicitly; do not include secrets or private data. If the skill already has its own changelog, update it as well for skill-specific detail.
 
 ---
 
@@ -102,7 +103,8 @@ This document defines the authoritative 6-stage lifecycle for all Skills inside 
      ```bash
      python3 scripts/skill_harness.py profile show --profile project/modeskills
      ```
-  6. Push branch and open a Pull Request using `.github/PULL_REQUEST_TEMPLATE.md`:
+  6. Review the changelog entry against the final implementation and actual test results; include it in the same PR. For changes that do not affect a skill's functionality, explain why no entry is needed in the PR checklist.
+  7. Push branch and open a Pull Request using `.github/PULL_REQUEST_TEMPLATE.md`:
      `gh pr create --base main --title "feat(<skill-id>): implement <name>" --label "lifecycle::verified"`
 
 ---
@@ -130,3 +132,4 @@ This document defines the authoritative 6-stage lifecycle for all Skills inside 
   - Update `control-plane/registry.json` status to `"deprecated"`.
   - Generate an uninstall plan to remove symlinks from `~/.agents/skills/` and other harness directories.
   - Archive obsolete skill files or move to `archives/`.
+  - Record the reason, replacement or migration path, and retirement status in the project changelog.

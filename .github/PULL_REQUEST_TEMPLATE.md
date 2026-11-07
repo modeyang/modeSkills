@@ -21,6 +21,7 @@ Closes #<!-- Issue number, e.g. #42 -->
 
 ## Control-Plane & Safety Checklist
 
+- [ ] Skill functionality changes are recorded in the root `CHANGELOG.md` with the requirement, implementation and verification; existing skill-level changelogs are updated where applicable (or explain why not applicable)
 - [ ] `python3 scripts/skill_harness.py registry validate` passed with 0 errors
 - [ ] `python3 scripts/skill_harness.py lock check` passed (or updated via `lock update --write`)
 - [ ] Token budget verified (< 1,000 metadata tokens for standalone skills, profile limits respected)
