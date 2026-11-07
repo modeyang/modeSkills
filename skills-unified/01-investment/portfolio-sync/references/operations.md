@@ -1,5 +1,7 @@
 # 操作指南
 
+**本机发布阻塞（2026-11-04 记录，恢复状态尚未核验）：** 上次手工发布的远端事件身份与本地 outbox 不一致，且本地游标曾被人工写入。常规同步不能证明历史事件已补齐或去重；先只读核对远端事件、本地 outbox、游标及身份派生方式，完成恢复和核验前不要执行发布、确认或手动推进游标。原排障草稿保存在本机更新前备份中。
+
 以下路径相对本技能目录。需要 Python 3.11+、Node.js、OpenCLI 和已登录的浏览器桥；直连需 libpq 和目标数据库私有凭据。先只读检查 `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`。适配器由 `scripts/opencli/tzzb_raw.js` 和 `.mjs` 安装至 OpenCLI 的 `tzzb-raw` 目录，覆盖前检查现有文件。
 
 私有 SQLite、密钥、字段白名单配置以及导出的 SQL 必须在 Git 工作树之外的 0700 目录中，文件为 0600。下面变量仅在私有环境设置，不写进仓库或对话：`PORTFOLIO_DB`、`PORTFOLIO_KEY`、`PORTFOLIO_CONFIG`、`PORTFOLIO_ACCOUNT`、`PORTFOLIO_SQL`。白名单配置例如：

@@ -2,6 +2,11 @@
 
 本技能遵循 [Semantic Versioning](https://semver.org/)。首版为 `0.1.0`，是开源发布包版本，接口仍可能小幅调整。
 
+## 未发布
+
+- 明确图谱独立于知识库：产业结构按外部流程建全，知识库覆盖不足只形成发现队列，不裁剪节点、不阻断发布。
+- 发现队列改为知识库补齐清单，而不是公司上图前的等待区。
+
 ## Unreleased — 适配器迁移与投资研究字段（issue #28 / #29 / #30）
 
 - `validate`, `coverage` and `build` accept `--config` for configurations outside the knowledge-base root; `build --adapter` verifies the configured adapter. Ten legacy registry configurations are included for migration.

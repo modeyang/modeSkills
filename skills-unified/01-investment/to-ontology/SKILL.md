@@ -6,7 +6,8 @@ license: MIT
 
 # 产业链本体图谱
 
-把行业研究推进到可校验结构：可追溯来源 → 环节/节点/关系 → 公司业务 Exposure → 校验通过的离线图谱。独立 MVP 用 `generic`，不依赖旧知识库、旧图谱或旧生成器。图谱只表达结构关系，不含行情，不证明利润传导。
+把行业研究从叙事推进到可校验结构。图谱是独立的产业基础设施，先按外部产业流程建完节点与关系，再用它推动知识库补公司、补证据、补映射；知识库里有什么不决定图谱长成什么样。不要用已有公司卡反推图谱，也不要因库里没有卡就截断产业结构。图谱只表达结构关系，不含行情，不证明利润传导。
+产业结构与公司业务映射应有可追溯来源；独立 MVP 用 `generic`，不依赖旧知识库、旧图谱或旧生成器。
 
 ## 执行门禁（首轮前置）
 
@@ -37,15 +38,24 @@ license: MIT
 | 3 | 对象/业务/证券分离 | 节点 ID 形如 `root.segment.node`，不含价格、日期、评级、厂商版本 |
 | 4 | 见林：总览分环节 | `segments` 每段写清功能、价值、取舍、可测指标 |
 | 5 | 见木：子图到可竞争粒度 | 每个节点有定义、`bottleneck`、可量化指标 |
-| 6 | 正交拆解 | `facets` 是正交家族（形态/技术路线/部署），可组合，不是伪代际线 |
-| 7 | 拓扑语义 | 每条边属于受控词表并标 `confidence`；节点与边可用 `evidence` 指向本体内来源文件，缺证由 `coverage` 计数 |
-| 8 | 业务级 Exposure | 每条 exposure 有 `role`(direct/adjacent)、`as_of`、`verification_status`、存在的相对证据路径 |
-| 9 | 离线可视化 | `build` 成功；HTML 无外部资源、无绝对路径；缺口出覆盖警告 |
-| 10 | 市场边界与增量入库 | 写明无行情数据；扩展时保留既有 canonical ID，`validate` 与 `coverage` 重跑通过 |
+| 6 | 正交拆解 | `facets` 是正交家族（形态/技术路线/部署方式），可组合，不是伪代际线 |
+| 7 | 拓扑语义 | 每条边属于受控词表并标 `confidence`；节点与边可用 `evidence` 指向本体内来源文件，缺证由 `coverage` 计数；拓扑是导航不是利润证明 |
+| 8 | 业务级 Exposure | 已核验的业务写入 exposure，带 `role`(direct/adjacent)、`as_of`、`verification_status` 和存在的相对证据路径；证据不足的核心公司进发现队列，队列是知识库的补齐清单，不是图谱的完成前置条件 |
+| 9 | 离线可视化 | `build` 成功；HTML 无外部资源、无绝对路径；未映射节点和发现队列仍可见 |
+| 10 | 市场边界与增量入库 | 写明无行情数据；扩展时保留既有 canonical ID，`validate` 与 `coverage` 重跑通过；队列里的公司按优先级补证并走宿主入库门禁，不通过也保留在队列 |
+
+## 节点驱动的研究闭环
+
+按 [method.md](references/method.md) 执行：外部产业流程 → 完整节点与关系 → 核心及相关公司 → 发现队列 → 主体核验、多维研究、近期消息 → 来源审计与入库 → 业务级映射 → 重建与覆盖验收。已有卡片只用于查重和补充研究，不决定节点是否存在，也不限制候选范围。
+
+不同节点或公司可并行研究；入库、合并和最终构建由主 Agent 串行完成。没有已核验映射的节点仍然是图谱的一部分，并须记录搜索范围、候选、证据和处置，不能仅标“待补”，更不能因库内无卡而删除。发现队列与机器 coverage 分别验收，见 [acceptance.md](references/acceptance.md)。
 
 ## 红线
 
 - 节点、公司、ticker 三者不混写；一家公司多个业务不合并成一个标签。
+- 「报告里提到过」可以立即进入发现队列并主动补证；adjacent 也必须有具体业务相邻证据，不能用它收容未核实名单。
+- 缺证据就留 `unverified` 并在覆盖报告里显示缺口，不编造公司、代码或映射。
+- 库里没有公司卡，不等于该节点没有核心公司，更不能因此删掉节点。名单点名不等于可以写 `chain_nodes`；先写进发现队列，再按队列补公司卡和映射。
 - 「报告里提到过」只能作为候选；`direct` 和 `adjacent` 都需要相应业务证据。
 - 有来源但尚未核实标为未核验；没有来源标为来源缺失；只有核对过来源且足以支持具体 claim 才标已核验。不编造公司、代码或映射。
 - `coverage` 不区分已核验/未核验/来源缺失，也不判断来源真实性；逐项状态与缺口清单靠人工维护。
@@ -66,7 +76,13 @@ uv run --with pyyaml python -m ontology.cli build my-ontology
 
 `validate` 与 `coverage` 非零退出表示结构或路径校验错误；`build` 先校验，失败不写半成品。`coverage` 的 `missingEvidence` 给出缺证节点/边数。机器校验通过不证明来源真实或图谱完整；独立 MVP 与 PCB 示例见 [references/acceptance.md](references/acceptance.md)。
 
-已有 INVESTRAG 数据的接入方式见 [adapters.md](references/adapters.md)。
+INVESTRAG 适配器与板块注册表在 `investrag/`，需显式设置仓库根目录：
+
+```sh
+INVESTRAG_ROOT=/path/to/INVESTRAG python3 investrag/build_ontology_view.py --ontology thermal
+```
+
+图谱引擎与板块注册表只改技能内文件；INVESTRAG 仓库入口仅做根目录适配。
 
 ## 参考
 

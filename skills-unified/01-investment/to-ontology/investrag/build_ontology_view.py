@@ -438,6 +438,179 @@ ONTOLOGIES: dict[str, dict] = {
             "summary": "交互查看商业航天箭体、动力、发射回收、卫星、地面与应用节点，区分直接业务和相邻关系。",
         },
     },
+    "aigc": {
+        "concept": "02_knowledge/concepts/concept_AI影视与AIGC产业链本体.md",
+        "output": "aigc-ontology-graph.html",
+        "edge_kind": "aigc-ontology-edges",
+        "company_source": "company_cards",
+        "title": "AI影视与AIGC产业链本体",
+        "subtitle": "结构关系可视化 · 内容模态、生成路线与计价方式正交 · 不含行情、票房与播放量",
+        "graph_aria": "AI影视与AIGC从IP与版权、生成模型、工具链、内容生产、分发营销到变现场景的节点关系图",
+        "search_placeholder": "搜索公司、产品或节点 ID…",
+        "segments": [
+            {"id": "ip", "label": "IP与版权资产", "short": "IP"},
+            {"id": "rule", "label": "版权合规与审核", "short": "合规"},
+            {"id": "model", "label": "生成模型与推理算力", "short": "模型"},
+            {"id": "tool", "label": "生产工具链", "short": "工具"},
+            {"id": "prod", "label": "内容生产", "short": "生产"},
+            {"id": "dist", "label": "分发与营销", "short": "分发"},
+            {"id": "scene", "label": "变现场景", "short": "变现"},
+        ],
+        "grades": [
+            {"id": "media:text", "label": "文本", "short": "文本"},
+            {"id": "media:image", "label": "图像", "short": "图像"},
+            {"id": "media:video", "label": "视频", "short": "视频"},
+            {"id": "media:audio", "label": "音频", "short": "音频"},
+            {"id": "media:3d", "label": "3D/数字人", "short": "3D"},
+            {"id": "route:diffusion", "label": "扩散生成", "short": "扩散"},
+            {"id": "route:autoregressive", "label": "自回归/统一token", "short": "自回归"},
+            {"id": "mon:project", "label": "项目制", "short": "项目制"},
+            {"id": "mon:subscription", "label": "订阅", "short": "订阅"},
+            {"id": "mon:usage", "label": "按量/API", "short": "按量"},
+            {"id": "mon:share", "label": "分成/票房", "short": "分成"},
+        ],
+        "min_nodes": 20,
+        "grade_term": "标记",
+        "grade_hint": "media/route/mon 三族正交（模态 × 生成路线 × 计价方式）；未标记表示未限定或证据不足，不表示适用全部",
+        "relation_labels": {
+            "feeds": "供给 / 输入", "processed_into": "加工产出",
+            "uses": "使用 / 依赖", "competes_with": "竞争", "substitute_for": "替代",
+        },
+        "index_meta": {
+            "title": "AI影视与AIGC产业链本体交互图谱", "type": "产业链研究",
+            "asset": ["产业链多标的"], "sectors": ["传媒·AI影视/AIGC"],
+            "tags": ["AIGC", "AI影视", "AI短剧", "漫剧", "数字人", "ontology", "交互图谱"],
+            "summary": "交互查看 AI 影视与 AIGC 的 IP 与版权、生成模型、工具链、内容生产、分发营销与变现场景节点及公司归属，区分直接业务与相邻关系。",
+        },
+    },
+    "finance": {
+        "concept": "02_knowledge/concepts/concept_大金融产业链本体.md",
+        "output": "finance-ontology-graph.html",
+        "edge_kind": "fin-ontology-edges",
+        "company_source": "company_cards",
+        "title": "大金融产业链本体",
+        "subtitle": "结构关系可视化 · 计价方式、渠道与客户正交 · 不含行情、社融与个股评级",
+        "graph_aria": "大金融从银行、证券、保险、资管与多元金融、市场基础设施到金融科技的节点关系图",
+        "search_placeholder": "搜索公司、牌照或节点 ID…",
+        "segments": [
+            {"id": "broker", "label": "证券", "short": "券商"},
+            {"id": "insure", "label": "保险", "short": "保险"},
+            {"id": "asset", "label": "资管与多元金融", "short": "资管"},
+            {"id": "mkt", "label": "市场基础设施", "short": "基建"},
+            {"id": "fintech", "label": "金融科技与支付", "short": "科技"},
+            {"id": "bank", "label": "银行（仅上游参照）", "short": "银行"},
+        ],
+        "grades": [
+            {"id": "rev:spread", "label": "息差", "short": "息差"},
+            {"id": "rev:commission", "label": "佣金/手续费", "short": "佣金"},
+            {"id": "rev:premium", "label": "保费", "short": "保费"},
+            {"id": "rev:fee", "label": "管理费/服务费", "short": "管理费"},
+            {"id": "rev:prop", "label": "自营/投资收益", "short": "自营"},
+            {"id": "chan:offline", "label": "线下渠道", "short": "线下"},
+            {"id": "chan:online", "label": "线上渠道", "short": "线上"},
+            {"id": "cust:retail", "label": "零售客户", "short": "零售"},
+            {"id": "cust:corp", "label": "企业客户", "short": "对公"},
+            {"id": "cust:inst", "label": "机构客户", "short": "机构"},
+        ],
+        "min_nodes": 25,
+        "grade_term": "标记",
+        "grade_hint": "rev/chan/cust 三族正交（计价方式 × 渠道 × 买方）；未标记表示计价或客户结构未定，不表示适用全部",
+        "relation_labels": {
+            "feeds": "资金 / 供给", "processed_into": "加工产出",
+            "uses": "使用 / 依赖", "competes_with": "竞争", "substitute_for": "替代",
+        },
+        "index_meta": {
+            "title": "大金融产业链本体交互图谱", "type": "产业链研究",
+            "asset": ["产业链多标的"], "sectors": ["金融·银行/非银"],
+            "tags": ["大金融", "银行", "证券", "保险", "资管", "金融科技", "ontology", "交互图谱"],
+            "summary": "交互查看大金融的银行、证券、保险、资管、市场基础设施与金融科技节点及公司归属，区分牌照业务与集团收入。",
+        },
+    },
+    "precious_metals": {
+        "concept": "02_knowledge/concepts/concept_贵金属产业链本体.md",
+        "output": "precious-metals-ontology-graph.html",
+        "edge_kind": "pm-ontology-edges",
+        "company_source": "company_cards",
+        "title": "贵金属产业链本体",
+        "subtitle": "结构关系可视化 · 金属品类、来源渠道与需求属性正交 · 不含行情、金价预测与个股评级",
+        "graph_aria": "贵金属从资源勘探采选、冶炼提取、精炼高纯、先进功能材料、二次循环回收到终端应用的节点关系图",
+        "search_placeholder": "搜索公司、工艺、材料或节点 ID…",
+        "segments": [
+            {"id": "res", "label": "资源采选", "short": "采选"},
+            {"id": "smelt", "label": "冶炼提取", "short": "冶炼"},
+            {"id": "refine", "label": "精炼提纯", "short": "精炼"},
+            {"id": "mat", "label": "功能材料", "short": "材料"},
+            {"id": "rec", "label": "二次回收", "short": "回收"},
+            {"id": "app", "label": "应用流通", "short": "应用"},
+        ],
+        "grades": [
+            {"id": "metal:gold", "label": "黄金(Au)", "short": "黄金"},
+            {"id": "metal:silver", "label": "白银(Ag)", "short": "白银"},
+            {"id": "metal:pgm", "label": "铂族金属", "short": "铂族"},
+            {"id": "src:primary", "label": "原生矿", "short": "原生"},
+            {"id": "src:byproduct", "label": "伴生副产", "short": "副产"},
+            {"id": "src:recycle", "label": "二次循环", "short": "循环"},
+            {"id": "use:monetary", "label": "货币金融", "short": "金融"},
+            {"id": "use:industrial", "label": "工业硬科技", "short": "工业"},
+            {"id": "use:consumer", "label": "饰品消费", "short": "饰品"},
+        ],
+        "min_nodes": 20,
+        "grade_term": "标记",
+        "grade_hint": "metal/src/use 三族正交（金属品类 × 来源渠道 × 需求属性）；未标记表示未限定或证据不足，不表示适用全部",
+        "relation_labels": {
+            "feeds": "供给 / 原料", "processed_into": "加工产出",
+            "uses": "使用 / 依赖", "competes_with": "竞争", "substitute_for": "替代",
+        },
+        "index_meta": {
+            "title": "贵金属产业链本体交互图谱", "type": "产业链研究",
+            "asset": ["产业链多标的"], "sectors": ["有色金属·贵金属"],
+            "tags": ["贵金属", "黄金", "白银", "铂族", "催化剂", "央行储备", "ontology", "交互图谱"],
+            "summary": "交互查看贵金属资源采选、冶炼提取、精炼提纯、功能材料、循环回收与应用流通节点及公司业务归属，区分自产矿与副产/贸易。",
+        },
+    },
+    "heavy_metals": {
+        "concept": "02_knowledge/concepts/concept_重金属产业链本体.md",
+        "output": "heavy-metals-ontology-graph.html",
+        "edge_kind": "hm-ontology-edges",
+        "company_source": "company_cards",
+        "title": "重金属产业链本体",
+        "subtitle": "结构关系可视化 · 铜/铅/锌/镍/锡/锑品类、原生/再生与加工正交 · 不含行情、加工费倒挂预测与个股评级",
+        "graph_aria": "重金属从矿山采选、火法湿法粗炼、电解精炼、深度加工合金、二次再生循环到终端应用的节点关系图",
+        "search_placeholder": "搜索公司、金属品类、冶炼工艺或节点 ID…",
+        "segments": [
+            {"id": "res", "label": "资源采选", "short": "采选"},
+            {"id": "smelt", "label": "粗炼提取", "short": "粗炼"},
+            {"id": "refine", "label": "电解精炼", "short": "精炼"},
+            {"id": "mat", "label": "深度加工", "short": "深加工"},
+            {"id": "rec", "label": "再生循环", "short": "再生"},
+            {"id": "app", "label": "终端应用", "short": "应用"},
+        ],
+        "grades": [
+            {"id": "metal:cu", "label": "铜(Cu)", "short": "铜"},
+            {"id": "metal:zn", "label": "锌(Zn)", "short": "锌"},
+            {"id": "metal:pb", "label": "铅(Pb)", "short": "铅"},
+            {"id": "metal:ni_co", "label": "镍钴(Ni/Co)", "short": "镍钴"},
+            {"id": "metal:sn_sb", "label": "锡锑(Sn/Sb)", "short": "锡锑"},
+            {"id": "src:primary", "label": "原生矿", "short": "原生"},
+            {"id": "src:secondary", "label": "二次再生", "short": "再生"},
+            {"id": "proc:pyro", "label": "火法冶炼", "short": "火法"},
+            {"id": "proc:hydro", "label": "湿法提取", "short": "湿法"},
+            {"id": "proc:alloy", "label": "深度合金", "short": "合金"},
+        ],
+        "min_nodes": 20,
+        "grade_term": "标记",
+        "grade_hint": "metal/src/proc 三族正交（金属品类 × 来源渠道 × 冶炼加工方式）；未标记表示未限定或适用综合工序",
+        "relation_labels": {
+            "feeds": "供给 / 原料", "processed_into": "加工产出",
+            "uses": "使用 / 依赖", "competes_with": "竞争", "substitute_for": "替代",
+        },
+        "index_meta": {
+            "title": "重金属产业链本体交互图谱", "type": "产业链研究",
+            "asset": ["产业链多标的"], "sectors": ["有色金属·重有色"],
+            "tags": ["重金属", "铜", "铅", "锌", "镍", "锡", "锑", "电网", "AI算力母排", "ontology", "交互图谱"],
+            "summary": "交互查看重金属（铜铅锌镍锡锑）矿端采选、火湿法粗炼、电解精炼、高性能铜箔/焊料加工、再生循环与电网算力应用节点及公司归属。",
+        },
+    },
 }
 
 
@@ -537,6 +710,9 @@ def parse_nodes(markdown: str, config: dict) -> list[dict]:
             "grades": normalize_grades(row.get("代际") or row.get("标记", "")),
             # A bridge node points at another ontology instead of owning a structure.
             "external": (row.get("外部本体") or "").strip(),
+            # Optional 范围 column: listed (default) / unlisted / group / upstream.
+            # Only listed nodes count as mapping debt in coverage.
+            "scope": (row.get("范围") or "").strip().lower() or "listed",
             "directCompanies": [],
             "adjacentCompanies": [],
         }
@@ -990,6 +1166,10 @@ def build_data(config: dict) -> dict:
             "nodes": len(nodes), "edges": len(edges),
             "directAssignments": direct, "adjacentAssignments": adjacent,
             "unmappedNodes": sum(not n["directCompanies"] and not n["adjacentCompanies"] for n in nodes),
+            "unmappedListedNodes": sum(not n["directCompanies"] and not n["adjacentCompanies"]
+                                       and n["scope"] not in {"unlisted", "group", "upstream"} for n in nodes),
+            "outOfScopeNodes": sum(not n["directCompanies"] and not n["adjacentCompanies"]
+                                   and n["scope"] in {"unlisted", "group", "upstream"} for n in nodes),
             "gradedNodes": sum(bool(n["grades"]) for n in nodes),
             "gradedEdges": sum(bool(e["grades"]) for e in edges),
             "gradedCompanies": len({c["path"] for n in nodes
@@ -1057,6 +1237,10 @@ def coverage_manifest() -> dict:
             result[slug] = {
                 "companySource": data["config"]["companySource"],
                 "unmappedNodes": [n["id"] for n in nodes if not n["directCompanies"] and not n["adjacentCompanies"]],
+                "unmappedListedNodes": [n["id"] for n in nodes if not n["directCompanies"] and not n["adjacentCompanies"]
+                                        and n.get("scope", "listed") not in {"unlisted", "group", "upstream"}],
+                "outOfScopeNodes": [n["id"] for n in nodes if not n["directCompanies"] and not n["adjacentCompanies"]
+                                    and n.get("scope", "listed") in {"unlisted", "group", "upstream"}],
                 "missingAssignments": sorted(canonical - current),
                 "staleAssignments": sorted(current - canonical),
                 "unresolved": data["unresolved"], "cardErrors": card_errors,
@@ -1116,7 +1300,7 @@ const GRADE_LABELS=Object.fromEntries((CFG.grades||[]).map(g=>[g.id,g.label]));
 const GRADE_SHORT=Object.fromEntries((CFG.grades||[]).map(g=>[g.id,g.short||g.label]));
 const GRADE_TERM=CFG.gradeTerm||'代际';
 const shortGrade=g=>GRADE_SHORT[g]||g;
-const colors={mat:'#346d56',comp:'#7d6a3f',act:'#bf6040',sense:'#426d83',ctrl:'#6f687d',body:'#2f6b78',fab:'#bf6040',proc:'#a5782d',equip:'#426d83',up:'#7d6a3f',compute:'#426d83',connect:'#346d56',memory:'#a5782d',system:'#bf6040',manufacture:'#5c7187',software:'#6f687d',device:'#2f6b78',app:'#6f687d'};
+const colors={mat:'#346d56',comp:'#7d6a3f',act:'#bf6040',sense:'#426d83',ctrl:'#6f687d',body:'#2f6b78',fab:'#bf6040',proc:'#a5782d',equip:'#426d83',up:'#7d6a3f',compute:'#426d83',connect:'#346d56',memory:'#a5782d',system:'#bf6040',manufacture:'#5c7187',software:'#6f687d',device:'#2f6b78',app:'#6f687d',ip:'#346d56',model:'#426d83',tool:'#a5782d',prod:'#bf6040',dist:'#2f6b78',scene:'#6f687d',rule:'#5c7187',bank:'#346d56',broker:'#426d83',insure:'#bf6040',asset:'#a5782d',mkt:'#6f687d',fintech:'#2f6b78'};
 const svg=document.getElementById('graph'), details=document.getElementById('details');
 const NS='http://www.w3.org/2000/svg'; let selected=null, zoom=1, search='', enabled=new Set(SEGMENTS), relationFilter=new Set(DATA.edges.map(e=>e.relation)), gradeFocus=null;
 const edgeGrades=e=>Array.isArray(e.grades)?e.grades:[];
@@ -1139,7 +1323,7 @@ const visibleEdges=DATA.edges.filter(e=>nodeById.has(e.from)&&nodeById.has(e.to)
 for(const e of visibleEdges){const a=pos.get(e.from),b=pos.get(e.to);if(!a||!b)continue;const x1=a.x+boxW,y1=a.y+boxH/2,x2=b.x,y2=b.y+boxH/2,dx=Math.max(34,(x2-x1)*.48);const p=el('path',{class:`edge ${e.confidence==='low'?'low':''} ${e.relation} ${selected?.edge===e?'selected':''} ${gradeState(edgeGrades(e))}`,d:`M${x1},${y1} C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`,tabindex:'0','aria-label':`${e.from} ${e.relation} ${e.to}`});p.addEventListener('click',()=>showEdge(e));p.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();showEdge(e)}});g.appendChild(p)}
 for(const n of DATA.nodes){const p=pos.get(n.id);if(!p)continue;const companies=[...n.directCompanies,...n.adjacentCompanies],hay=`${n.id} ${n.name} ${nodeGrades(n).join(' ')} ${companies.map(c=>c.name+' '+((c.grades||[]).join(' '))+' '+(c.businesses||[]).map(b=>b.business+' '+b.businessId+' '+(b.facets||[]).join(' ')).join(' ')).join(' ')}`.toLowerCase(),matches=!search||hay.includes(search);const group=el('g',{class:`node ${n.external?'external':''} ${selected?.node===n.id?'selected':''} ${matches?'':'dim'} ${gradeState(nodeGrades(n))}`,tabindex:'0',role:'button','aria-label':`${n.name} ${n.id} ${nodeGrades(n).join(' ')} ${n.external?'明细在 '+n.external:''}`});group.appendChild(el('rect',{x:p.x,y:p.y,width:boxW,height:boxH,stroke:colors[n.segment]||'#b9c8bd'}));group.appendChild(el('rect',{class:'node-bottleneck',x:p.x,y:p.y,width:5,height:boxH,rx:3,opacity:/是|部分/.test(n.bottleneck||'')?'.9':'0'}));group.appendChild(el('text',{class:'node-name',x:p.x+13,y:p.y+19},n.name));group.appendChild(el('text',{class:'node-id',x:p.x+13,y:p.y+34},n.id));const count=n.external?('→ '+n.external):`${n.directCompanies.length}直 / ${n.adjacentCompanies.length}邻`;group.appendChild(el('text',{class:'node-count',x:p.x+boxW-9,y:p.y+50,'text-anchor':'end'},count));if(nodeGrades(n).length)group.appendChild(el('text',{class:'node-grade',x:p.x+13,y:p.y+50},nodeGrades(n).map(shortGrade).join(' · ')));group.addEventListener('click',()=>showNode(n.id));group.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();showNode(n.id)}});g.appendChild(group)}
 updateStats();if(selected?.node){const current=nodeById.get(selected.node);if(current)showNodeDetails(current)}}
-function updateStats(){const s=DATA.stats,host=document.getElementById('stats');host.replaceChildren();[[s.nodes,'产业节点'],[s.nodes-s.unmappedNodes,'已挂公司节点'],[s.unmappedNodes,'待补证节点'],[DATA.edges.length,'显式拓扑边'],[s.gradedNodes,`已标${GRADE_TERM}节点`],[s.gradedEdges,`已标${GRADE_TERM}边`],[s.directAssignments,'直接归属条目'],[s.adjacentAssignments,'相邻条目']].forEach(([value,label])=>{const box=htmlNode('div',undefined,'stat');appendLine(box,'b',value);appendLine(box,'span',label);host.appendChild(box)});const warnings=[],warningHost=document.getElementById('warnings');warningHost.replaceChildren();if(s.unmappedNodes)warnings.push(`${s.unmappedNodes} 个节点尚缺公司业务证据；图谱覆盖不完整`);if(DATA.orphanEdges.length)warnings.push(`${DATA.orphanEdges.length} 条边引用不存在的节点`);if(DATA.unresolved.length)warnings.push(`${DATA.unresolved.length} 条公司关系或文件路径未解析`);if(warnings.length)warnings.forEach(w=>appendLine(warningHost,'p',w,'warning'));else appendLine(warningHost,'p','未发现构建期孤儿边','badge')}
+function updateStats(){const s=DATA.stats,host=document.getElementById('stats');host.replaceChildren();[[s.nodes,'产业节点'],[s.nodes-s.unmappedNodes,'已挂公司节点'],[s.unmappedListedNodes ?? s.unmappedNodes,'待补证节点'],[DATA.edges.length,'显式拓扑边'],[s.gradedNodes,`已标${GRADE_TERM}节点`],[s.gradedEdges,`已标${GRADE_TERM}边`],[s.directAssignments,'直接归属条目'],[s.adjacentAssignments,'相邻条目']].forEach(([value,label])=>{const box=htmlNode('div',undefined,'stat');appendLine(box,'b',value);appendLine(box,'span',label);host.appendChild(box)});const warnings=[],warningHost=document.getElementById('warnings');warningHost.replaceChildren();if(s.unmappedNodes)warnings.push(`${s.unmappedListedNodes ?? s.unmappedNodes} 个可上市节点尚缺公司证据；${s.outOfScopeNodes||0} 个节点为非上市/集团内/上游参照，不计入待补`);if(DATA.orphanEdges.length)warnings.push(`${DATA.orphanEdges.length} 条边引用不存在的节点`);if(DATA.unresolved.length)warnings.push(`${DATA.unresolved.length} 条公司关系或文件路径未解析`);if(warnings.length)warnings.forEach(w=>appendLine(warningHost,'p',w,'warning'));else appendLine(warningHost,'p','未发现构建期孤儿边','badge')}
 function companyElement(c,kind){const path='../../../02_knowledge/'+c.path,box=htmlNode('div',undefined,'company');const badge=htmlNode('span',kind==='adjacent'?'相邻':'直接归属',`badge ${kind==='adjacent'?'adj':''}`);box.appendChild(badge);if(!c.businesses&&(c.grades||[]).length)box.appendChild(htmlNode('span',c.grades.map(g=>GRADE_LABELS[g]||g).join(' / '),'badge grade'));const link=htmlNode('a',c.name,'company-link');link.href=path;box.appendChild(link);const small=htmlNode('small',`${c.summary} · ${c.path}`);box.appendChild(small);(c.businesses||[]).forEach(b=>{appendLine(box,'small',`业务：${b.business} (${b.businessId}) · 标记：${(b.facets||[]).map(g=>GRADE_LABELS[g]||g).join(' / ')||'未知'} · 商业化：${b.commercial} · 营收披露：${b.revenue} · 核验：${b.verification} · 截至：${b.asOf}`);const sources=htmlNode('div',undefined,'company-evidence');appendLine(sources,'span','业务证据');(b.evidence||[]).forEach(ref=>{const a=htmlNode('a',ref.label);a.href=ref.href;sources.appendChild(a)});box.appendChild(sources)});const refs=c.businesses?[]:(c.evidence||[]);if(refs.length){const sources=htmlNode('div',undefined,'company-evidence');appendLine(sources,'span','公司卡引用来源');refs.slice(0,2).forEach(ref=>{const item=ref.href?htmlNode('a',ref.label):htmlNode('span',ref.label);if(ref.href)item.href=ref.href;sources.appendChild(item)});box.appendChild(sources)}return box}
 function showNode(id){const n=nodeById.get(id);if(!n)return;selected={node:id};render();details.scrollIntoView({block:'nearest'})}
 function showNodeDetails(n){const direct=n.directCompanies,adj=n.adjacentCompanies;details.replaceChildren();appendLine(details,'div',`${n.segmentLabel} / 节点`,'eyebrow');appendLine(details,'h2',n.name);appendLine(details,'div',n.id,'mono');appendLine(details,'p',nodeGrades(n).length?`${GRADE_TERM}：${nodeGrades(n).map(g=>GRADE_LABELS[g]||g).join(' / ')}`:`${GRADE_TERM}：未标注（与该维度无关或证据不足）`,'source');appendLine(details,'p',n.bottleneck||'本体未标注瓶颈状态。');if(n.external){const target=(CFG.related||[]).find(r=>r.slug===n.external);appendLine(details,'p','该节点是桥接：明细结构在另一张本体图，本图只保留入口。','source');if(target){const a=document.createElement('a');a.className='jump';a.href='./'+target.output;a.textContent='打开「'+target.title+'」';details.appendChild(a)}else{appendLine(details,'div','目标图未在本页登记（'+n.external+'）。','empty')}}
