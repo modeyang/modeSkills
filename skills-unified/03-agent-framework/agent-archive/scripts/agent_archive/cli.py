@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .adapter import MemHubAdapter, get_day_utc_bounds
+from .adapter import GrokBotAdapter, MemHubAdapter, get_day_utc_bounds
 from .writer import ArchiveWriter
 
 
@@ -16,10 +16,17 @@ def main(argv=None):
     parser.add_argument('--timezone', default='Asia/Shanghai')
     parser.add_argument('--output-dir', default='user-data/agent-archive')
     parser.add_argument('--memhub-db', help='MemHub SQLite database (optional)')
+    parser.add_argument('--native-root', action='append', default=[], metavar='SOURCE=PATH')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     try:
+        roots = {}
+        for root in args.native_root:
+            source, separator, path = root.partition('=')
+            if not separator or source != 'grokbot' or not path or source in roots:
+                raise ValueError('native root must be a unique grokbot=PATH')
+            roots[source] = path
         tz = ZoneInfo(args.timezone)
         day = date.fromisoformat(args.date) if args.date else datetime.now(tz).date()
         if args.memhub_db:
@@ -35,8 +42,21 @@ def main(argv=None):
             snapshot = {'records': [], 'start_utc': start, 'end_utc': end}
             sources = {}
             gaps = ['MemHub not configured; no evidence was captured.']
-        gaps.append('Only authorized MemHub evidence is covered; other sources are not archived.')
-        snapshot['coverage'] = {'layers': {'memhub': {'sources': sources}}, 'gaps': gaps}
+        native_sources = {}
+        if 'grokbot' in roots:
+            adapter = GrokBotAdapter(roots['grokbot'])
+            info, sessions = adapter.discover_sessions((day, tz))
+            native_sources['grokbot'] = info
+            snapshot['records'].extend(record for session in sessions
+                                       for record in adapter.stream_records(session, (day, tz)))
+            if info['status'] != 'authorized' or any(info[k] for k in
+                    ('unparseable_blobs', 'unknown_entries', 'unassignable_timestamp_count')):
+                gaps.append('Grok Bot persistence has unavailable or unrecognized data; see native source counts.')
+        else:
+            gaps.append('Grok Bot not configured; no native Grok Bot data was captured.')
+        gaps.append('Other native sources are not archived.')
+        snapshot['coverage'] = {'layers': {'memhub': {'sources': sources},
+                                            'native': {'sources': native_sources}}, 'gaps': gaps}
         result = ArchiveWriter(args.output_dir).write(day.isoformat(), args.timezone, snapshot,
                                                      dry_run=args.dry_run)
         if args.json:

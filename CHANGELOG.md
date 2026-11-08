@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### agent-archive — Grok Bot 本地持久化 ([Issue #63](https://github.com/modeyang/modeSkills/issues/63))
+
+- **需求与实现**：支持通过 `--native-root grokbot=PATH` 读取 JSON blob 的 `value.entries`，按本地日窗口归档用户、助手及定时例行事件，只保留附件引用元数据；损坏和未知结构计入覆盖缺口。
+- **验证与限制**：离线合成 fixture 覆盖日期边界、夏令时、分类、脱敏及缺口；实际 Grok Bot 格式尚未验证，不支持未知 SQLite blob。其他原生来源及整代原子发布仍待后续任务。
+
 ### control-plane — 清理退役技能登记，修复 CI
 
 - **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。

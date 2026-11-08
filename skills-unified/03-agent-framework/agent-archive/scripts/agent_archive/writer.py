@@ -146,7 +146,7 @@ def index_markdown(day, timezone_name, records, files, coverage):
         '',
         '## Capture coverage',
         '',
-        'Only granted MemHub evidence is included in this archive:',
+        'MemHub evidence is limited to granted sources; configured native sources are reported in the manifest.',
         '',
         '### MemHub evidence snapshot (read-only SQLite fallback)',
         '',
@@ -197,13 +197,13 @@ class ArchiveWriter:
 
         grouped = {}
         for record in records:
-            grouped.setdefault((record['source_id'], record['conversation_id']), []).append(record)
+            grouped.setdefault((record.get('layer', 'memhub_evidence'), record['source_id'], record['conversation_id']), []).append(record)
 
         pending, files = [], []
-        for (source_id, conversation_id), rows in sorted(grouped.items()):
+        for (layer, source_id, conversation_id), rows in sorted(grouped.items()):
             rows.sort(key=lambda r: (r['timestamp'], str(r['source_ordinal']), r['evidence_id']))
-            layer = 'memhub_evidence'
-            rel = f'{safe_dirname(source_id)}/{safe_filename(conversation_id)}'
+            folder = source_id if layer == 'memhub_evidence' else f'{layer}:{source_id}'
+            rel = f'{safe_dirname(folder)}/{safe_filename(conversation_id)}'
             text = redact_secrets(session_markdown(source_id, conversation_id, rows[0].get('project'), rows, day, layer))
             pending.append((target / rel, text))
             files.append({
