@@ -21,5 +21,7 @@ Grok Bot JSON persistence can be included with `--native-root grokbot=/path/to/a
 
 Native JSONL records keep their original line as `verbatim`, with origin path, line number, and SHA-256 provenance. Reads stop at the initial file-size cutoff; growth and skipped unterminated tails appear in native coverage. A symlink that escapes its approved root fails the run. MemHub and native records remain separate even when their session IDs match.
 
-Redaction is best effort and covers the known secret shapes, not every credential. Qoder timestamp bounding is future work.
+Qoder can be explicitly enabled with `--native-root qoder=/path/to/projects`. The supported synthetic input is JSONL, with one event per line, `type: "message"` for messages and optional `threadId`/`thread_id` (or `sessionId`/`session_id`) for thread identity; absent IDs treat the file as one thread. Structural events missing timestamps receive only a local date when preceding and following timestamped siblings in the same file and thread are ordered and fall on that same local date. Their exact time remains unknown; a bound is used only for sorting. Head, tail, invalid, reversed and cross-day bounds remain unassignable. The manifest counts fallbacks for the selected date and unassignable events across all scanned files, and reports a gap when any are unassignable. Real Qoder storage formats and DST-boundary behavior have not been verified; unsupported formats are not covered.
+
+Redaction is best effort and covers the known secret shapes, not every credential.
 

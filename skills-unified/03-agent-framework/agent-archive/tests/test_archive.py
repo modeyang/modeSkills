@@ -224,7 +224,8 @@ def test_generation_failure_preserves_existing_snapshot(database, tmp_path, monk
 
     monkeypatch.setattr(writer, 'atomic_write', fail_on_index)
     assert cli.main(['--date', '2026-10-26', '--memhub-db', str(database),
-                     '--output-dir', str(tmp_path / 'out')]) != 0
+                     '--output-dir', str(tmp_path / 'out'),
+                     *native_flags(native_roots(tmp_path / 'native-fixtures'))]) != 0
     assert {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()} == before
     assert not list(root.parent.glob('generation_*.tmp'))
 
@@ -246,7 +247,8 @@ def test_staging_verification_failure_preserves_snapshot(database, tmp_path, mon
 
     monkeypatch.setattr(writer, 'atomic_write', corrupt_index)
     assert cli.main(['--date', '2026-10-26', '--memhub-db', str(database),
-                     '--output-dir', str(root.parent)]) != 0
+                     '--output-dir', str(root.parent),
+                     *native_flags(native_roots(tmp_path / 'native-fixtures'))]) != 0
     assert (root / 'manifest.json').read_bytes() == before
     assert not list(root.parent.glob('generation_*.tmp'))
 
@@ -404,7 +406,7 @@ def test_native_symlink_escape_is_rejected(tmp_path, directory_link):
 
 
 @pytest.mark.parametrize('value, message', [
-    ('qoder=/tmp/qoder', 'Unapproved native source name'),
+    ('unknown=/tmp/source', 'Unapproved native source name'),
     ('pi', 'must be SOURCE=PATH'),
     ('pi=', 'must include a non-empty PATH'),
 ])
@@ -412,3 +414,50 @@ def test_native_root_cli_rejects_invalid_values(tmp_path, value, message):
     result = invoke(tmp_path, None, '--dry-run', '--native-root', value)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+def test_qoder_bounding_and_coverage(tmp_path):
+    roots = native_roots(tmp_path, ('qoder',))
+    events = [
+        {'type': 'structure', 'threadId': 'a', 'content': 'head'},
+        {'type': 'message', 'threadId': 'a', 'timestamp': '2026-10-25T16:00:00Z', 'content': 'start'},
+        {'type': 'structure', 'threadId': 'a', 'content': 'Bearer secretToken123'},
+        {'type': 'message', 'threadId': 'b', 'timestamp': '2026-10-27T00:00:00Z', 'content': 'other thread'},
+        {'type': 'message', 'threadId': 'a', 'timestamp': '2026-10-26T14:00:00Z', 'content': 'end'},
+        {'type': 'structure', 'threadId': 'a', 'content': 'cross midnight'},
+        {'type': 'message', 'threadId': 'a', 'timestamp': '2026-10-26T16:00:00Z', 'content': 'next day'},
+        {'type': 'structure', 'threadId': 'a', 'content': 'tail'},
+    ]
+    (roots['qoder'] / 'threads.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+    result = invoke(tmp_path, None, '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    info = manifest['coverage']['layers']['native']['sources']['native_qoder']
+    assert info['fallback_timestamp_count'] == 1
+    assert info['unassignable_timestamp_count'] == 3
+    assert info['exported_records'] == 3
+    assert any('Qoder' in gap and 'unassignable' in gap for gap in manifest['coverage']['gaps'])
+    entry = next(f for f in manifest['files'] if f['source'] == 'native_qoder')
+    text = (tmp_path / 'out' / '2026-10-26' / entry['path']).read_text()
+    assert 'Bearer [REDACTED]' in text and 'secretToken123' not in text
+    assert 'bounded local date' in text and 'origin_file:' in text
+    assert 'cross midnight' not in text and 'head' not in text and 'tail' not in text
+
+
+def test_qoder_invalid_and_reversed_bounds_are_unassignable(tmp_path):
+    roots = native_roots(tmp_path, ('qoder',))
+    events = [
+        {'type': 'message', 'timestamp': '2026-10-26T12:00:00Z'},
+        {'type': 'structure', 'content': 'reversed'},
+        {'type': 'message', 'timestamp': '2026-10-26T10:00:00Z'},
+        {'type': 'structure', 'content': 'invalid barrier'},
+        {'type': 'message', 'timestamp': 'invalid'},
+        {'type': 'structure', 'content': 'invalid barrier 2'},
+        {'type': 'message', 'timestamp': '2026-10-26T13:00:00Z'},
+    ]
+    (roots['qoder'] / 'one.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+    result = invoke(tmp_path, None, '--dry-run', '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    info = json.loads(result.stdout)['manifest']['coverage']['layers']['native']['sources']['native_qoder']
+    assert info['unassignable_timestamp_count'] == 4
+    assert info['fallback_timestamp_count'] == 0

@@ -164,7 +164,8 @@ def exchange_directories(staging, target):
 
 def session_markdown(source_id, conversation_id, project, records, day, layer):
     truthy = json.dumps  # YAML scalar quoting
-    time_range = f"{records[0]['timestamp'].isoformat()} ~ {records[-1]['timestamp'].isoformat()}"
+    timed = [record['timestamp'] for record in records if not record.get('bounded_local_date')]
+    time_range = f'{min(timed).isoformat()} ~ {max(timed).isoformat()}' if timed else 'unknown'
     lines = [
         '---',
         f'title: {truthy(f"Agent dialogue: {source_id}", ensure_ascii=False)}',
@@ -192,7 +193,7 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
         role = redact_secrets(str(record.get('role') or 'unknown'))
         fallback = ' (created_at missing: filtered by imported_at)' if record.get('fallback_used') else ''
         lines += [
-            f"## {record['timestamp'].isoformat()} · {role}",
+            f"## {('bounded local date ' + record['bounded_local_date']) if record.get('bounded_local_date') else record['timestamp'].isoformat()} · {role}",
             '',
             f"- evidence_id: `{record['evidence_id']}`",
             f"- revision: `{record.get('revision')}`",

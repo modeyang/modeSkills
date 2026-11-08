@@ -80,6 +80,8 @@ def main(argv=None):
         gaps.extend(f'Native JSONL root unavailable: {source}.'
                     for source, info in sorted(native_snapshot['coverage_by_root'].items())
                     if info['status'] == 'missing_directory')
+        if native_snapshot['coverage_by_root'].get('native_qoder', {}).get('unassignable_timestamp_count'):
+            gaps.append('Qoder events have unassignable timestamps; see native source counts.')
         gaps.append('Only MemHub and configured native sources are covered; other sources are not archived.')
         snapshot = {'records': records, 'start_utc': start, 'end_utc': end,
                     'coverage': {'layers': {'memhub': {'sources': memhub_sources},

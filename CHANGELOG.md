@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### agent-archive — Qoder 保守归日 ([Issue #64](https://github.com/modeyang/modeSkills/issues/64))
+
+- **需求与实现**：通过显式 Qoder 根目录读取 JSONL；仅在同文件同线程的前后时间边界有序且属于同一本地日时归档无时间戳结构事件，只标记日期、不虚构时刻；覆盖信息记录 fallback、无法归日数量及缺口。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+- **验证与限制**：离线合成测试覆盖线程、日界、首尾、无效和逆序边界、来源及脱敏；真实 Qoder 格式及 DST 边界未经验证，无法收敛的事件不归档。
+
 ### agent-archive — Grok Bot 本地持久化 ([Issue #63](https://github.com/modeyang/modeSkills/issues/63))
 
 - **需求与实现**：支持通过 `--native-root grokbot=PATH` 读取 JSON blob 的 `value.entries`，按本地日窗口归档用户、助手及定时例行事件，只保留附件引用元数据；损坏和未知结构计入覆盖缺口。
