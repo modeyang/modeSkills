@@ -11,4 +11,6 @@ Use when asked to preserve local MemHub conversations for later review. This sli
 2. Run `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --timezone Asia/Shanghai --memhub-db PATH --output-dir PATH --dry-run --json` from this skill directory to preview counts. Omit `--date` for today in the chosen timezone.
 3. Run the same command without `--dry-run` to write the archive. Inspect `manifest.json` and its `coverage.gaps` before using the output. Without `--memhub-db`, the archive reports that MemHub was not configured.
 
-The archive is a private derivative. Redaction covers only the prototype's known patterns and cannot guarantee removal of all secrets. Individual files are replaced atomically and the manifest is written last; interruption can leave a mixed snapshot. See [README.md](README.md) for details.
+4. Verify an existing date offline with `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --output-dir PATH --verify-checksums`.
+
+The archive is a private derivative. Redaction covers only the prototype's known patterns and cannot guarantee removal of all secrets. Exports are verified in staging before an atomic directory exchange; see [README.md](README.md) for platform and interruption limits.

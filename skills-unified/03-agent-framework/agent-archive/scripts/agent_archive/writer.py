@@ -1,9 +1,16 @@
-"""Deterministic, redacted, atomic Obsidian writer. Manifest is published last."""
+"""Deterministic, redacted, whole-generation archive writer."""
+import atexit
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
 import re
+import shutil
+import signal
+import sys
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -92,6 +99,67 @@ def atomic_write(path, text):
         with contextlib.suppress(OSError):
             temporary.unlink()
         raise
+
+
+def verify_checksums(root):
+    """Verify every artifact against the manifest without following symlinks."""
+    root = Path(root)
+    manifest_path = root / 'manifest.json'
+    if root.is_symlink() or manifest_path.is_symlink():
+        raise ValueError('symlink in archive')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid manifest')
+    entries = manifest.get('files')
+    if not isinstance(entries, list) or not entries:
+        raise ValueError('invalid manifest files')
+    expected = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
+            raise ValueError('invalid manifest entry')
+        rel = Path(entry['path'])
+        if rel.is_absolute() or '..' in rel.parts or not rel.parts or rel.as_posix() in expected or rel.as_posix() == 'manifest.json':
+            raise ValueError('invalid manifest path')
+        expected.add(rel.as_posix())
+        path = root / rel
+        if any(part.is_symlink() for part in (path, *path.parents) if part != root.parent):
+            raise ValueError('symlink in archive')
+        checksum = entry.get('checksum')
+        if not isinstance(checksum, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', checksum):
+            raise ValueError('invalid checksum')
+        digest = hashlib.sha256()
+        with path.open('rb') as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(chunk)
+        digest = digest.hexdigest()
+        if checksum != 'sha256:' + digest:
+            raise ValueError(f'checksum mismatch: {rel}')
+    actual = set()
+    for path in root.rglob('*'):
+        if path.is_symlink():
+            raise ValueError('symlink in archive')
+        if path.is_file() and path != manifest_path:
+            actual.add(path.relative_to(root).as_posix())
+    if actual != expected or 'index.md' not in expected:
+        raise ValueError('manifest does not match archive files')
+
+
+def exchange_directories(staging, target):
+    """Exchange nonempty directories in a single filesystem operation."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == 'darwin':
+        swap = libc.renamex_np
+        swap.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        result = swap(os.fsencode(staging), os.fsencode(target), 0x00000002)
+    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        swap = libc.renameat2
+        swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        result = swap(-100, os.fsencode(staging), -100, os.fsencode(target), 2)
+    else:
+        raise OSError('atomic directory exchange is not supported on this platform')
+    if result:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
 
 
 def session_markdown(source_id, conversation_id, project, records, day, layer):
@@ -233,7 +301,7 @@ class ArchiveWriter:
             clean_source = redact_secrets(str(source_id))
             text = session_markdown(clean_source, redact_secrets(str(conversation_id)),
                                     clean_rows[0].get('project'), clean_rows, day, layer)
-            pending.append((target / rel, text))
+            pending.append((rel, text))
             files.append({
                 'path': rel,
                 'source': clean_source,
@@ -275,11 +343,35 @@ class ArchiveWriter:
         manifest_text = json.dumps(manifest, indent=2, ensure_ascii=False) + '\n'
 
         if not dry_run:
-            for path, text in pending:
-                atomic_write(path, text)
-            atomic_write(target / 'index.md', index_text)
-            # Published last: any earlier failure leaves the previous manifest intact.
-            atomic_write(target / 'manifest.json', manifest_text)
+            self.vault_root.mkdir(parents=True, exist_ok=True)
+            staging = self.vault_root / f'generation_{uuid.uuid4().hex}.tmp'
+            staging.mkdir()
+            cleanup = lambda: shutil.rmtree(staging, ignore_errors=True)
+            atexit.register(cleanup)
+            previous_sigterm = None
+            if threading.current_thread() is threading.main_thread():
+                previous_sigterm = signal.getsignal(signal.SIGTERM)
+                if previous_sigterm == signal.SIG_DFL:
+                    def interrupt(signum, frame):
+                        raise SystemExit(128 + signum)
+                    signal.signal(signal.SIGTERM, interrupt)
+            try:
+                for rel, text in pending:
+                    atomic_write(staging / rel, text)
+                atomic_write(staging / 'index.md', index_text)
+                atomic_write(staging / 'manifest.json', manifest_text)
+                verify_checksums(staging)
+                if target.is_symlink() or (target.exists() and not target.is_dir()):
+                    raise ValueError('archive target must be a directory')
+                if target.exists():
+                    exchange_directories(staging, target)
+                else:
+                    os.rename(staging, target)
+            finally:
+                cleanup()
+                atexit.unregister(cleanup)
+                if previous_sigterm == signal.SIG_DFL:
+                    signal.signal(signal.SIGTERM, previous_sigterm)
         return {
             'archive_dir': str(target), 'manifest_path': str(target / 'manifest.json'),
             'records': len(records), 'sessions': len(files), 'manifest': manifest,

@@ -7,7 +7,7 @@ import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .adapter import MemHubAdapter, get_day_utc_bounds
-from .writer import ArchiveWriter
+from .writer import ArchiveWriter, verify_checksums
 
 
 def main(argv=None):
@@ -18,10 +18,17 @@ def main(argv=None):
     parser.add_argument('--memhub-db', help='MemHub SQLite database (optional)')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--verify-checksums', action='store_true')
     args = parser.parse_args(argv)
     try:
         tz = ZoneInfo(args.timezone)
         day = date.fromisoformat(args.date) if args.date else datetime.now(tz).date()
+        if args.verify_checksums:
+            target = ArchiveWriter(args.output_dir).archive_dir(day.isoformat())
+            verify_checksums(target)
+            print(json.dumps({'archive_dir': str(target), 'verified': True}) if args.json
+                  else f'✅ Checksums verified: {target}')
+            return 0
         if args.memhub_db:
             adapter = MemHubAdapter(args.memhub_db)
             snapshot, sessions = adapter.discover_sessions((day, tz))
