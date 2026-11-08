@@ -1,5 +1,5 @@
 {
-  "hash": "79d608fe91dc08e57313487e03d70dc578bb70ee1978902a08511d712b6673e6",
+  "hash": "9079928569668df028400f65574ba0c1af171ece4ea34fa37e1e719b1c887908",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,8 +36,8 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "b815a3d051e1322819e896ba9c11e13e7fe401d4a6124d3700a710ee4094cf14",
-      "selected_count": 2,
+      "hash": "99c43470f8f6a174cd11217646ace0b5d5bde2f47972d30b5c9bd84d1f9e3b4f",
+      "selected_count": 3,
       "skills": [
         {
           "active_core": true,
@@ -58,9 +58,19 @@
           "path": "skills-unified/06-utilities/setup-glab-env",
           "token_estimate": 350,
           "tree_sha256": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "f62737bfde514556a5b3615c2ec6833ffab73f71fdf256910f0dbdfc14329622",
+          "id": "mode/agent-archive",
+          "install_name": "agent-archive",
+          "path": "skills-unified/03-agent-framework/agent-archive",
+          "token_estimate": 463,
+          "tree_sha256": "f62737bfde514556a5b3615c2ec6833ffab73f71fdf256910f0dbdfc14329622"
         }
       ],
-      "total_tokens": 395
+      "total_tokens": 858
     },
     "project/modeskills": {
       "hash": "6e0737840f8070e959a786f7d20421da1a80f36eb822e43b3f3a174deb21660a",
@@ -110,6 +120,6 @@
       "total_tokens": 3001
     }
   },
-  "registry_hash": "0cf7e3cffde9ed389429776d426003af503f4aef58b6202c6b039dcf871fcd5e",
+  "registry_hash": "7a94b2f6e8f8f18aa273d477fce083af9c8562bd11483f6e2f661d72c0183bed",
   "version": 1
 }

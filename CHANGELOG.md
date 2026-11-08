@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### agent-archive — 多源归档与治理收尾 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [治理 #65](https://github.com/modeyang/modeSkills/issues/65))
+
+- **需求与实现**：完成只读 MemHub 及授权检查（#59）、已知凭据脱敏（#60）、整代原子发布和校验（#61）、原生 JSONL 镜像（#62）、Grok Bot JSON 持久化（#63）和 Qoder 保守归日（#64）；注册 `mode/agent-archive`、加入默认全局部署配置并刷新治理锁。使用方式见 [SKILL.md](skills-unified/03-agent-framework/agent-archive/SKILL.md) 和 [README](skills-unified/03-agent-framework/agent-archive/README.md)。默认 `user-data/agent-archive` 受现有 Git 忽略规则保护。
+- **验证与限制**：离线合成测试与 harness 治理检查通过；脱敏不能保证覆盖全部秘密，真实 Grok Bot 和 Qoder 格式未验收，原子替换依赖受支持的文件系统，详见各切片记录及 README。
+
 ### agent-archive — Qoder 保守归日 ([Issue #64](https://github.com/modeyang/modeSkills/issues/64))
 
 - **需求与实现**：通过显式 Qoder 根目录读取 JSONL；仅在同文件同线程的前后时间边界有序且属于同一本地日时归档无时间戳结构事件，只标记日期、不虚构时刻；覆盖信息记录 fallback、无法归日数量及缺口。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
