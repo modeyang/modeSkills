@@ -1,0 +1,117 @@
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def database(tmp_path):
+    path = tmp_path / 'fixture.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+            CREATE TABLE source_grants (user_id TEXT, source_id TEXT, revoked_at TEXT);
+            CREATE TABLE evidence (evidence_id TEXT, source_id TEXT, user_id TEXT,
+                workspace TEXT, project TEXT, conversation_id TEXT, role TEXT,
+                created_at TEXT, imported_at TEXT, verbatim TEXT, revision INTEGER,
+                source_ordinal TEXT, content_kind TEXT, content_hash TEXT);
+            INSERT INTO source_grants VALUES ('u', 'pi', NULL),
+                ('u', 'revoked', NULL), ('other', 'revoked', '2026-01-01');
+        ''')
+        rows = [
+            ('before', 'pi', '2026-10-25T15:59:59.999Z', 'before'),
+            ('start', 'pi', '2026-10-25T16:00:00Z', 'Bearer abcdefghijk ```'),
+            ('inside', 'pi', '2026-10-26T15:59:59.999Z', 'inside'),
+            ('end', 'pi', '2026-10-26T16:00:00Z', 'end'),
+            ('secret', 'revoked', '2026-10-26T01:00:00Z', 'excluded'),
+        ]
+        for eid, source, timestamp, text in rows:
+            db.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (eid, source, 'u', None, 'quoted "project"', '../../session',
+                        'user', timestamp, timestamp, text, 1, eid, 'text', 'hash'))
+    return path
+
+
+def invoke(tmp_path, database, *flags):
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(ROOT / 'scripts')
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    return subprocess.run([sys.executable, '-m', 'agent_archive.cli', '--date', '2026-10-26',
+                           '--memhub-db', str(database), '--output-dir', str(tmp_path / 'out'),
+                           *flags], capture_output=True, text=True, env=env)
+
+
+def test_end_to_end(database, tmp_path):
+    before = database.read_bytes()
+    result = invoke(tmp_path, database, '--json')
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    assert summary['records'] == 2
+    root = tmp_path / 'out' / '2026-10-26'
+    manifest = json.loads((root / 'manifest.json').read_text())
+    assert any('revoked' in gap for gap in manifest['coverage']['gaps'])
+    assert manifest['coverage']['layers']['memhub']['sources']['revoked']['status'] == 'revoked_grant_excluded'
+    assert len(manifest['files']) == 2
+    for entry in manifest['files']:
+        file = root / entry['path']
+        assert file.resolve().is_relative_to(root.resolve())
+        assert entry['checksum'] == 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest()
+    text = next((root / entry['path']).read_text() for entry in manifest['files'] if entry['path'] != 'index.md')
+    assert '\ninside\n' in text and 'evidence_id: `before`' not in text and 'evidence_id: `secret`' not in text
+    assert 'abcdefghijk' not in text and '````\nBearer [REDACTED] ```\n````' in text
+    assert 'project: "quoted \\"project\\""' in text
+    assert database.read_bytes() == before
+
+
+def test_dry_run_has_no_writes(database, tmp_path):
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    result = invoke(tmp_path, database, '--dry-run', '--json')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['records'] == 2
+    assert not (tmp_path / 'out').exists()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()} == before
+
+
+def test_fatal_error(database, tmp_path):
+    result = invoke(tmp_path, tmp_path / 'missing.sqlite', '--json')
+    assert result.returncode != 0
+    assert not (tmp_path / 'out').exists()
+
+
+def test_human_summary(database, tmp_path):
+    result = invoke(tmp_path, database, '--dry-run')
+    assert result.returncode == 0
+    assert 'pi' in result.stdout and '2' in result.stdout
+
+
+def test_fallback_timestamp_and_invalid_timezone(database, tmp_path):
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE evidence SET created_at = NULL WHERE evidence_id = 'start'")
+    result = invoke(tmp_path, database, '--dry-run', '--json')
+    assert result.returncode == 0, result.stderr
+    info = json.loads(result.stdout)['manifest']['coverage']['layers']['memhub']['sources']['pi']
+    assert info['fallback_timestamp_count'] == 1
+    assert invoke(tmp_path, database, '--timezone', 'Invalid/Zone').returncode != 0
+
+
+def test_source_name_collision_does_not_overwrite(database, tmp_path):
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO source_grants VALUES ('u', 'p/i', NULL)")
+        db.execute("INSERT INTO source_grants VALUES ('u', 'p_i', NULL)")
+        for source in ('p/i', 'p_i'):
+            db.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (source, source, 'u', None, '', 'same', 'user', '2026-10-26T01:00:00Z',
+                        None, source, 1, '1', 'text', 'hash'))
+    result = invoke(tmp_path, database, '--json')
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    entries = [entry for entry in manifest['files'] if entry['source'] in ('p/i', 'p_i')]
+    assert len(entries) == 2 and entries[0]['path'] != entries[1]['path']
+    root = tmp_path / 'out' / '2026-10-26'
+    assert all((root / entry['path']).is_file() for entry in entries)

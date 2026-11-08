@@ -51,3 +51,9 @@
 - **需求**：将采集、同步、发布契约与测试移入技能目录，兼容发布密钥编码、既有发布域和数字账户标识，并提供无需数据库密码的 SQL 批次方式。见 [Issue #48](https://github.com/modeyang/modeSkills/issues/48)。
 - **实现**：在 [portfolio-sync](skills-unified/01-investment/portfolio-sync/) 中集中维护脚本、SQL、浏览器适配器和测试；支持密钥格式识别、发布域验证及经管理 API 核验的批次确认。见 [PR #49](https://github.com/modeyang/modeSkills/pull/49)。
 - **验证与限制**：PR 的本地合成数据测试和 CI 通过；生产环境发布状态须另行核验，本机已知阻塞见技能操作指南。
+
+### agent-archive — MemHub 归档首个切片 ([Issue #59](https://github.com/modeyang/modeSkills/issues/59), [规格 #57](https://github.com/modeyang/modeSkills/issues/57))
+
+- **需求与实现**：新增 [agent-archive 技能](skills-unified/03-agent-framework/agent-archive/SKILL.md)，以只读事务和撤销授权即排除来源的规则归档 MemHub，支持本地日期窗口、dry-run、JSON 摘要及含 SHA-256 的清单。
+- **验证**：纯离线合成 SQLite 测试 6 项通过；`registry validate` 通过、0 错误，2 条未登记技能警告（含本技能）。
+- **限制**：仅实现 MemHub；沿用原型脱敏规则，不能保证覆盖所有秘密。文件逐个替换、清单最后发布，尚无整代原子发布；旧的未列入清单文件保留。原生来源和控制面登记由后续任务处理。
