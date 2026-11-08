@@ -135,13 +135,14 @@ def test_redaction_all_artifacts(database, tmp_path):
         'Bearer bearerSecret123', 'sk-secretKey123', 'omhg_secretToken123',
         'crsr_cursorToken123', 'postgres://user:dbPassword123@localhost/db',
         'api_key = "apiSecret123"',
+        '''{"api_key": "jsonApiSecret123", "session": "jsonSessionSecret123", 'client_secret': 'singleSecret123'}''',
         'https://example.com/webhook/123e4567-e89b-12d3-a456-426614174000/tokenSecret123',
         'https://example.com/login?qrcode=qrSecret123&lang=zh',
         'Cookie: session=sessionSecret123; theme=dark',
         'Set-Cookie: sessionid=sessionIdSecret123; HttpOnly',
     ]
     private_parts = ['bearerSecret123', 'secretKey123', 'secretToken123', 'cursorToken123',
-                     'dbPassword123', 'apiSecret123', '123e4567-e89b-12d3-a456-426614174000',
+                     'dbPassword123', 'apiSecret123', 'jsonApiSecret123', 'jsonSessionSecret123', 'singleSecret123', '123e4567-e89b-12d3-a456-426614174000',
                      'tokenSecret123', 'qrSecret123', 'sessionSecret123', 'sessionIdSecret123']
     source = 'crsr_sourceSecret123'
     conversation = 'crsr_filenameSecret123'
@@ -336,6 +337,7 @@ def test_native_sources_merge_with_memhub_and_keep_provenance(database, tmp_path
         'native_pi': 1, 'native_codex': 1, 'native_workbuddy': 1,
     }
     assert len(manifest['files']) == 5  # four sessions and index; same conversation is not deduplicated
+    assert all(entry['layer'] == 'native' for entry in manifest['files'] if entry['source'].startswith('native_'))
     native_file = next(entry for entry in manifest['files'] if entry['source'] == 'native_pi')
     text = (tmp_path / 'out' / '2026-10-26' / native_file['path']).read_text()
     assert 'native pi' in text and '"content": "before"' not in text
@@ -447,13 +449,13 @@ def test_qoder_bounding_and_coverage(tmp_path):
 def test_qoder_invalid_and_reversed_bounds_are_unassignable(tmp_path):
     roots = native_roots(tmp_path, ('qoder',))
     events = [
-        {'type': 'message', 'timestamp': '2026-10-26T12:00:00Z'},
+        {'type': 'message', 'timestamp': '2026-10-26T12:00:00Z', 'content': 'first'},
         {'type': 'structure', 'content': 'reversed'},
-        {'type': 'message', 'timestamp': '2026-10-26T10:00:00Z'},
+        {'type': 'message', 'timestamp': '2026-10-26T10:00:00Z', 'content': 'second'},
         {'type': 'structure', 'content': 'invalid barrier'},
-        {'type': 'message', 'timestamp': 'invalid'},
+        {'type': 'message', 'timestamp': 'invalid', 'content': 'bad time'},
         {'type': 'structure', 'content': 'invalid barrier 2'},
-        {'type': 'message', 'timestamp': '2026-10-26T13:00:00Z'},
+        {'type': 'message', 'timestamp': '2026-10-26T13:00:00Z', 'content': 'last'},
     ]
     (roots['qoder'] / 'one.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
     result = invoke(tmp_path, None, '--dry-run', '--json', *native_flags(roots))
@@ -461,3 +463,80 @@ def test_qoder_invalid_and_reversed_bounds_are_unassignable(tmp_path):
     info = json.loads(result.stdout)['manifest']['coverage']['layers']['native']['sources']['native_qoder']
     assert info['unassignable_timestamp_count'] == 4
     assert info['fallback_timestamp_count'] == 0
+
+
+def test_created_at_fallback_candidates(database, tmp_path):
+    with sqlite3.connect(database) as db:
+        for eid, created in [('invalid', 'invalid'), ('naive', '2026-10-26T01:00:00'), ('absent', None)]:
+            db.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (eid, 'pi', 'u', None, '', 'fallback', 'user', created,
+                        '2026-10-26T01:00:00Z', eid, 1, eid, 'text', 'hash'))
+    result = invoke(tmp_path, database, '--json')
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    assert manifest['summary']['records'] == 5
+    assert manifest['coverage']['layers']['memhub']['sources']['pi']['fallback_timestamp_count'] == 3
+
+
+def test_qoder_timestamped_structure_uses_message_bounds(tmp_path):
+    roots = native_roots(tmp_path, ('qoder',))
+    events = [
+        {'type': 'message', 'timestamp': '2026-10-26T01:00:00Z', 'content': 'first'},
+        {'type': 'structure', 'timestamp': '2026-10-27T01:00:00Z', 'content': 'bounded'},
+        {'type': 'message', 'timestamp': '2026-10-26T02:00:00Z', 'content': 'last'},
+    ]
+    (roots['qoder'] / 'one.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+    result = invoke(tmp_path, None, '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    assert manifest['summary']['records'] == 3
+    info = manifest['coverage']['layers']['native']['sources']['native_qoder']
+    assert info['fallback_timestamp_count'] == 1
+    entry = next(f for f in manifest['files'] if f['source'] == 'native_qoder')
+    text = (tmp_path / 'out' / '2026-10-26' / entry['path']).read_text()
+    assert 'bounded local date 2026-10-26' in text and 'bounded' in text
+
+
+def test_repeated_sigterm_cleans_staging(database, tmp_path):
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    before = (root / 'manifest.json').read_bytes()
+    script = """
+import os, signal
+from agent_archive import cli, writer
+original_write = writer.atomic_write
+original_cleanup = writer.shutil.rmtree
+def interrupt(path, text):
+    original_write(path, text)
+    os.kill(os.getpid(), signal.SIGTERM)
+def cleanup(*args, **kwargs):
+    os.kill(os.getpid(), signal.SIGTERM)
+    return original_cleanup(*args, **kwargs)
+writer.atomic_write = interrupt
+writer.shutil.rmtree = cleanup
+cli.main(ARGUMENTS)
+""".replace('ARGUMENTS', repr(['--date', '2026-10-26', '--memhub-db', str(database),
+                               '--output-dir', str(root.parent),
+                               *native_flags(native_roots(tmp_path))]))
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'), PYTHONDONTWRITEBYTECODE='1')
+    process = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, timeout=10)
+    assert process.returncode != 0
+    assert (root / 'manifest.json').read_bytes() == before
+    assert not list(root.parent.glob('generation_*.tmp'))
+
+
+def test_qoder_contentless_message_is_not_anchor(tmp_path):
+    roots = native_roots(tmp_path, ('qoder',))
+    events = [
+        {'type': 'message', 'timestamp': '2026-10-26T01:00:00Z', 'content': 'first'},
+        {'type': 'structure', 'content': 'bounded'},
+        {'type': 'message', 'timestamp': '2026-10-27T01:00:00Z'},
+        {'type': 'message', 'timestamp': '2026-10-26T02:00:00Z', 'content': 'last'},
+    ]
+    (roots['qoder'] / 'one.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+    result = invoke(tmp_path, None, '--dry-run', '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    assert manifest['summary']['records'] == 4
+    assert manifest['coverage']['layers']['native']['sources']['native_qoder']['fallback_timestamp_count'] == 2
+    assert next(f for f in manifest['files'] if f['source'] == 'native_qoder')['layer'] == 'native'

@@ -20,8 +20,8 @@ SELECT_SOURCE = '''
     FROM evidence
     WHERE user_id = :user_id
       AND source_id = :source_id
-      AND (   (created_at IS NOT NULL AND created_at >= :min AND created_at <= :max)
-           OR (created_at IS NULL AND imported_at >= :min AND imported_at <= :max))
+      AND (created_at IS NULL OR (created_at >= :min AND created_at <= :max)
+           OR (imported_at >= :min AND imported_at <= :max))
 '''
 
 
@@ -139,8 +139,8 @@ class MemHubAdapter(ArchiveAdapter):
             for source in sorted(revoked):
                 coverage[source]['excluded_by_grant'] = conn.execute(
                     'SELECT count(*) FROM evidence WHERE source_id = :source_id '
-                    'AND (   (created_at IS NOT NULL AND created_at >= :min AND created_at <= :max) '
-                    '     OR (created_at IS NULL AND imported_at >= :min AND imported_at <= :max))',
+                    'AND (created_at IS NULL OR (created_at >= :min AND created_at <= :max) '
+                    '     OR (imported_at >= :min AND imported_at <= :max))',
                     {'source_id': source, **window},
                 ).fetchone()[0]
 
@@ -176,6 +176,8 @@ class GrokBotAdapter(ArchiveAdapter):
             return info, sessions
         for blob in sorted(self.root.glob('*.blob')):
             try:
+                if not blob.resolve().is_relative_to(self.root.resolve()):
+                    raise ValueError('blob symlink escapes approved root')
                 data = json.loads(blob.read_text(encoding='utf-8'))
                 entries = data['value']['entries']
                 if not isinstance(entries, list):

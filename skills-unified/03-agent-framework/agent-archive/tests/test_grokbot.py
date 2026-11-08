@@ -86,3 +86,20 @@ def test_unknown_payload_is_not_fabricated(tmp_path):
     manifest = json.loads(result.stdout)['manifest']
     assert manifest['summary']['records'] == 0
     assert manifest['coverage']['layers']['native']['sources']['grokbot']['unknown_entries'] == 1
+
+
+def test_grokbot_escaping_blob_is_reported_as_gap(tmp_path):
+    root = tmp_path / 'sand-client-persistence'
+    root.mkdir()
+    outside = tmp_path / 'outside.blob'
+    outside.write_text(json.dumps({'value': {'entries': [
+        {'timestampMs': 1792944000000, 'role': 'user', 'text': 'outside secret'},
+    ]}}))
+    (root / 'escape.blob').symlink_to(outside)
+    result = run(tmp_path, root)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    assert manifest['summary']['records'] == 0
+    assert manifest['coverage']['layers']['native']['sources']['grokbot']['unparseable_blobs'] == 1
+    assert any('Grok Bot' in gap for gap in manifest['coverage']['gaps'])
+    assert all('outside secret' not in p.read_text() for p in (tmp_path / 'out').rglob('*') if p.is_file())

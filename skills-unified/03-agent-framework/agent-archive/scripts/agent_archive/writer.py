@@ -25,6 +25,9 @@ SECRET_PATTERNS = [
     # Credentials embedded in URLs, e.g. mysql://user:secret@host
     (re.compile(r'(://[^:/\s@]+:)[^@/\s]+(?=@)'), r'\1[REDACTED]'),
     (re.compile(r'''(?ix)
+        (["'](?:api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|client[_-]?secret|passw(?:or)?d|credentials?|session|session_token|__session)["']\s*:\s*)
+        (["'])(?:\\.|(?!\2)[^\\])*\2'''), r'\1\2[REDACTED]\2'),
+    (re.compile(r'''(?ix)
         \b(api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|client[_-]?secret|passw(?:or)?d|credentials?)\b([^\S\n]*[:=][^\S\n]*)
         (["'])(?:(?!\3).)*\3'''), r'\1\2\3[REDACTED]\3'),
     (re.compile(r'''(?ix)
@@ -191,7 +194,7 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
     ]
     for record in records:
         role = redact_secrets(str(record.get('role') or 'unknown'))
-        fallback = ' (created_at missing: filtered by imported_at)' if record.get('fallback_used') else ''
+        fallback = ' (created_at missing or invalid: filtered by imported_at)' if record.get('fallback_used') else ''
         lines += [
             f"## {('bounded local date ' + record['bounded_local_date']) if record.get('bounded_local_date') else record['timestamp'].isoformat()} · {role}",
             '',
@@ -378,6 +381,7 @@ class ArchiveWriter:
                 previous_sigterm = signal.getsignal(signal.SIGTERM)
                 if previous_sigterm == signal.SIG_DFL:
                     def interrupt(signum, frame):
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN)
                         raise SystemExit(128 + signum)
                     signal.signal(signal.SIGTERM, interrupt)
             try:

@@ -78,10 +78,9 @@ def qoder_bounds(lines, tz):
         pending = []
         for line_number, data in events:
             timestamp = parse_record_timestamp(data)
-            payload = data.get('payload')
-            has_timestamp = any(key in data for key in ('timestamp', 'created_at', 'time'))
-            has_timestamp |= isinstance(payload, dict) and 'timestamp' in payload
-            if data.get('type') == 'message' or timestamp is not None or has_timestamp:
+            message = data.get('message')
+            content = data.get('content') or (message.get('content') if isinstance(message, dict) else None)
+            if data.get('type') == 'message' and content:
                 for pending_line in pending:
                     if (previous is not None and timestamp is not None and previous <= timestamp
                             and previous.astimezone(tz).date() == timestamp.astimezone(tz).date()):
@@ -157,9 +156,13 @@ class NativeJsonlAdapter:
                     else:
                         bounds = {}
                     for line_number, raw, data in lines:
-                        timestamp = parse_record_timestamp(data)
                         bounded = bounds.get(line_number)
-                        if timestamp is None and bounded:
+                        message = data.get('message')
+                        content = data.get('content') or (message.get('content') if isinstance(message, dict) else None)
+                        is_qoder_message = data.get('type') == 'message' and bool(content)
+                        timestamp = (parse_record_timestamp(data) if name != 'qoder' or is_qoder_message
+                                     else None)
+                        if bounded:
                             timestamp = bounded[0]  # Sort by a bound; the event time remains unknown.
                         if timestamp is None:
                             info['unassignable_timestamp_count'] += 1
@@ -190,7 +193,7 @@ class NativeJsonlAdapter:
                             'verbatim': verbatim, 'revision': content_hash,
                             'source_ordinal': str(line_number), 'origin_file': str(path),
                             'line_number': line_number, 'content_sha256': content_hash,
-                            'cwd': cwd, 'layer': 'native_jsonl',
+                            'cwd': cwd, 'layer': 'native',
                         })
                         info['raw_records_found'] += 1
                         cutoff['matched_records'] = cutoff.get('matched_records', 0) + 1

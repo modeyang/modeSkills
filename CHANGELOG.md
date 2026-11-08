@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### agent-archive — 评审修复 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [Qoder #64](https://github.com/modeyang/modeSkills/issues/64))
+
+- **需求与实现**：修复 JSON 凭据脱敏、Grok Bot blob 越界符号链接、MemHub 无效创建时间回退、Qoder 消息锚点、重复 SIGTERM 清理及 native 层名称一致性。
+- **验证与限制**：离线合成测试覆盖上述回归；脱敏仍为尽力而为，Grok Bot SQLite blob 不支持并计入缺口，真实格式支持需经验证的样本数据；跨原子交换读取尚无代际固定协议。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+
 ### agent-archive — 多源归档与治理收尾 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [治理 #65](https://github.com/modeyang/modeSkills/issues/65))
 
 - **需求与实现**：完成只读 MemHub 及授权检查（#59）、已知凭据脱敏（#60）、整代原子发布和校验（#61）、原生 JSONL 镜像（#62）、Grok Bot JSON 持久化（#63）和 Qoder 保守归日（#64）；注册 `mode/agent-archive`、加入默认全局部署配置并刷新治理锁。使用方式见 [SKILL.md](skills-unified/03-agent-framework/agent-archive/SKILL.md) 和 [README](skills-unified/03-agent-framework/agent-archive/README.md)。默认 `user-data/agent-archive` 受现有 Git 忽略规则保护。
