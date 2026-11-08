@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### control-plane — 清理退役技能登记，修复 CI
+
+- **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。
+- **实现**：删除 5 条路径已失效的登记（`mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick`、`mode/adata`、`mode/hhxg-market`），条目数 22 → 17；刷新 `skills.lock.json`。校验器不对 `deprecated` 跳过路径检查，因此保留登记无法修好。
+- **验证**：`registry validate` 0 error（1 warning：`quant-stock-selection` 未登记，历史遗留）；`lock check` 通过；`tests/skill_harness` 38 项通过，其中 `test_to_ontology_registration` 此前即为失败项。
+- **限制**：`quant-stock-selection` 仍未登记，本轮仅保留 warning，未新增登记。
+
 ### to-ontology — 完成度分层与目标市场覆盖门禁
 
 - **需求**：图谱常在目标市场零映射时仍被当作研究交付完成；业务归属、经济重要性与投资吸引力三类证据被混用。
