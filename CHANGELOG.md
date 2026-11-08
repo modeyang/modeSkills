@@ -4,6 +4,46 @@
 
 ## 未发布
 
+### agent-archive — 评审修复 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [Qoder #64](https://github.com/modeyang/modeSkills/issues/64))
+
+- **需求与实现**：修复 JSON 凭据脱敏、Grok Bot blob 越界符号链接、MemHub 无效创建时间回退、Qoder 消息锚点、重复 SIGTERM 清理及 native 层名称一致性。
+- **验证与限制**：离线合成测试覆盖上述回归；脱敏仍为尽力而为，Grok Bot SQLite blob 不支持并计入缺口，真实格式支持需经验证的样本数据；跨原子交换读取尚无代际固定协议。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+
+### agent-archive — 多源归档与治理收尾 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [治理 #65](https://github.com/modeyang/modeSkills/issues/65))
+
+- **需求与实现**：完成只读 MemHub 及授权检查（#59）、已知凭据脱敏（#60）、整代原子发布和校验（#61）、原生 JSONL 镜像（#62）、Grok Bot JSON 持久化（#63）和 Qoder 保守归日（#64）；注册 `mode/agent-archive`、加入默认全局部署配置并刷新治理锁。使用方式见 [SKILL.md](skills-unified/03-agent-framework/agent-archive/SKILL.md) 和 [README](skills-unified/03-agent-framework/agent-archive/README.md)。默认 `user-data/agent-archive` 受现有 Git 忽略规则保护。
+- **验证与限制**：离线合成测试与 harness 治理检查通过；脱敏不能保证覆盖全部秘密，真实 Grok Bot 和 Qoder 格式未验收，原子替换依赖受支持的文件系统，详见各切片记录及 README。
+
+### agent-archive — Qoder 保守归日 ([Issue #64](https://github.com/modeyang/modeSkills/issues/64))
+
+- **需求与实现**：通过显式 Qoder 根目录读取 JSONL；仅在同文件同线程的前后时间边界有序且属于同一本地日时归档无时间戳结构事件，只标记日期、不虚构时刻；覆盖信息记录 fallback、无法归日数量及缺口。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+- **验证与限制**：离线合成测试覆盖线程、日界、首尾、无效和逆序边界、来源及脱敏；真实 Qoder 格式及 DST 边界未经验证，无法收敛的事件不归档。
+
+### agent-archive — Grok Bot 本地持久化 ([Issue #63](https://github.com/modeyang/modeSkills/issues/63))
+
+- **需求与实现**：支持通过 `--native-root grokbot=PATH` 读取 JSON blob 的 `value.entries`，按本地日窗口归档用户、助手及定时例行事件，只保留附件引用元数据；损坏和未知结构计入覆盖缺口。
+- **验证与限制**：离线合成 fixture 覆盖日期边界、夏令时、分类、脱敏及缺口；实际 Grok Bot 格式尚未验证，不支持未知 SQLite blob。其他原生来源及整代原子发布仍待后续任务。
+
+### agent-archive — 确定性脱敏与披露 ([Issue #60](https://github.com/modeyang/modeSkills/issues/60))
+
+- **需求与实现**：扩展已有脱敏规则，覆盖 Cursor token、动态 webhook、二维码参数与 session cookie；写入前清理文本、元数据及路径，并在清单和 Markdown 中统一披露。
+- **验证**：离线合成 fixture 的 archive pytest 全套 9 项通过，覆盖密钥注入、正常内容保留、路径和校验和。
+- **限制**：规则只能识别已知形态，不能保证检出所有凭据；整代原子发布与其他数据源属于后续任务。
+
+### agent-archive — 整代原子发布和离线校验 ([Issue #61](https://github.com/modeyang/modeSkills/issues/61))
+
+- **需求与实现**：会话、索引及清单写入同级 staging，完整校验 SHA-256 后原子发布；支持 `--verify-checksums` 离线校验，失败保留原快照。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+- **验证**：合成离线 pytest 覆盖写入失败、校验失败、SIGTERM 清理及篡改检测。
+- **限制**：替换现有目录依赖 macOS/Linux 文件系统原子交换；强杀或断电可遗留 staging，跨交换逐路径读取须自行协调；清单本身未认证。
+
+### agent-archive — 原生 JSONL 镜像切片 ([Issue #62](https://github.com/modeyang/modeSkills/issues/62))
+
+- **需求**：将 Pi、Codex、Workbuddy 的原生 JSONL 记录按本地日期纳入归档，与 MemHub 证据按时间合并，并暴露并发写入和来源信息。
+- **实现**：加入固定三源白名单及 `--native-root SOURCE=PATH` 覆盖；记录按打开文件时的字节大小读取，报告增长 cutoff，跳过并计数未终止尾行，拒绝逃出批准根目录的符号链接。记录保留原始 JSONL 行及文件、行号和内容 SHA-256 provenance；MemHub/native 来源分别归档、不去重。沿用现有写入与脱敏行为，不加入 Qoder、Grok Bot 或生成代 staging。
+- **验证**：agent-archive 离线合成 pytest 套件通过；所有 native 根目录均来自临时 fixture。
+- **限制**：沿用既有脱敏规则；不保证清除所有秘密。
+
+
 ### control-plane — 清理退役技能登记，修复 CI
 
 - **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。
@@ -51,3 +91,9 @@
 - **需求**：将采集、同步、发布契约与测试移入技能目录，兼容发布密钥编码、既有发布域和数字账户标识，并提供无需数据库密码的 SQL 批次方式。见 [Issue #48](https://github.com/modeyang/modeSkills/issues/48)。
 - **实现**：在 [portfolio-sync](skills-unified/01-investment/portfolio-sync/) 中集中维护脚本、SQL、浏览器适配器和测试；支持密钥格式识别、发布域验证及经管理 API 核验的批次确认。见 [PR #49](https://github.com/modeyang/modeSkills/pull/49)。
 - **验证与限制**：PR 的本地合成数据测试和 CI 通过；生产环境发布状态须另行核验，本机已知阻塞见技能操作指南。
+
+### agent-archive — MemHub 归档首个切片 ([Issue #59](https://github.com/modeyang/modeSkills/issues/59), [规格 #57](https://github.com/modeyang/modeSkills/issues/57))
+
+- **需求与实现**：新增 [agent-archive 技能](skills-unified/03-agent-framework/agent-archive/SKILL.md)，以只读事务和撤销授权即排除来源的规则归档 MemHub，支持本地日期窗口、dry-run、JSON 摘要及含 SHA-256 的清单。
+- **验证**：纯离线合成 SQLite 测试 6 项通过；`registry validate` 通过、0 错误，2 条未登记技能警告（含本技能）。
+- **限制**：仅实现 MemHub；沿用原型脱敏规则，不能保证覆盖所有秘密。文件逐个替换、清单最后发布，尚无整代原子发布；旧的未列入清单文件保留。原生来源和控制面登记由后续任务处理。

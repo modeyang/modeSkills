@@ -8,7 +8,8 @@
     "agent/base"
   ],
   "include_skills": [
-    "mode/setup-glab-env"
+    "mode/setup-glab-env",
+    "mode/agent-archive"
   ],
   "defaults": {
     "lockfile": "control-plane/skills.lock.json",

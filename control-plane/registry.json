@@ -266,6 +266,24 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/agent-archive",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "agent-archive",
+        "skill_name": "agent-archive"
+      },
+      "metadata_hash": "sha256:f62737bfde514556a5b3615c2ec6833ffab73f71fdf256910f0dbdfc14329622",
+      "source": {
+        "path": "skills-unified/03-agent-framework/agent-archive",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
       "id": "mode/skill-harness",
       "kind": "skill",
       "load_policy": "core",
