@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.key
+*.token
+direct-db-url
+direct-db-url-*
+supabase-ca.crt
+*.private.sql

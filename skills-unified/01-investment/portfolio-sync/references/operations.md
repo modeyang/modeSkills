@@ -1,6 +1,6 @@
 # 操作指南
 
-**本机发布阻塞（2026-11-04 记录，恢复状态尚未核验）：** 上次手工发布的远端事件身份与本地 outbox 不一致，且本地游标曾被人工写入。常规同步不能证明历史事件已补齐或去重；先只读核对远端事件、本地 outbox、游标及身份派生方式，完成恢复和核验前不要执行发布、确认或手动推进游标。原排障草稿保存在本机更新前备份中。
+**历史发布分叉时停止：** 若游标曾被手工改动、保存的目标指纹不匹配，或远端事件身份与本地 outbox 不一致，常规同步不能证明历史数据已补齐。先按下文的恢复流程备份并只读对账；未完成核验前不要发布、确认或推进游标。
 
 以下路径相对本技能目录。需要 Python 3.11+、Node.js、OpenCLI 和已登录的浏览器桥；直连需 libpq 和目标数据库私有凭据。先只读检查 `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`。适配器由 `scripts/opencli/tzzb_raw.js` 和 `.mjs` 安装至 OpenCLI 的 `tzzb-raw` 目录，覆盖前检查现有文件。
 
@@ -11,6 +11,77 @@
 ```
 
 配置必须是远端允许字段的子集。发布后数据可能公开，参见 [数据契约](data-contract.md)。
+
+## PostgreSQL 直连
+
+`portfolio_sync.py` 的正常同步模式使用 libpq 直接连接 PostgreSQL，可不使用 Supabase CLI 或 MCP。它读取 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLMODE` 和可选的 `PGSSLROOTCERT`；`PGHOST` 必须是技能内固定的 TradingBot 直连主机，端口为 `5432`、数据库为 `postgres`，TLS 必须为 `verify-full`。不要使用 connection pooler 地址或把密码放进命令行参数。
+
+脚本不接受 `DATABASE_URL`/URI 参数。若使用 Supabase Dashboard 提供的 Direct connection URI，先将完整 URI 放在 Git 工作树外的单行 `0600` 文件中（父目录 `0700`），在本地进程内解析并设置上述 `PG*` 变量，再运行同步器；不要打印 URI、放进 shell history 或提交到仓库。URI 的 `sslmode=require` 不覆盖技能的 `verify-full` 要求。下载项目的 CA 证书后通过 `PGSSLROOTCERT` 指定；证书链验证失败时停止，不要降级 TLS 校验。
+
+直连和 Management API 是不同的发布目标指纹。直连状态只可继续用相同 host、port、database、user 和 TLS 设置；指纹不匹配时停止并制定迁移方案，不要改写本地 fingerprint 来绕过检查。直连同步使用数据库凭据执行 `publish()`；`SUPABASE_ACCESS_TOKEN` 只用于离线 SQL 批次的只读 Management API 核验，不授予或执行数据库写入。
+
+从 URI 文件启动直连同步时，在技能根目录运行下面的 wrapper。URI 和 CA 内容不会作为参数传递或显示；命令行只包含私有文件路径与本地数据库配置路径：
+
+```sh
+python3 - "$PORTFOLIO_URL_FILE" "$PORTFOLIO_SSL_ROOT_CERT" "$PORTFOLIO_DB" "$PORTFOLIO_KEY" "$PORTFOLIO_CONFIG" <<'PY'
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+from urllib.parse import parse_qs, unquote, urlsplit
+
+uri_path, ca_path, db_path, key_path, config_path = [pathlib.Path(p).expanduser().absolute() for p in sys.argv[1:]]
+def stop():
+    raise SystemExit("direct connection input rejected; check private files and target")
+
+def private_file(path, exact_mode=None):
+    if (path.is_symlink() or not path.is_file() or (exact_mode is not None and stat.S_IMODE(path.stat().st_mode) != exact_mode)
+            or path.parent.is_symlink() or stat.S_IMODE(path.parent.stat().st_mode) & 0o077):
+        stop()
+    check = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--is-inside-work-tree"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if check.returncode == 0:
+        stop()
+
+private_file(uri_path, 0o600)
+private_file(ca_path)
+try:
+    raw = uri_path.read_text()
+    if any(ord(ch) in (10, 13) for ch in raw):
+        stop()
+    uri = urlsplit(raw.strip())
+    host, port = uri.hostname, uri.port or 5432
+    database = unquote(uri.path.lstrip("/"))
+    user, password = unquote(uri.username or ""), unquote(uri.password or "")
+    query = parse_qs(uri.query)
+except (OSError, ValueError):
+    stop()
+if (uri.scheme not in ("postgres", "postgresql") or not uri.netloc or uri.fragment
+        or host != "db.zedehsvacuononzgwvkk.supabase.co" or port != 5432 or database != "postgres"
+        or not user or not password or set(query) - {"sslmode"}
+        or any(v not in ("require", "verify-full") for v in query.get("sslmode", []))):
+    stop()
+
+allowed = {"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT"}
+env = {k: v for k, v in os.environ.items() if not (k.startswith("PG") and k not in allowed)}
+env.update(PGHOST=host, PGPORT=str(port), PGDATABASE=database, PGUSER=user,
+           PGPASSWORD=password, PGSSLMODE="verify-full", PGSSLROOTCERT=str(ca_path))
+script = pathlib.Path("scripts/portfolio_sync.py").resolve(strict=True)
+os.execvpe(sys.executable, [sys.executable, str(script), "--db", str(db_path),
+                            "--key", str(key_path), "--config", str(config_path)], env)
+PY
+```
+
+## 历史事件对账与恢复
+
+常规同步只读取 `publication_outbox.seq > cursor` 的记录，**不会发现游标之前缺失的历史事件**。若发生身份或游标分叉，恢复顺序如下：
+
+1. 使用 SQLite backup API 备份本地账本到 Git 外的 `0700` 目录，备份文件为 `0600`，并对副本运行 `PRAGMA integrity_check`。
+2. 只读比对所有本地 outbox 事件与远端活动事件、隔离事件的 `event_id`、`kind`、`source_time` 和完整 payload；同时确认本地 key/config/发布域与目标匹配。
+3. 将“事件身份完全相同”“业务内容相同但身份不同”“远端缺失”“远端独有”“已隔离”分开记录。身份不同的业务内容只用于诊断，不能据此重用 ID 或把重复发布当成幂等；隔离事件必须保留。
+4. 按上海时区归属源日期。`source_time` 是带时区时间戳，不能直接截取 UTC 日期与交易日比较。
+5. 只有用户单独授权后，才可将已核实且位于游标之前的本地 outbox 记录按原身份调用 `publish()` 补入；补入本身不移动游标。逐条用只读核验确认后，再运行普通同步处理游标后的批次，并核验 `current_snapshot()` 和本地 cursor。不要手改 cursor、清库、删隔离行、重派身份或改远端发布域。
 
 ## 密钥与发布域
 

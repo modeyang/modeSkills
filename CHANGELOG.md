@@ -18,6 +18,12 @@
 - **验证**：`scripts/acceptance.py` 0 失败；`python3 -m unittest discover -s tests` 210 项通过。仅文档与门禁契约变更，未改引擎行为，未新增 schema。
 - **限制**：机器 coverage 仍不能证明库外候选已完整发现；目标市场零映射的自动判定尚未实现，目前依赖交付自检与人工验收。
 
+### portfolio-sync — 直连发布与历史分叉恢复说明
+
+- **需求**：明确直连 PostgreSQL 与离线 SQL/Management API 的权限边界；记录 TLS 根证书、本地目标指纹、时区化源日期和游标前历史恢复的安全步骤。
+- **实现**：更新 [portfolio-sync SKILL.md](skills-unified/01-investment/portfolio-sync/SKILL.md)、[README](skills-unified/01-investment/portfolio-sync/README.md)、[操作指南](skills-unified/01-investment/portfolio-sync/references/operations.md) 与 [排障指南](skills-unified/01-investment/portfolio-sync/references/troubleshooting.md)；说明 URI 只在私有进程中解析为 libpq 环境变量，直连须使用 `verify-full` 和项目 CA；补充精确事件对账、隔离记录保留及历史补入授权门槛。增加 `.env.example` 与私有文件 `.gitignore`，并刷新技能锁文件；运行时脚本未改。
+- **验证与限制**：本会话已通过直接 PostgreSQL 路径完成一次经授权的同步，并逐事件核验发布内容、时间戳、本地游标和当前快照；没有将账户或成交明细写入本记录。`registry validate` 通过（保留 1 条既有 `quant-stock-selection` 未注册警告）；此前锁检查发现已有 registry hash 漂移，刷新锁后 `lock check` 通过。此次交付为文档与防误提交配置更新，未运行测试。`portfolio_sync.py` 仍读取 `PG*` 环境变量，不直接接受 URI 参数；操作指南提供在内存解析 URI 的 wrapper。
+
 ### 技能目录调整 — 退役技能移入 skills-todo
 
 - **需求**：整理项目目录，将不再纳入统一治理的技能移出托管目录并按类别同步。
