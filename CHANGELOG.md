@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### agent-archive — 确定性脱敏与披露 ([Issue #60](https://github.com/modeyang/modeSkills/issues/60))
+
+- **需求与实现**：扩展已有脱敏规则，覆盖 Cursor token、动态 webhook、二维码参数与 session cookie；写入前清理文本、元数据及路径，并在清单和 Markdown 中统一披露。
+- **验证**：离线合成 fixture 的 archive pytest 全套 9 项通过，覆盖密钥注入、正常内容保留、路径和校验和。
+- **限制**：规则只能识别已知形态，不能保证检出所有凭据；整代原子发布与其他数据源属于后续任务。
+
 ### control-plane — 清理退役技能登记，修复 CI
 
 - **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。

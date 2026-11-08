@@ -115,3 +115,73 @@ def test_source_name_collision_does_not_overwrite(database, tmp_path):
     assert len(entries) == 2 and entries[0]['path'] != entries[1]['path']
     root = tmp_path / 'out' / '2026-10-26'
     assert all((root / entry['path']).is_file() for entry in entries)
+
+
+def test_redaction_all_artifacts(database, tmp_path):
+    secrets = [
+        'Bearer bearerSecret123', 'sk-secretKey123', 'omhg_secretToken123',
+        'crsr_cursorToken123', 'postgres://user:dbPassword123@localhost/db',
+        'api_key = "apiSecret123"',
+        'https://example.com/webhook/123e4567-e89b-12d3-a456-426614174000/tokenSecret123',
+        'https://example.com/login?qrcode=qrSecret123&lang=zh',
+        'Cookie: session=sessionSecret123; theme=dark',
+        'Set-Cookie: sessionid=sessionIdSecret123; HttpOnly',
+    ]
+    private_parts = ['bearerSecret123', 'secretKey123', 'secretToken123', 'cursorToken123',
+                     'dbPassword123', 'apiSecret123', '123e4567-e89b-12d3-a456-426614174000',
+                     'tokenSecret123', 'qrSecret123', 'sessionSecret123', 'sessionIdSecret123']
+    source = 'crsr_sourceSecret123'
+    conversation = 'crsr_filenameSecret123'
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO source_grants VALUES ('u', ?, NULL)", (source,))
+        db.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                   ('id', source, 'u', None, 'api_key = "projectSecret123"', conversation,
+                    'user', '2026-10-26T01:00:00Z', None, '\n'.join(secrets), 1, '1', 'text', 'hash'))
+    result = invoke(tmp_path, database, '--json')
+    assert result.returncode == 0, result.stderr
+    root = tmp_path / 'out' / '2026-10-26'
+    manifest = json.loads((root / 'manifest.json').read_text())
+    assert manifest == json.loads(result.stdout)['manifest']
+    note = manifest['redaction']['note']
+    for file in root.rglob('*'):
+        assert all(secret not in str(file.relative_to(root)) for secret in private_parts + [source, conversation])
+        if file.is_file():
+            content = file.read_text()
+            for secret in private_parts + [source, conversation, 'projectSecret123']:
+                assert secret not in content
+            if file.suffix == '.md':
+                assert note in content
+    for entry in manifest['files']:
+        path = root / entry['path']
+        assert path.is_file()
+        assert entry['checksum'] == 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_redaction_preserves_ordinary_content(database, tmp_path):
+    text = ('普通中文内容 https://example.com/docs/webhook/guide?q=hello\n'
+            'const webhook = "https://example.com/webhook/docs";\n'
+            'const qrcode = renderQrCode(data);\n'
+            'Cookie: theme=dark; language=zh\n')
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE evidence SET verbatim = ? WHERE evidence_id = 'start'", (text,))
+    result = invoke(tmp_path, database)
+    assert result.returncode == 0, result.stderr
+    root = tmp_path / 'out' / '2026-10-26'
+    manifest = json.loads((root / 'manifest.json').read_text())
+    session = next(root / e['path'] for e in manifest['files'] if e['path'] != 'index.md')
+    assert text in session.read_text()
+
+
+def test_redacted_source_keys_do_not_erase_coverage(database, tmp_path):
+    with sqlite3.connect(database) as db:
+        for source in ('crsr_firstSecret123', 'crsr_secondSecret123'):
+            db.execute('INSERT INTO source_grants VALUES (?, ?, NULL)', ('u', source))
+            db.execute('INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (source, source, 'u', None, '', 'session', 'user',
+                        '2026-10-26T01:00:00Z', None, 'message', 1, '1', 'text', 'hash'))
+    result = invoke(tmp_path, database, '--json')
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    sources = manifest['coverage']['layers']['memhub']['sources']
+    assert len(sources) == 4
+    assert sum(item['exported_records'] for item in sources.values()) == 4

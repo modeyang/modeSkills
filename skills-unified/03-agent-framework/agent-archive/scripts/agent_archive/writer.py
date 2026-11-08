@@ -11,6 +11,10 @@ SECRET_PATTERNS = [
     (re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9\-._~+/]{8,}=*'), r'\1[REDACTED]'),
     (re.compile(r'\bsk-[A-Za-z0-9_\-]{8,}'), 'sk-[REDACTED]'),
     (re.compile(r'\bomhg_[A-Za-z0-9_\-]{8,}'), 'omhg_[REDACTED]'),
+    (re.compile(r'\bcrsr_[A-Za-z0-9_\-]{8,}'), '[REDACTED]'),
+    (re.compile(r'(?i)https?://[^\s<>"\']*/webhooks?/[^\s<>"\']*(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9_-]{12,})[^\s<>"\']*'), '[REDACTED]'),
+    (re.compile(r'(?i)([?&]qrcode=)[A-Za-z0-9_-]+'), r'\1[REDACTED]'),
+    (re.compile(r'(?i)(\b(?:session(?:id|_id|_token)?|__session)\s*=\s*)[^\s;,&"\']+'), r'\1[REDACTED]'),
     # Credentials embedded in URLs, e.g. mysql://user:secret@host
     (re.compile(r'(://[^:/\s@]+:)[^@/\s]+(?=@)'), r'\1[REDACTED]'),
     (re.compile(r'''(?ix)
@@ -22,7 +26,7 @@ SECRET_PATTERNS = [
 
 REDACTION_NOTE = (
     'Private local derivative: known secret shapes (Bearer, sk-, omhg_, URL credentials, '
-    'credential assignments) are replaced before writing, but detection is not guaranteed to be '
+    'crsr_, webhook URLs, QR code parameters, session cookies, credential assignments) are replaced before writing, but detection is not guaranteed to be '
     'complete. Records are verbatim and may include private reasoning, tool output and attachments '
     'references; keep this directory out of any published branch.'
 )
@@ -36,8 +40,24 @@ def redact_secrets(text):
     return text
 
 
+def redact_value(value):
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            clean_key = redact_value(key)
+            if clean_key in result:
+                raise ValueError('redacted metadata keys collide; archive not written')
+            result[clean_key] = redact_value(item)
+        return result
+    if isinstance(value, list):
+        return [redact_value(item) for item in value]
+    return value
+
+
 def safe_dirname(source_id):
-    cleaned = re.sub(r'[^A-Za-z0-9_\-]', '_', str(source_id)).strip('_-')
+    cleaned = re.sub(r'[^A-Za-z0-9_\-]', '_', redact_secrets(str(source_id))).strip('_-')
     return (cleaned[:40] or 'unknown_source') + '_' + hashlib.sha256(str(source_id).encode()).hexdigest()[:12]
 
 
@@ -45,7 +65,7 @@ def safe_filename(conversation_id):
     """Slug plus a hash of the full ID: stable, unique, traversal-proof."""
     raw = str(conversation_id)
     digest = hashlib.sha256(raw.encode()).hexdigest()[:12]
-    base = os.path.basename(raw.rstrip('/'))
+    base = os.path.basename(redact_secrets(raw).rstrip('/'))
     if base.endswith('.jsonl'):
         base = base[:-6]
     slug = re.sub(r'_+', '_', re.sub(r'[^A-Za-z0-9_\-]', '_', base)).strip('_-')[:40]
@@ -189,6 +209,11 @@ class ArchiveWriter:
     def write(self, day, timezone_name, snapshot, dry_run=False, generated_at=None):
         records, coverage = snapshot['records'], snapshot['coverage']
         coverage = dict(coverage)
+        sources = coverage['layers']['memhub']['sources']
+        coverage['layers'] = {**coverage['layers'], 'memhub': {**coverage['layers']['memhub'],
+            'sources': {(safe_dirname(key) if redact_secrets(key) != key else key): value
+                        for key, value in sources.items()}}}
+        coverage = redact_value(coverage)
         coverage['window_utc'] = {
             'start': snapshot['start_utc'].isoformat(),
             'end': snapshot['end_utc'].isoformat(),
@@ -204,11 +229,14 @@ class ArchiveWriter:
             rows.sort(key=lambda r: (r['timestamp'], str(r['source_ordinal']), r['evidence_id']))
             layer = 'memhub_evidence'
             rel = f'{safe_dirname(source_id)}/{safe_filename(conversation_id)}'
-            text = redact_secrets(session_markdown(source_id, conversation_id, rows[0].get('project'), rows, day, layer))
+            clean_rows = [redact_value(row) for row in rows]
+            clean_source = redact_secrets(str(source_id))
+            text = session_markdown(clean_source, redact_secrets(str(conversation_id)),
+                                    clean_rows[0].get('project'), clean_rows, day, layer)
             pending.append((target / rel, text))
             files.append({
                 'path': rel,
-                'source': source_id,
+                'source': clean_source,
                 'layer': layer,
                 'conversation_id': redact_secrets(str(conversation_id)),
                 'project': redact_secrets(str(rows[0].get('project') or '')),
@@ -243,7 +271,8 @@ class ArchiveWriter:
                 'checksum': 'sha256:' + hashlib.sha256(index_text.encode()).hexdigest(),
             }],
         }
-        manifest_text = redact_secrets(json.dumps(manifest, indent=2, ensure_ascii=False)) + '\n'
+        manifest = redact_value(manifest)
+        manifest_text = json.dumps(manifest, indent=2, ensure_ascii=False) + '\n'
 
         if not dry_run:
             for path, text in pending:
