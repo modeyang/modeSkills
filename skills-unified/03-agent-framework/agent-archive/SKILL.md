@@ -1,15 +1,15 @@
 ---
 name: agent-archive
-description: Archive granted local MemHub and configured Grok Bot conversation evidence for a local day into a private, checksummed archive.
+description: Archive granted local MemHub and configured native (Pi, Codex, Workbuddy, Grok Bot) conversation evidence for a local day into a private, checksummed archive.
 ---
 
 # Agent archive
 
-Use when asked to preserve local MemHub or Grok Bot conversations for later review. Reads only explicitly supplied sources; Grok Bot support is limited to the JSON format described in the README.
+Use when asked to preserve local MemHub or native conversations (Pi, Codex, Workbuddy, Grok Bot) for later review. Reads only explicitly supplied or approved sources; Grok Bot support is limited to the JSON format described in the README.
 
-1. Identify the requested local date, timezone, MemHub database and private output directory. Never expose conversation content in published repositories.
-2. Run `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --timezone Asia/Shanghai --memhub-db PATH --output-dir PATH --dry-run --json` from this skill directory to preview counts. Add `--native-root grokbot=PATH` to include Grok Bot persistence. Omit `--date` for today in the chosen timezone.
-3. Run the same command without `--dry-run` to write the archive. Inspect `manifest.json` and its `coverage.gaps` before using the output. Without `--memhub-db`, the archive reports that MemHub was not configured.
+1. Identify the requested local date, timezone, optional MemHub database, and private output directory. Never expose conversation content in published repositories.
+2. Run `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --timezone Asia/Shanghai --memhub-db PATH --output-dir PATH --dry-run --json` from this skill directory to preview counts. Omit `--date` for today in the chosen timezone. Native roots default to the approved user directories; for synthetic fixtures or alternate locations, pass one or more `--native-root SOURCE=PATH` options (e.g. `pi=PATH`, `grokbot=PATH`). When overrides are provided, only those roots are scanned. Add `--native-root grokbot=PATH` to include Grok Bot persistence.
+3. Run the same command without `--dry-run` to write the archive. Inspect `manifest.json`, especially `coverage.layers` and `coverage.gaps`, before using the output. Without `--memhub-db`, only the MemHub layer is absent; native mirrors are still scanned.
 
 4. Verify an existing date offline with `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --output-dir PATH --verify-checksums`.
 

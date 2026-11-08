@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 SECRET_PATTERNS = [
@@ -203,6 +203,8 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
         ]
         if record.get('origin_file'):
             lines.append(f"- origin_file: `{record['origin_file']}:{record.get('line_number')}`")
+        if record.get('content_sha256'):
+            lines.append(f"- content_sha256: `{record['content_sha256']}`")
         lines += [
             f'- created_at: `{record.get("created_at")}`{fallback}',
             f'- imported_at: `{record.get("imported_at")}`',
@@ -247,6 +249,20 @@ def index_markdown(day, timezone_name, records, files, coverage):
             f'{info["exported_records"]} | {info["conversations"]} | '
             f'{info["fallback_timestamp_count"]} | {info["unassignable_timestamp_count"]} |'
         )
+    lines += [
+        '', '### Native sources', '',
+        '| source | status | records | sessions | notes |',
+        '| --- | --- | --- | --- | --- |',
+    ]
+    for source, info in sorted(layers.get('native', {}).get('sources', {}).items()):
+        notes = ', '.join(f'{key}: {info[key]}' for key in
+                          ('partial_tails_reported', 'files_grew_during_read',
+                           'unparseable_blobs', 'unknown_entries',
+                           'unassignable_timestamp_count') if info.get(key))
+        lines.append(
+            f'| `{source}` | {info["status"]} | {info.get("exported_records", 0)} | '
+            f'{info.get("conversations", 0)} | {notes or "-"} |'
+        )
     lines += ['', '## Known gaps', '']
     if coverage['gaps']:
         lines += [f'- {gap}' for gap in coverage['gaps']]
@@ -259,7 +275,14 @@ def index_markdown(day, timezone_name, records, files, coverage):
         '## Sessions',
         '',
     ]
-    for entry in sorted(files, key=lambda f: (f['source'], f['path'])):
+    session_times = {}
+    for record in sorted(records, key=lambda r: (r['timestamp'], r['source_id'],
+                                                  str(r['conversation_id']), str(r['source_ordinal']),
+                                                  r['evidence_id'])):
+        session_times.setdefault((record['source_id'], record['conversation_id']), record['timestamp'])
+    for entry in sorted(files, key=lambda f: (
+            session_times.get((f['source'], f['conversation_id']), datetime.min.replace(tzinfo=timezone.utc)),
+            f['source'], f['path'])):
         lines.append(
             f"- [[{entry['link']}|{entry['source']} · {entry['record_count']} records]] "
             f"— `{entry['conversation_id']}`"
@@ -346,7 +369,8 @@ class ArchiveWriter:
             self.vault_root.mkdir(parents=True, exist_ok=True)
             staging = self.vault_root / f'generation_{uuid.uuid4().hex}.tmp'
             staging.mkdir()
-            cleanup = lambda: shutil.rmtree(staging, ignore_errors=True)
+            def cleanup():
+                shutil.rmtree(staging, ignore_errors=True)
             atexit.register(cleanup)
             previous_sigterm = None
             if threading.current_thread() is threading.main_thread():

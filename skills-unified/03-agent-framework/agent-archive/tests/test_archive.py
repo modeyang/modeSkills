@@ -5,11 +5,19 @@ import os
 import sqlite3
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+from scripts.agent_archive import native_adapter
+sys.path.insert(0, str(ROOT / 'scripts'))
+
 
 
 @pytest.fixture
@@ -43,9 +51,13 @@ def invoke(tmp_path, database, *flags):
     env = os.environ.copy()
     env['PYTHONPATH'] = str(ROOT / 'scripts')
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    return subprocess.run([sys.executable, '-m', 'agent_archive.cli', '--date', '2026-10-26',
-                           '--memhub-db', str(database), '--output-dir', str(tmp_path / 'out'),
-                           *flags], capture_output=True, text=True, env=env)
+    command = [sys.executable, '-m', 'agent_archive.cli', '--date', '2026-10-26',
+               '--output-dir', str(tmp_path / 'out')]
+    if database is not None:
+        command.extend(('--memhub-db', str(database)))
+    if '--native-root' not in flags:
+        command.extend(native_flags(native_roots(tmp_path / 'native-fixtures')))
+    return subprocess.run([*command, *flags], capture_output=True, text=True, env=env)
 
 
 def test_end_to_end(database, tmp_path):
@@ -273,9 +285,130 @@ def interrupt(path, text):
 writer.atomic_write = interrupt
 cli.main(ARGUMENTS)
 '''.replace('ARGUMENTS', repr(['--date', '2026-10-26', '--memhub-db', str(database),
-                               '--output-dir', str(root.parent)]))
+                               '--output-dir', str(root.parent),
+                               *native_flags(native_roots(tmp_path))]))
     env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'), PYTHONDONTWRITEBYTECODE='1')
     process = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, timeout=10)
     assert process.returncode != 0
     assert (root / 'manifest.json').read_bytes() == before
     assert not list(root.parent.glob('generation_*.tmp'))
+def native_roots(tmp_path, sources=('pi', 'codex', 'workbuddy')):
+    roots = {source: tmp_path / source for source in sources}
+    for root in roots.values():
+        root.mkdir(parents=True, exist_ok=True)
+    return roots
+
+
+def native_flags(roots):
+    return [flag for source, root in roots.items() for flag in ('--native-root', f'{source}={root}')]
+
+
+def test_native_sources_merge_with_memhub_and_keep_provenance(database, tmp_path):
+    roots = native_roots(tmp_path)
+    pi_line = json.dumps({
+        'timestamp': '2026-10-25T16:00:00Z', 'session_id': '../../session',
+        'cwd': '/fixture/pi-project', 'message': {'role': 'user', 'content': 'native pi'},
+    }, ensure_ascii=False).encode() + b'\n'
+    (roots['pi'] / 'pi.jsonl').write_bytes(
+        json.dumps({'timestamp': '2026-10-25T15:59:59Z', 'message': {'content': 'before'}}).encode()
+        + b'\n' + pi_line
+    )
+    (roots['codex'] / 'codex.jsonl').write_text(json.dumps({
+        'payload': {'timestamp': '2026-10-26T00:00:00Z', 'cwd': '/fixture/codex-project'},
+        'sessionId': 'codex-session', 'message': {'role': 'assistant', 'content': 'native codex'},
+    }) + '\n')
+    (roots['workbuddy'] / 'workbuddy.jsonl').write_text(json.dumps({
+        'created_at': '2026-10-26T01:00:00Z', 'sessionId': 'wb-session',
+        'type': 'assistant', 'message': {'role': 'assistant', 'content': 'native workbuddy'},
+    }) + '\n')
+
+    result = invoke(tmp_path, database, '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(result.stdout)
+    manifest = summary['manifest']
+    assert summary['records'] == 5  # two MemHub records plus one from each native source
+    assert manifest['summary']['by_source']['pi'] == 2
+    assert manifest['summary']['by_source']['native_pi'] == 1
+    coverage = manifest['coverage']['layers']['native']['sources']
+    assert {name: info['exported_records'] for name, info in coverage.items()} == {
+        'native_pi': 1, 'native_codex': 1, 'native_workbuddy': 1,
+    }
+    assert len(manifest['files']) == 5  # four sessions and index; same conversation is not deduplicated
+    native_file = next(entry for entry in manifest['files'] if entry['source'] == 'native_pi')
+    text = (tmp_path / 'out' / '2026-10-26' / native_file['path']).read_text()
+    assert 'native pi' in text and '"content": "before"' not in text
+    assert f'origin_file: `{roots["pi"] / "pi.jsonl"}:2`' in text
+    assert f'content_sha256: `{hashlib.sha256(pi_line).hexdigest()}`' in text
+    assert '"session_id": "../../session"' in text
+    index = (tmp_path / 'out' / '2026-10-26' / 'index.md').read_text()
+    session_sources = [line.split('|')[1].split(' ·')[0] for line in index.splitlines()
+                       if line.startswith('- [[')]
+    assert session_sources == ['native_pi', 'pi', 'native_codex', 'native_workbuddy']
+
+
+def test_partial_native_tail_is_skipped_and_reported(tmp_path):
+    roots = native_roots(tmp_path, ('pi',))
+    valid = json.dumps({'timestamp': '2026-10-26T01:00:00Z', 'sessionId': 's'}).encode() + b'\n'
+    (roots['pi'] / 'active.jsonl').write_bytes(valid + b'{"timestamp":')
+    result = invoke(tmp_path, None, '--dry-run', '--json', *native_flags(roots))
+    assert result.returncode == 0, result.stderr
+    info = json.loads(result.stdout)['manifest']['coverage']['layers']['native']['sources']['native_pi']
+    assert info['exported_records'] == 1
+    assert info['partial_tails_reported'] == 1
+    assert info['changed_file_cutoffs'][0]['bytes'] == len(valid) + len(b'{"timestamp":')
+    assert info['changed_file_cutoffs'][0]['partial_tail'] is True
+
+
+def test_native_growth_reports_initial_byte_cutoff(tmp_path, monkeypatch):
+    roots = native_roots(tmp_path, ('pi',))
+    path = roots['pi'] / 'active.jsonl'
+    initial = json.dumps({'timestamp': '2026-10-26T01:00:00Z', 'sessionId': 's'}).encode() + b'\n'
+    appended = json.dumps({'timestamp': '2026-10-26T02:00:00Z', 'sessionId': 's'}).encode() + b'\n'
+    path.write_bytes(initial)
+    real_fstat = native_adapter.os.fstat
+    calls = 0
+
+    def fstat(fd):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            with path.open('ab') as output:
+                output.write(appended)
+        return real_fstat(fd)
+
+    monkeypatch.setattr(native_adapter, 'os', SimpleNamespace(fstat=fstat, walk=os.walk))
+    snapshot = native_adapter.NativeJsonlAdapter(roots).snapshot_day_evidence(
+        date(2026, 10, 26), ZoneInfo('UTC'))
+    info = snapshot['coverage_by_root']['native_pi']
+    assert len(snapshot['records']) == 1
+    assert info['files_grew_during_read'] == 1
+    cutoff = info['changed_file_cutoffs'][0]
+    assert cutoff['bytes'] == len(initial)
+    assert cutoff['grew_during_read'] is True
+
+
+@pytest.mark.parametrize('directory_link', [False, True])
+def test_native_symlink_escape_is_rejected(tmp_path, directory_link):
+    roots = native_roots(tmp_path, ('pi',))
+    outside = tmp_path / ('outside' if directory_link else 'outside.jsonl')
+    if directory_link:
+        outside.mkdir()
+        (outside / 'session.jsonl').write_text('{}\n')
+    else:
+        outside.write_text('{}\n')
+    link = roots['pi'] / ('escape' if directory_link else 'escape.jsonl')
+    link.symlink_to(outside, target_is_directory=directory_link)
+    result = invoke(tmp_path, None, '--dry-run', '--json', *native_flags(roots))
+    assert result.returncode != 0
+    assert 'symlink escapes approved root' in result.stderr
+
+
+@pytest.mark.parametrize('value, message', [
+    ('qoder=/tmp/qoder', 'Unapproved native source name'),
+    ('pi', 'must be SOURCE=PATH'),
+    ('pi=', 'must include a non-empty PATH'),
+])
+def test_native_root_cli_rejects_invalid_values(tmp_path, value, message):
+    result = invoke(tmp_path, None, '--dry-run', '--native-root', value)
+    assert result.returncode != 0
+    assert message in result.stderr

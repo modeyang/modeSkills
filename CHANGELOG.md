@@ -8,6 +8,7 @@
 
 - **需求与实现**：支持通过 `--native-root grokbot=PATH` 读取 JSON blob 的 `value.entries`，按本地日窗口归档用户、助手及定时例行事件，只保留附件引用元数据；损坏和未知结构计入覆盖缺口。
 - **验证与限制**：离线合成 fixture 覆盖日期边界、夏令时、分类、脱敏及缺口；实际 Grok Bot 格式尚未验证，不支持未知 SQLite blob。其他原生来源及整代原子发布仍待后续任务。
+
 ### agent-archive — 确定性脱敏与披露 ([Issue #60](https://github.com/modeyang/modeSkills/issues/60))
 
 - **需求与实现**：扩展已有脱敏规则，覆盖 Cursor token、动态 webhook、二维码参数与 session cookie；写入前清理文本、元数据及路径，并在清单和 Markdown 中统一披露。
@@ -19,10 +20,14 @@
 - **需求与实现**：会话、索引及清单写入同级 staging，完整校验 SHA-256 后原子发布；支持 `--verify-checksums` 离线校验，失败保留原快照。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
 - **验证**：合成离线 pytest 覆盖写入失败、校验失败、SIGTERM 清理及篡改检测。
 - **限制**：替换现有目录依赖 macOS/Linux 文件系统原子交换；强杀或断电可遗留 staging，跨交换逐路径读取须自行协调；清单本身未认证。
-### agent-archive — Grok Bot 本地持久化 ([Issue #63](https://github.com/modeyang/modeSkills/issues/63))
 
-- **需求与实现**：支持通过 `--native-root grokbot=PATH` 读取 JSON blob 的 `value.entries`，按本地日窗口归档用户、助手及定时例行事件，只保留附件引用元数据；损坏和未知结构计入覆盖缺口。
-- **验证与限制**：离线合成 fixture 覆盖日期边界、夏令时、分类、脱敏及缺口；实际 Grok Bot 格式尚未验证，不支持未知 SQLite blob。其他原生来源及整代原子发布仍待后续任务。
+### agent-archive — 原生 JSONL 镜像切片 ([Issue #62](https://github.com/modeyang/modeSkills/issues/62))
+
+- **需求**：将 Pi、Codex、Workbuddy 的原生 JSONL 记录按本地日期纳入归档，与 MemHub 证据按时间合并，并暴露并发写入和来源信息。
+- **实现**：加入固定三源白名单及 `--native-root SOURCE=PATH` 覆盖；记录按打开文件时的字节大小读取，报告增长 cutoff，跳过并计数未终止尾行，拒绝逃出批准根目录的符号链接。记录保留原始 JSONL 行及文件、行号和内容 SHA-256 provenance；MemHub/native 来源分别归档、不去重。沿用现有写入与脱敏行为，不加入 Qoder、Grok Bot 或生成代 staging。
+- **验证**：agent-archive 离线合成 pytest 套件通过；所有 native 根目录均来自临时 fixture。
+- **限制**：沿用既有脱敏规则；不保证清除所有秘密。
+
 
 ### control-plane — 清理退役技能登记，修复 CI
 
