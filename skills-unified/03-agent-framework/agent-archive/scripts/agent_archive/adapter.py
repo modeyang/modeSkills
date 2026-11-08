@@ -4,6 +4,7 @@ The public MemHub API returns excerpts without stable time pagination, so this
 module reads ``evidence``/``source_grants`` directly. It is bound to that schema
 and must be revisited if OneMemory renames those columns/tables.
 """
+import json
 import sqlite3
 from abc import ABC, abstractmethod
 from datetime import datetime, time, timedelta
@@ -157,3 +158,91 @@ class MemHubAdapter(ArchiveAdapter):
             }
         finally:
             conn.close()
+
+
+class GrokBotAdapter(ArchiveAdapter):
+    """Read the documented JSON fixture shape; unknown persistence formats are gaps."""
+
+    def __init__(self, root):
+        root = Path(root).expanduser()
+        self.root = root if root.name == 'sand-client-persistence' else root / 'sand-client-persistence'
+
+    def discover_sessions(self, window):
+        start, end = get_day_utc_bounds(*window)
+        info = {**_new_info(), 'unparseable_blobs': 0, 'unknown_entries': 0}
+        sessions = []
+        if not self.root.is_dir():
+            info['status'] = 'root_unavailable'
+            return info, sessions
+        for blob in sorted(self.root.glob('*.blob')):
+            try:
+                data = json.loads(blob.read_text(encoding='utf-8'))
+                entries = data['value']['entries']
+                if not isinstance(entries, list):
+                    raise ValueError('entries is not an array')
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+                info['unparseable_blobs'] += 1
+                continue
+            records = []
+            for ordinal, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    info['unknown_entries'] += 1
+                    continue
+                role = entry.get('role')
+                if entry.get('type') in ('scheduled_routine', 'routine'):
+                    role = 'scheduled_routine'
+                if role not in ('user', 'assistant', 'scheduled_routine'):
+                    info['unknown_entries'] += 1
+                    continue
+                try:
+                    milliseconds = entry['timestampMs']
+                    if isinstance(milliseconds, bool) or not isinstance(milliseconds, (int, float)):
+                        raise ValueError('invalid timestamp')
+                    timestamp = datetime.fromtimestamp(milliseconds / 1000, ZoneInfo('UTC'))
+                except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                    info['unassignable_timestamp_count'] += 1
+                    continue
+                if not start <= timestamp < end:
+                    continue
+                text = entry.get('text', entry.get('content'))
+                if text is None and isinstance(entry.get('attachments'), list) and entry['attachments']:
+                    text = ''
+                if not isinstance(text, str):
+                    info['unknown_entries'] += 1
+                    continue
+                attachments = entry.get('attachments', [])
+                if not isinstance(attachments, list):
+                    info['unknown_entries'] += 1
+                    attachments = []
+                metadata = []
+                for attachment in attachments:
+                    if isinstance(attachment, dict):
+                        reference = {k: v for k, v in attachment.items()
+                                         if k in ('name', 'filename', 'mimeType', 'contentType', 'url', 'id', 'size')
+                                         and isinstance(v, (str, int, float))
+                                         and not (isinstance(v, str) and v.lower().startswith('data:'))}
+                        if reference:
+                            metadata.append(reference)
+                        else:
+                            info['unknown_entries'] += 1
+                    else:
+                        info['unknown_entries'] += 1
+                if not text and not metadata:
+                    info['unknown_entries'] += 1
+                    continue
+                if metadata:
+                    text += '\nAttachments: ' + json.dumps(metadata, ensure_ascii=False)
+                records.append({
+                    'evidence_id': f'{blob.name}:{ordinal}', 'source_id': 'grokbot',
+                    'conversation_id': blob.name, 'project': '', 'role': role,
+                    'created_at': timestamp.isoformat(), 'timestamp': timestamp,
+                    'verbatim': text, 'source_ordinal': ordinal, 'layer': 'native',
+                })
+            if records:
+                sessions.append(records)
+        info['raw_records_found'] = info['exported_records'] = sum(map(len, sessions))
+        info['conversations'] = len(sessions)
+        return info, sessions
+
+    def stream_records(self, session, window):
+        return iter(session)
