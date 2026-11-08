@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### agent-archive — 原生 JSONL 镜像切片 ([Issue #62](https://github.com/modeyang/modeSkills/issues/62))
+
+- **需求**：将 Pi、Codex、Workbuddy 的原生 JSONL 记录按本地日期纳入归档，与 MemHub 证据按时间合并，并暴露并发写入和来源信息。
+- **实现**：加入固定三源白名单及 `--native-root SOURCE=PATH` 覆盖；记录按打开文件时的字节大小读取，报告增长 cutoff，跳过并计数未终止尾行，拒绝逃出批准根目录的符号链接。记录保留原始 JSONL 行及文件、行号和内容 SHA-256 provenance；MemHub/native 来源分别归档、不去重。沿用现有写入与脱敏行为，不加入 Qoder、Grok Bot 或生成代 staging。
+- **验证**：agent-archive 离线合成 pytest 套件 15 项通过；所有 native 根目录均来自临时 fixture。
+- **限制**：沿用既有脱敏规则和逐文件写入、manifest 最后发布的行为；不保证整日 generation 原子性或清除所有秘密。
+
 ### control-plane — 清理退役技能登记，修复 CI
 
 - **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。

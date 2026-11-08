@@ -115,6 +115,8 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
         ]
         if record.get('origin_file'):
             lines.append(f"- origin_file: `{record['origin_file']}:{record.get('line_number')}`")
+        if record.get('content_sha256'):
+            lines.append(f"- content_sha256: `{record['content_sha256']}`")
         lines += [
             f'- created_at: `{record.get("created_at")}`{fallback}',
             f'- imported_at: `{record.get("imported_at")}`',
@@ -146,7 +148,7 @@ def index_markdown(day, timezone_name, records, files, coverage):
         '',
         '## Capture coverage',
         '',
-        'Only granted MemHub evidence is included in this archive:',
+        'Included records retain their source layer and provenance:',
         '',
         '### MemHub evidence snapshot (read-only SQLite fallback)',
         '',
@@ -158,6 +160,17 @@ def index_markdown(day, timezone_name, records, files, coverage):
             f'| `{source}` | {info["status"]} | {info["raw_records_found"]} | '
             f'{info["exported_records"]} | {info["conversations"]} | '
             f'{info["fallback_timestamp_count"]} | {info["unassignable_timestamp_count"]} |'
+        )
+    lines += [
+        '', '### Native JSONL mirrors', '',
+        '| source | root status | files scanned | exported | sessions | partial tails | files grew |',
+        '| --- | --- | --- | --- | --- | --- | --- |',
+    ]
+    for source, info in sorted(layers['native_jsonl']['sources'].items()):
+        lines.append(
+            f'| `{source}` | {info["status"]} | {info["files_scanned"]} | '
+            f'{info["exported_records"]} | {info["conversations"]} | '
+            f'{info["partial_tails_reported"]} | {info["files_grew_during_read"]} |'
         )
     lines += ['', '## Known gaps', '']
     if coverage['gaps']:
@@ -171,7 +184,13 @@ def index_markdown(day, timezone_name, records, files, coverage):
         '## Sessions',
         '',
     ]
-    for entry in sorted(files, key=lambda f: (f['source'], f['path'])):
+    session_times = {}
+    for record in sorted(records, key=lambda r: (r['timestamp'], r['source_id'],
+                                                  str(r['conversation_id']), str(r['source_ordinal']),
+                                                  r['evidence_id'])):
+        session_times.setdefault((record['source_id'], record['conversation_id']), record['timestamp'])
+    for entry in sorted(files, key=lambda f: (
+            session_times[(f['source'], f['conversation_id'])], f['source'], f['path'])):
         lines.append(
             f"- [[{entry['link']}|{entry['source']} · {entry['record_count']} records]] "
             f"— `{entry['conversation_id']}`"
@@ -202,7 +221,7 @@ class ArchiveWriter:
         pending, files = [], []
         for (source_id, conversation_id), rows in sorted(grouped.items()):
             rows.sort(key=lambda r: (r['timestamp'], str(r['source_ordinal']), r['evidence_id']))
-            layer = 'memhub_evidence'
+            layer = rows[0].get('layer', 'memhub_evidence')
             rel = f'{safe_dirname(source_id)}/{safe_filename(conversation_id)}'
             text = redact_secrets(session_markdown(source_id, conversation_id, rows[0].get('project'), rows, day, layer))
             pending.append((target / rel, text))
