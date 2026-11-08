@@ -1,4 +1,5 @@
 import hashlib
+import importlib
 import json
 import os
 import sqlite3
@@ -115,3 +116,98 @@ def test_source_name_collision_does_not_overwrite(database, tmp_path):
     assert len(entries) == 2 and entries[0]['path'] != entries[1]['path']
     root = tmp_path / 'out' / '2026-10-26'
     assert all((root / entry['path']).is_file() for entry in entries)
+
+
+def test_checksum_verification_is_offline_and_detects_tampering(database, tmp_path):
+    assert invoke(tmp_path, database).returncode == 0
+    database.unlink()
+    assert invoke(tmp_path, database, '--verify-checksums').returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    (root / 'index.md').write_text('tampered')
+    assert invoke(tmp_path, database, '--verify-checksums').returncode != 0
+
+
+def test_generation_failure_preserves_existing_snapshot(database, tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    cli = importlib.import_module("agent_archive.cli")
+    writer = importlib.import_module("agent_archive.writer")
+
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    original = writer.atomic_write
+
+    def fail_on_index(path, text):
+        if path.name == 'index.md':
+            raise OSError('simulated disk failure')
+        original(path, text)
+
+    monkeypatch.setattr(writer, 'atomic_write', fail_on_index)
+    assert cli.main(['--date', '2026-10-26', '--memhub-db', str(database),
+                     '--output-dir', str(tmp_path / 'out')]) != 0
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()} == before
+    assert not list(root.parent.glob('generation_*.tmp'))
+
+
+def test_staging_verification_failure_preserves_snapshot(database, tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    cli = importlib.import_module("agent_archive.cli")
+    writer = importlib.import_module("agent_archive.writer")
+
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    before = (root / 'manifest.json').read_bytes()
+    original = writer.atomic_write
+
+    def corrupt_index(path, text):
+        original(path, text)
+        if path.name == 'index.md':
+            path.write_text('corrupted staging')
+
+    monkeypatch.setattr(writer, 'atomic_write', corrupt_index)
+    assert cli.main(['--date', '2026-10-26', '--memhub-db', str(database),
+                     '--output-dir', str(root.parent)]) != 0
+    assert (root / 'manifest.json').read_bytes() == before
+    assert not list(root.parent.glob('generation_*.tmp'))
+
+
+def test_replacement_discards_old_unlisted_files(database, tmp_path):
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    (root / 'obsolete').write_text('old')
+    result = invoke(tmp_path, database)
+    assert result.returncode == 0, result.stderr
+    assert not (root / 'obsolete').exists()
+    assert invoke(tmp_path, database, '--verify-checksums').returncode == 0
+
+
+def test_invalid_manifest_and_unlisted_files_fail_verification(database, tmp_path):
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    (root / 'extra.md').write_text('unlisted')
+    assert invoke(tmp_path, database, '--verify-checksums').returncode != 0
+    (root / 'extra.md').unlink()
+    (root / 'manifest.json').write_text('[]')
+    assert invoke(tmp_path, database, '--verify-checksums').returncode != 0
+
+
+def test_sigterm_cleans_staging(database, tmp_path):
+    assert invoke(tmp_path, database).returncode == 0
+    root = tmp_path / 'out' / '2026-10-26'
+    before = (root / 'manifest.json').read_bytes()
+    script = '''
+import os, signal
+from agent_archive import cli, writer
+original = writer.atomic_write
+def interrupt(path, text):
+    original(path, text)
+    os.kill(os.getpid(), signal.SIGTERM)
+writer.atomic_write = interrupt
+cli.main(ARGUMENTS)
+'''.replace('ARGUMENTS', repr(['--date', '2026-10-26', '--memhub-db', str(database),
+                               '--output-dir', str(root.parent)]))
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'), PYTHONDONTWRITEBYTECODE='1')
+    process = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, timeout=10)
+    assert process.returncode != 0
+    assert (root / 'manifest.json').read_bytes() == before
+    assert not list(root.parent.glob('generation_*.tmp'))

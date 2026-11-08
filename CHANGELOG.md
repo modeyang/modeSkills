@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### agent-archive — 整代原子发布和离线校验 ([Issue #61](https://github.com/modeyang/modeSkills/issues/61))
+
+- **需求与实现**：会话、索引及清单写入同级 staging，完整校验 SHA-256 后原子发布；支持 `--verify-checksums` 离线校验，失败保留原快照。详见 [README](skills-unified/03-agent-framework/agent-archive/README.md)。
+- **验证**：合成离线 pytest 覆盖写入失败、校验失败、SIGTERM 清理及篡改检测。
+- **限制**：替换现有目录依赖 macOS/Linux 文件系统原子交换；强杀或断电可遗留 staging，跨交换逐路径读取须自行协调；清单本身未认证。
+
 ### control-plane — 清理退役技能登记，修复 CI
 
 - **需求**：`registry validate` 在 main 及 PR 上失败，阻塞 skill-lifecycle / skill-harness / to-ontology release-check。根因是退役技能目录已移入 `skills-todo`，但 `registry.json` 仍以 `status: active` 登记其原路径。
