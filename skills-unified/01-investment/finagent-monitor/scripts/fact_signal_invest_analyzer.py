@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""FinAgent 精选研究入库。默认只读预览；--apply 才更新缓存、队列和知识库。
+
+研究实质决定候选资格，评分不授予写入权限。单一来源完成来源处理，
+不自动升格正式知识或记忆；失败候选独立重试，不依赖全局ID游标。
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR / "v3"))
+sys.path.insert(0, str(SCRIPT_DIR))
+from investrag_workflow_bridge import validate_step
+from finagent_monitor_v3.analysis import content
+from finagent_monitor_v3.analysis.content_review import content_input
+
+DB_PATH = Path(os.environ.get("FINAGENT_DB_PATH", str(SCRIPT_DIR / "v3/data/finagent_monitor_v3.db"))).expanduser()
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+INVESTRAG_BASE = Path(os.environ.get("INVESTRAG_ROOT", str(REPOSITORY_ROOT / "wiki"))).expanduser()
+WORKFLOW_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_DIR", str(Path.home() / ".hermes/skills/investment/investrag-workflow"))).expanduser()
+WORKFLOW_RUNNER = SCRIPT_DIR / "finagent-workflow-runner.py"
+WORKFLOW_DB = Path(os.environ.get("FINAGENT_WORKFLOW_DB", str(DB_PATH.with_name("finagent_research_workflow.db")))).expanduser()
+WORKFLOW_SOURCE_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_SOURCE_DIR", "/tmp/finagent-investrag-workflow")).expanduser()
+QUEUE_TABLE = "finagent_research_queue"
+
+
+def _ensure_queue(conn: sqlite3.Connection) -> None:
+    conn.execute(f"""CREATE TABLE IF NOT EXISTS {QUEUE_TABLE} (
+        raw_event_id INTEGER PRIMARY KEY, signal_id INTEGER NOT NULL, status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, workflow_run_id TEXT, updated_at TEXT NOT NULL)""")
+
+
+def _prepare_source(row: dict) -> dict:
+    material = content_input(row)
+    row.update(full_text=material["text"], complete_source=material["complete"], source_url=material["source_url"])
+    return row
+
+
+def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True) -> list:
+    conn = sqlite3.connect(db_path.resolve().as_uri() + ("?mode=rw" if persist else "?mode=ro"), uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        if persist:
+            _ensure_queue(conn)
+            conn.execute(f"""INSERT OR IGNORE INTO {QUEUE_TABLE}(raw_event_id,signal_id,status,updated_at)
+                SELECT raw_event_id,MIN(id),'pending',CURRENT_TIMESTAMP FROM fact_signals
+                WHERE id>? AND julianday(generated_at)>=julianday('now',?) GROUP BY raw_event_id""",
+                (last_id, f"-{lookback_hours} hours"))
+            conn.commit()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='content_assessments'").fetchone():
+                conn.execute(f"""UPDATE {QUEUE_TABLE} SET status='pending',updated_at=CURRENT_TIMESTAMP
+                    WHERE status='rejected' AND EXISTS(SELECT 1 FROM content_assessments ca
+                      WHERE ca.raw_event_id={QUEUE_TABLE}.raw_event_id AND json_valid(ca.assessment_json)
+                        AND json_extract(ca.assessment_json,'$.gate')='accepted'
+                        AND json_extract(ca.assessment_json,'$.policy_version')=4)""")
+                conn.commit()
+            queue_join = f"JOIN {QUEUE_TABLE} q ON q.signal_id=fs.id"
+            where = "q.status IN ('pending','retry','running')"
+            order = "CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,q.updated_at,q.signal_id"
+            extra = "q.workflow_run_id,q.status AS queue_status"
+            params = ()
+        else:
+            queue_join, where = "", "fs.id>? AND julianday(fs.generated_at)>=julianday('now',?)"
+            order, extra, params = "fs.id DESC", "NULL AS workflow_run_id", (last_id, f"-{lookback_hours} hours")
+        rows = conn.execute(f"""SELECT fs.id AS signal_id,fs.raw_event_id,fs.event_key,fs.score,fs.confidence,
+            np.canonical_text,np.links_json,re.author_username,re.author_name,re.source_post_id,re.source,
+            re.created_at AS post_created_at,re.raw_json,ce.video_meta_json,ce.link_meta_json,{extra}
+            FROM fact_signals fs JOIN raw_events re ON re.id=fs.raw_event_id
+            LEFT JOIN normalized_posts np ON np.raw_event_id=re.id
+            LEFT JOIN content_enrichments ce ON ce.raw_event_id=re.id {queue_join}
+            WHERE {where} ORDER BY {order} LIMIT 100""", params).fetchall()
+        return [_prepare_source(dict(row)) for row in rows]
+    finally:
+        conn.close()
+
+
+def update_queue(db_path: Path, raw_event_id: int, status: str, *, error: str = "", run_id: str = "") -> None:
+    if status not in {"retry", "running", "rejected", "complete"}:
+        raise ValueError("invalid research queue status")
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        _ensure_queue(conn)
+        conn.execute(f"""UPDATE {QUEUE_TABLE} SET status=?,attempts=attempts+1,last_error=?,
+            workflow_run_id=COALESCE(NULLIF(?,''),workflow_run_id),updated_at=CURRENT_TIMESTAMP WHERE raw_event_id=?""",
+            (status, error[:1000], run_id, raw_event_id))
+
+
+def assess_research_candidate(signal: dict, *, persist: bool = True) -> dict:
+    canonical, body = str(signal.get("canonical_text") or ""), str(signal.get("full_text") or "")
+    with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + ("?mode=rw" if persist else "?mode=ro"), uri=True)) as conn, conn:
+        result = content.get_assessment(conn, int(signal["raw_event_id"]), canonical)
+        if (result and result.get("body_sha256") == content.body_hash(body)
+                and result.get("source_complete") == bool(signal.get("complete_source"))
+                and result.get("summary_kind") == "synthesized"):
+            return result
+        result = content.assess_content(body, source_url=str(signal.get("source_url") or ""),
+            published_at=str(signal.get("post_created_at") or ""), complete=bool(signal.get("complete_source")))
+        if persist:
+            content.save_assessment(conn, int(signal["raw_event_id"]), canonical, result)
+        return result
+
+
+def _validate_business_artifacts(steps: dict, *, kb_root: Path | None = None, runtime_root: Path | None = None) -> None:
+    incomplete = []
+    if kb_root is None or runtime_root is None:
+        raise RuntimeError("ingest/verify/extract/knowledge/signal/memory/log validation requires explicit roots")
+    for name in ("ingest", "verify", "extract", "knowledge", "signal", "memory", "log"):
+        try:
+            validate_step(name, steps.get(name, {}), kb_root=kb_root, runtime_root=runtime_root)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            incomplete.append(name)
+    if incomplete:
+        raise RuntimeError("workflow lacks business artifacts for: " + ", ".join(incomplete))
+
+
+def run_investrag_workflow(signal: dict, analysis: dict) -> dict:
+    root = INVESTRAG_BASE.resolve()
+    if not INVESTRAG_BASE.exists() or not (root / "AGENTS.md").is_file() or not (root / "SCHEMA.md").is_file():
+        raise RuntimeError("knowledge root is unavailable or lacks AGENTS.md/SCHEMA.md")
+    if not (WORKFLOW_DIR / "scripts/harness/orchestrator.py").is_file():
+        raise RuntimeError("installed INVESTRAG harness library unavailable")
+    body = str(signal.get("full_text") or "")
+    if not signal.get("complete_source") or analysis["assessment"].get("body_sha256") != content.body_hash(body):
+        raise ValueError("eligible assessment no longer matches a complete source")
+    scope = hashlib.sha256(str(DB_PATH.resolve()).encode()).hexdigest()[:12]
+    path = WORKFLOW_SOURCE_DIR / scope / f"raw_{signal['raw_event_id']}_{content.body_hash(body)[:12]}.json"
+    resume = path.exists() and bool(signal.get("workflow_run_id"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"signal": signal, "analysis": analysis}, ensure_ascii=False, indent=2), encoding="utf-8")
+    prefix = [sys.executable, str(WORKFLOW_RUNNER), "--library", str(WORKFLOW_DIR),
+              "--db-path", str(WORKFLOW_DB), "--kb-root", str(root)]
+    command = prefix + (["retry", "--run-id", str(signal["workflow_run_id"])] if resume else
+                        ["run", "--source-uri", str(path), "--rating", "B+"])
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
+    if proc.returncode:
+        raise RuntimeError("workflow runner failed: " + (proc.stderr or "")[-1000:])
+    result = json.loads(proc.stdout)
+    if result.get("run_id"):
+        update_queue(DB_PATH, int(signal["raw_event_id"]), "running", run_id=str(result["run_id"]))
+    if result.get("status") != "succeeded":
+        raise RuntimeError("workflow did not finish: " + str(result.get("message") or result.get("status")))
+    status = subprocess.run(prefix + ["status", "--run-id", result["run_id"]], capture_output=True, text=True, timeout=30)
+    if status.returncode:
+        raise RuntimeError("workflow step ledger unavailable")
+    steps = {item["step_name"]: item for item in json.loads(status.stdout)["steps"]}
+    _validate_business_artifacts(steps, kb_root=root, runtime_root=WORKFLOW_DB.parent)
+    return {**result, "source_path": str(path), "source_processing_complete": True, "formal_promotion": False,
+            "artifacts": list(dict.fromkeys(str(p) for s in steps.values() if s.get("output_ref")
+                for p in json.loads(Path(s["output_ref"]).read_text()).get("artifacts", [])))}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--lookback", type=int, default=12, help="new source window; retries remain outside this window")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--push", action="store_true", help="explicitly send completed research summary")
+    parser.add_argument("--investrag-push", action="store_true")
+    args = parser.parse_args(argv)
+    if not DB_PATH.is_file() or not 1 <= args.limit <= 100 or not 1 <= args.lookback <= 8760:
+        parser.error("existing DB required; limit 1..100, lookback 1..8760")
+    persist = args.apply and not args.dry_run
+    lock = None
+    if persist:
+        lock = DB_PATH.with_suffix(DB_PATH.suffix + ".research.lock").open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            print(json.dumps({"status": "busy", "reason": "another research analyzer is active"}))
+            return 2
+    try:
+        candidates = query_new_signals(DB_PATH, lookback_hours=args.lookback, persist=persist)[:args.limit]
+        accepted, completed, rejected, pending, runs, decisions = [], [], 0, 0, [], []
+        for signal in candidates:
+            raw_id = int(signal["raw_event_id"])
+            try:
+                assessment = assess_research_candidate(signal, persist=persist)
+                decisions.append({"raw_event_id": raw_id, "purpose": assessment["purpose"], "gate": assessment["gate"], "reasons": assessment.get("reasons", [])})
+                if assessment.get("gate") == "rejected":
+                    rejected += 1
+                    if persist:
+                        update_queue(DB_PATH, raw_id, "rejected", error="; ".join(assessment.get("reasons") or []))
+                    continue
+                if assessment.get("purpose") != "research" or assessment.get("gate") != "accepted":
+                    pending += 1
+                    if persist:
+                        update_queue(DB_PATH, raw_id, "retry", error="; ".join(assessment.get("reasons") or []))
+                    continue
+                accepted.append(signal)
+                if persist:
+                    result = run_investrag_workflow(signal, {"tier": "B+", "assessment": assessment})
+                    runs.append(result)
+                    completed.append(signal)
+                    update_queue(DB_PATH, raw_id, "complete", run_id=result["run_id"])
+            except Exception as exc:
+                pending += 1
+                if persist:
+                    update_queue(DB_PATH, raw_id, "retry", error=str(exc))
+                decisions.append({"raw_event_id": raw_id, "gate": "pending", "reasons": [str(exc)[:500]]})
+        output = {"applied": persist, "total_queried": len(candidates), "accepted_research": len(accepted),
+                  "completed_sources": len(completed), "formal_promotions": 0, "rejected": rejected,
+                  "pending_retry": pending, "workflow_runs": runs, "decisions": decisions,
+                  "saved_files": list(dict.fromkeys(p for run in runs for p in run["artifacts"]))}
+        if args.push and persist and completed:
+            summary = "FinAgent 精选研究来源处理完成（观点未独立核验，未升格正式知识或Signal）\n" + "\n".join(
+                str(item.get("source_url") or "") for item in completed)
+            targets = ["#Finagent-feed"] + (["#investrag"] if args.investrag_push else [])
+            for target in targets:
+                sent = subprocess.run(["slock", "message", "send", "--target", target], input=summary, text=True, capture_output=True, timeout=30)
+                if sent.returncode:
+                    output["push_failed"] = True
+        print(json.dumps(output, ensure_ascii=False, indent=2) if args.json else
+              f"研究候选 {len(accepted)}；来源处理完成 {len(completed)}；正式升格 0；拒绝 {rejected}；待重试 {pending}")
+        return 2 if persist and (pending or output.get("push_failed")) else 0
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

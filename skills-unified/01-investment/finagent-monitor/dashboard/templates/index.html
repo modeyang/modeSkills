@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FinAgent 投资情报</title>
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body data-theme-preference="system">
+    <div class="scan-line"></div>
+    <div class="noise-overlay"></div>
+    <main class="layout">
+      <!-- ======================== LEFT PANEL: Live Feed ======================== -->
+      <section class="panel feed-panel" aria-label="Live Feed">
+        <header class="panel-head">
+          <div class="panel-title-row">
+            <div class="panel-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+              </svg>
+            </div>
+            <div>
+              <h1>投资讯息</h1>
+              <p class="panel-subtitle">flash · news · essay · 60s 自动刷新</p>
+            </div>
+          </div>
+
+          <div class="task-mode-bar" role="tablist" aria-label="内容任务">
+            <button type="button" class="view-mode-btn active" data-task="latest">最新情报</button>
+            <button type="button" class="view-mode-btn" data-task="bloggers">重点博主</button>
+            <button type="button" class="view-mode-btn" data-task="research">公司/产业研报</button>
+            <button type="button" class="view-mode-btn" data-task="market">市场观点</button>
+          </div>
+
+          <!-- View mode: investment intel vs analysis reviews -->
+          <div class="view-mode-bar" role="tablist" aria-label="视图模式">
+            <button type="button" class="view-mode-btn active" data-view="invest" id="view-invest">投资讯息</button>
+            <button type="button" class="view-mode-btn" data-view="review" id="view-review">分析复盘</button>
+            <button type="button" class="view-mode-btn" data-view="blogger" id="view-blogger">博主管理</button>
+            <button type="button" class="view-mode-btn" data-view="sector" id="view-sector">板块</button>
+          </div>
+
+          <section class="health-strip" aria-label="数据健康状态">
+            <div class="health-main">
+              <span class="health-dot" id="health-dot"></span>
+              <span class="health-label">数据状态</span>
+              <strong id="health-status">读取中</strong>
+            </div>
+            <div class="health-metrics">
+              <span>采集 <strong id="health-item-count">-</strong></span>
+              <span>已评分 <strong id="health-signal-count">-</strong></span>
+              <span>事件 <strong id="health-event-count">-</strong></span>
+            </div>
+            <div class="health-times">
+              <span>最新采集 <strong id="health-latest-item">-</strong></span>
+              <span>最新评分 <strong id="health-latest-signal">-</strong></span>
+            </div>
+          </section>
+          <div class="view-contract" id="view-contract">
+            当前任务：最新相关情报 · 未评分但内容相关亦可见
+          </div>
+
+          <!-- 投资讯息：类型 + 条件筛选（随 Tab 切换展示） -->
+          <details class="advanced-filters" id="invest-advanced-filters">
+          <summary>筛选条件（来源、作者、时间、分数）</summary>
+          <div class="tab-filter-panel is-active" id="panel-invest-filters" data-for-view="invest">
+            <div class="filter-panel-label">筛选 · 投资讯息</div>
+            <div class="genre-tabs" id="genre-tabs" role="tablist" aria-label="内容类型">
+              <button type="button" class="genre-tab active" data-genre="" id="genre-all">全部</button>
+              <button type="button" class="genre-tab genre-flash" data-genre="flash" id="genre-flash">消息 flash</button>
+              <button type="button" class="genre-tab genre-news" data-genre="news" id="genre-news">新闻 news</button>
+              <button type="button" class="genre-tab genre-essay" data-genre="essay" id="genre-essay">小作文 essay</button>
+            </div>
+            <div class="filter-bar" id="filter-bar-invest">
+              <div class="filter-group">
+                <label class="filter-label">来源</label>
+                <select id="filter-source" class="filter-select">
+                  <option value="">全部来源</option>
+                  <option value="x">X 全家桶</option>
+                  <option value="bird">List / bird</option>
+                  <option value="x-search">搜索</option>
+                  <option value="x-authors">重点账号</option>
+                  <option value="x-timeline">时间线</option>
+                  <option value="rss-feed">RSS</option>
+                  <option value="json-file">JSON</option>
+                  <option value="news-json">News JSON</option>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">博主</label>
+                <select id="filter-author" class="filter-select">
+                  <option value="">全部博主</option>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">时间窗口</label>
+                <select id="filter-time" class="filter-select">
+                  <option value="0">全部</option>
+                  <option value="1">最近 1 小时</option>
+                  <option value="6">最近 6 小时</option>
+                  <option value="24" selected>最近 24 小时</option>
+                  <option value="48">最近 2 天</option>
+                  <option value="72">最近 3 天</option>
+                </select>
+              </div>
+              <div class="filter-group">
+                <label class="filter-label">评分状态</label>
+                <select id="filter-signal" class="filter-select">
+                  <option value="" selected>全部</option>
+                  <option value="1">已有评分</option>
+                  <option value="0">未评分</option>
+                </select>
+              </div>
+              <div class="filter-group score-filter-group">
+                <label class="filter-label">最低分</label>
+                <input id="filter-min-score" class="filter-input" type="number" min="0" max="100" step="1" placeholder="不限" />
+              </div>
+              <div class="filter-group score-filter-group">
+                <label class="filter-label">最高分</label>
+                <input id="filter-max-score" class="filter-input" type="number" min="0" max="100" step="1" placeholder="不限" />
+              </div>
+              <div class="filter-group filter-group-check">
+                <label class="filter-check">
+                  <input id="filter-high-quality" type="checkbox" />
+                  <span>只看高质量（专业度 ≥ 60）</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          </details>
+
+          <!-- 分析复盘：动作类型 + 条件筛选（随 Tab 切换展示） -->
+          <div class="tab-filter-panel" id="panel-review-filters" data-for-view="review">
+            <div class="filter-panel-label">筛选 · 分析复盘</div>
+            <div class="genre-tabs" id="report-mode-tabs" role="tablist" aria-label="分析动作">
+              <button type="button" class="genre-tab active" data-report-mode="" id="rmode-all">全部分析</button>
+              <button type="button" class="genre-tab genre-premarket" data-report-mode="premarket" id="rmode-premarket">盘前</button>
+              <button type="button" class="genre-tab genre-intraday" data-report-mode="intraday" id="rmode-intraday">盘中</button>
+              <button type="button" class="genre-tab genre-eod" data-report-mode="eod" id="rmode-eod">盘后复盘</button>
+            </div>
+            <div class="filter-bar" id="filter-bar-review">
+              <div class="filter-group">
+                <label class="filter-label">时间窗口</label>
+                <select id="filter-time-review" class="filter-select">
+                  <option value="0">全部</option>
+                  <option value="24">最近 24 小时</option>
+                  <option value="48">最近 2 天</option>
+                  <option value="72" selected>最近 3 天</option>
+                  <option value="168">最近 7 天</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-filter-panel" id="panel-blogger-filters" data-for-view="blogger">
+            <div class="filter-panel-label">筛选 · 博主管理</div>
+            <div class="filter-bar" id="filter-bar-blogger">
+              <div class="filter-group filter-group-wide">
+                <label class="filter-label" for="filter-blogger-search">搜索</label>
+                <input
+                  id="filter-blogger-search"
+                  class="filter-input"
+                  type="search"
+                  placeholder="用户名 / 昵称 / 画像关键词"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="filter-group score-filter-group">
+                <label class="filter-label" for="filter-blogger-min-posts">最少样本</label>
+                <input
+                  id="filter-blogger-min-posts"
+                  class="filter-input"
+                  type="number"
+                  min="1"
+                  max="999"
+                  step="1"
+                  value="1"
+                />
+              </div>
+              <div class="filter-group">
+                <label class="filter-label" for="filter-blogger-sort">排序</label>
+                <select id="filter-blogger-sort" class="filter-select">
+                  <option value="professionalism">按专业度</option>
+                  <option value="activity">按活跃度</option>
+                  <option value="posts">按样本量</option>
+                  <option value="gaps">按缺口优先</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-filter-panel" id="panel-sector-filters" data-for-view="sector">
+            <div class="filter-panel-label">筛选 · 板块</div>
+            <div class="filter-bar" id="filter-bar-sector">
+              <div class="filter-group">
+                <label class="filter-label" for="filter-time-sector">时间窗口</label>
+                <select id="filter-time-sector" class="filter-select">
+                  <option value="6">最近 6 小时</option>
+                  <option value="24" selected>最近 24 小时</option>
+                  <option value="72">最近 3 天</option>
+                  <option value="168">最近 7 天</option>
+                  <option value="0">全部</option>
+                </select>
+              </div>
+              <div class="filter-group score-filter-group">
+                <label class="filter-label" for="filter-min-score-sector">最低分</label>
+                <input
+                  id="filter-min-score-sector"
+                  class="filter-input"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="0"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="feed-meta-row">
+            <span id="feed-count" class="meta-badge">--</span>
+            <span id="feed-genre-stats" class="meta-text"></span>
+            <span id="feed-updated" class="meta-text"></span>
+          </div>
+        </header>
+
+        <div id="new-content-hint" class="new-content-hint" hidden>
+          <span class="hint-dot"></span>新内容进入，点击刷新
+        </div>
+
+        <div id="feed-list" class="feed-list"></div>
+        <div id="feed-loading" class="feed-loading" hidden>加载中...</div>
+        <div id="feed-error" class="feed-error" hidden></div>
+      </section>
+
+      <!-- ======================== RIGHT PANEL: Trace Detail ======================== -->
+      <section class="panel detail-panel" aria-label="原文与证据">
+        <header class="panel-head">
+          <div class="panel-head-actions">
+            <div class="panel-title-row">
+              <div class="panel-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                </svg>
+              </div>
+              <div>
+                <h1 id="detail-title">内容原文与证据</h1>
+                <p class="panel-subtitle" id="detail-subtitle">先读原文；处理链路按需展开</p>
+              </div>
+            </div>
+            <div class="theme-switcher" role="group" aria-label="界面主题">
+              <span class="theme-label">主题</span>
+              <button type="button" class="theme-button" data-theme-option="system" aria-pressed="true">跟随系统</button>
+              <button type="button" class="theme-button" data-theme-option="light" aria-pressed="false">浅色</button>
+              <button type="button" class="theme-button" data-theme-option="dark" aria-pressed="false">深色</button>
+            </div>
+          </div>
+          <div id="trace-meta" class="trace-meta"></div>
+        </header>
+
+        <div id="trace-detail" class="trace-detail">
+          <div class="trace-placeholder">
+            <div class="placeholder-icon">
+              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="16" y1="13" x2="8" y2="13"/>
+                <line x1="16" y1="17" x2="8" y2="17"/>
+                <polyline points="10 9 9 9 8 9"/>
+              </svg>
+            </div>
+            <p id="detail-placeholder-text">选择左侧一条内容<br/>查看完整处理链路</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/static/dashboard.js"></script>
+  </body>
+</html>

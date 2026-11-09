@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Replace @SKILL_DIR@ and @DATA_DIR@ with absolute paths before bootstrap. Inject secrets via the local runtime environment. -->
+	<key>Label</key>
+	<string>com.nexalpha.finagent-monitor.dashboard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/python3.11</string>
+		<string>@SKILL_DIR@/dashboard/app.py</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8766</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@SKILL_DIR@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<key>FINAGENT_DB_PATH</key>
+		<string>@DATA_DIR@/finagent_monitor_v3.db</string>
+		<key>FINAGENT_WORKFLOW_DB</key>
+		<string>@DATA_DIR@/finagent_research_workflow.db</string>
+		<key>FINAGENT_REPORT_DIR</key>
+		<string>@DATA_DIR@/reports</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>@DATA_DIR@/logs/finagent-dashboard.log</string>
+	<key>StandardErrorPath</key>
+	<string>@DATA_DIR@/logs/finagent-dashboard-error.log</string>
+</dict>
+</plist>
