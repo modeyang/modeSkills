@@ -17,3 +17,5 @@ scripts/v3/data/exports/
 **/feedback_weights.json
 **/pipeline_events.jsonl
 .DS_Store
+!/scripts/v3/finagent_monitor_v3/output/
+!/scripts/v3/finagent_monitor_v3/output/**

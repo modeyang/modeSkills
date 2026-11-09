@@ -188,7 +188,7 @@ ON analysis_packets(status, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS dead_letter_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    raw_event_id INTEGER NOT NULL,
+    raw_event_id INTEGER,
     source TEXT NOT NULL,
     source_post_id TEXT,
     step TEXT NOT NULL,
@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS dead_letter_queue (
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY(raw_event_id) REFERENCES raw_events(id) ON DELETE CASCADE
+    FOREIGN KEY(raw_event_id) REFERENCES raw_events(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_dlq_status

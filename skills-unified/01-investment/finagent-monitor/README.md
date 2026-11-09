@@ -64,9 +64,9 @@ finagent-monitor/
 │   └── v3/
 ├── references/
 │   └── com.nexalpha.finagent-monitor.v3.plist
-├── archives/
-│   └── legacy/20260329-v1-v2-cleanup/
-└── logs/
+└── scripts/v3/data/portfolio.sample.json
+
+运行数据库、报告、日志、导出、归档与反馈状态位于 `$HOME/.finagent/`。
 ```
 
 ## 快速使用
@@ -120,17 +120,9 @@ bash scripts/finagent-dashboard-service.sh uninstall
 ## launchd
 
 ```bash
-cp references/com.nexalpha.finagent-monitor.v3.plist \
-  ~/Library/LaunchAgents/
-
-launchctl load ~/Library/LaunchAgents/com.nexalpha.finagent-monitor.v3.plist
+bash scripts/ops/switch_to_v3_launchd.sh
 ```
 
 ## 归档说明
 
-2026-03-29 起，以下旧内容已归档到 `archives/legacy/20260329-v1-v2-cleanup/`：
-
-- v1/v2 监控脚本
-- 旧版 launchd 配置
-- v1 运行时状态文件和日志
-- 旧版配置文档
+历史 v1/v2 脚本与其配置保留在源仓库 `agent_knb` 的归档中，没有随源码迁入。当前运行归档写入 `$HOME/.finagent/archives/`。

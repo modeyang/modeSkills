@@ -87,7 +87,7 @@ finagent-monitor/
 | ❌ 禁止 opencli **写操作**                | 不 post / like / follow / reply；本 skill 只读 X                                                               |
 | ❌ 禁止当生产库做破坏性实验                      | 验证必须 `FINAGENT_DB_PATH` / `FINAGENT_REPORT_DIR` 指到独立目录                                                    |
 | ❌ 禁止把 `reports/` 全量 commit          | 只提交代码/配置/小样本 fixture                                                                                      |
-| ❌ 禁止修改 `archives/` 当活数据             | 旧库只作对照                                                                                                    |
+| ❌ 禁止把 `$HOME/.finagent/archives/` 当活数据 | 只作为可恢复的历史归档                                                                                          |
 | ⚠️ `FINAGENT_BIRD_BIN` list-wrapper | `finagent-bird-wrapper.sh` **只翻译 list-timeline**；search/user/thread 必须走真实 bird 或 opencli（`x_runtime` 已处理） |
 | ⚠️ 跨通道去重                            | X 帖按 `source_post_id` 跨 `bird`/`x-*` 去重，勿关掉除非排障                                                           |
 | ✅ 精选研究才沉淀 | `fact_signal_invest_analyzer.py --apply` 执行研究门与来源全流程；分数/关键词不授予资格 |
@@ -142,8 +142,8 @@ finagent-monitor/
 | L1 实体抽取  | `FINAGENT_ENABLE_ENTITY_EXTRACTION=true python3 scripts/finagent-monitor-v3.py ...`；回填用 `python3 scripts/finagent-entity-extract.py --since-hours 24 --min-score 60` | 主管线可选异步语义层；无 LLM key 时安全跳过，回填 CLI 仍可独立运行 |
 | 博主专业度    | `python3 scripts/finagent-author-score.py [--scope all\|list]` | 落 `author_professionalism` 表 |
 | 健康检查      | `bash scripts/finagent-monitor-v3-healthcheck.sh`                   | 调度失败先看这个                   |
-| 归档/瘦身     | `python3 scripts/ops/archive_old_posts.py [--days 90] [--apply]` | 默认 dry-run；导出 tar.gz → 校验 → 删除 → VACUUM |
-| Dashboard | `cd skills/finagent-monitor && python3 dashboard/app.py` | 默认投资讯息视图，可按 flash/news/essay 筛选；博主详情可同步最新推文 |
+| 归档/瘦身     | `python3 scripts/ops/archive_old_posts.py [--apply]` | 默认保留 60 天；dry-run → 归档校验 → 事务删除 → VACUUM |
+| Dashboard | `cd skills-unified/01-investment/finagent-monitor && python3 dashboard/app.py` | 默认投资讯息视图，可按 flash/news/essay 筛选；博主详情可同步最新推文 |
 
 工作目录约定：
 

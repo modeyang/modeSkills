@@ -216,11 +216,16 @@ Switch launchd to v3 (disable v2, enable v3):
 bash scripts/ops/switch_to_v3_launchd.sh
 ```
 
-Legacy v1/v2 launchd files and rollback helpers were archived on 2026-03-29:
+Legacy v1/v2 launchd files and rollback helpers remain in the source repo's archive and were not copied into this source-only package. New data-retention archives go to `$HOME/.finagent/archives/`.
 
-```text
-archives/legacy/20260329-v1-v2-cleanup/
+Fact-store retention keeps the last 60 days by source-post `created_at`. The default is dry-run; `--apply` exports and verifies affected rows before the transactional delete and `VACUUM`:
+
+```bash
+python3 scripts/ops/archive_old_posts.py
+python3 scripts/ops/archive_old_posts.py --apply
 ```
+
+Old raw-event IDs are removed from the dedupe key; rescanning the same expired window can reinsert those posts. Dead-letter rows are archived and retained with their raw-event reference cleared. The archive is stored under `$HOME/.finagent/archives/`.
 
 Retention cleanup (logs/reports + DB vacuum):
 
