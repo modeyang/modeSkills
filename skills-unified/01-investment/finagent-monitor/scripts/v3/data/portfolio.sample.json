@@ -1,0 +1,40 @@
+{
+  "positions": [
+    {
+      "ticker": "600519",
+      "name": "贵州茅台",
+      "aliases": ["茅台", "贵州"],
+      "type": "a_share"
+    },
+    {
+      "ticker": "000651",
+      "name": "格力电器",
+      "aliases": ["格力"],
+      "type": "a_share"
+    },
+    {
+      "ticker": "AAPL",
+      "name": "Apple Inc.",
+      "aliases": ["苹果"],
+      "type": "us_equity"
+    },
+    {
+      "ticker": "TSLA",
+      "name": "Tesla Inc.",
+      "aliases": ["特斯拉"],
+      "type": "us_equity"
+    },
+    {
+      "ticker": "159915",
+      "name": "招商中证白酒ETF",
+      "aliases": ["白酒ETF"],
+      "type": "etf"
+    }
+  ],
+  "themes": {
+    "新能源": ["新能源", "光伏", "动力电池", "新能源汽车", "锂电"],
+    "消费": ["白酒", "食品饮料", "消费升级", "茅台"],
+    "科技": ["芯片", "ai", "人工智能", "半导体", "云计算"],
+    "碳中和": ["碳中和", "绿电", "风电", "储能"]
+  }
+}

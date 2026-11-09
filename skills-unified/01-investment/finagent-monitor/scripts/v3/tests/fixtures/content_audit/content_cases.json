@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"name": "url_only_card", "text": "https://t.co/card", "card": {"title": "Card evidence", "description": "Recovered card body"}},
+    {"name": "single_image", "text": "chart", "media": [{"type": "photo", "url": "https://pbs.twimg.com/media/chart.jpg"}]},
+    {"name": "multi_image", "text": "four charts", "media": [{"type": "photo", "url": "https://pbs.twimg.com/media/a.jpg"}, {"type": "photo", "url": "https://pbs.twimg.com/media/b.jpg"}]},
+    {"name": "external_link", "text": "read https://t.co/report", "entities": {"urls": [{"url": "https://t.co/report", "expanded_url": "https://example.com/report"}]}},
+    {"name": "video", "text": "watch", "media": [{"type": "video", "url": "https://video.twimg.com/video.mp4"}]},
+    {"name": "x_placeholder", "text": "https://t.co/photo", "media": [{"type": "photo", "url": "https://pbs.twimg.com/media/photo.jpg"}]}
+  ]
+}

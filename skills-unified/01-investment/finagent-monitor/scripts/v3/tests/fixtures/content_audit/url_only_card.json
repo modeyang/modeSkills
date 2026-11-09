@@ -1,0 +1,10 @@
+{
+  "id": "url-only-card-1",
+  "text": "https://t.co/example",
+  "createdAt": "2026-07-26T02:00:00Z",
+  "author": {"username": "fixture_author", "name": "Fixture Author"},
+  "card": {
+    "title": "AI capex update",
+    "description": "The card carries the original investment evidence."
+  }
+}

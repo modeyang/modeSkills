@@ -1,0 +1,163 @@
+import importlib.util
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "fact_signal_invest_analyzer.py"
+V3 = ROOT / "v3"
+sys.path.insert(0, str(V3))
+from finagent_monitor_v3.analysis import content
+SPEC = importlib.util.spec_from_file_location("finagent_analyzer_under_test", SCRIPT)
+analyzer = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(analyzer)
+
+
+class DurableResearchQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "isolated.sqlite"
+        conn = sqlite3.connect(self.db)
+        conn.executescript("""
+            CREATE TABLE fact_signals(id INTEGER PRIMARY KEY, raw_event_id INTEGER, event_key TEXT,
+                signal_type TEXT, sentiment TEXT, score REAL, confidence REAL,
+                categories_json TEXT, tags_json TEXT, evidence_json TEXT, generated_at TEXT);
+            CREATE TABLE raw_events(id INTEGER PRIMARY KEY, author_username TEXT, author_name TEXT,
+                source_post_id TEXT, source TEXT, created_at TEXT, raw_json TEXT);
+            CREATE TABLE normalized_posts(raw_event_id INTEGER, canonical_text TEXT, links_json TEXT);
+            CREATE TABLE content_enrichments(raw_event_id INTEGER, content_resolution_json TEXT,
+                video_meta_json TEXT, link_meta_json TEXT);
+            INSERT INTO fact_signals VALUES(1, 7, 'evt', 'watch', 'neutral', 1, 0.1,
+                '[]', '[]', '{}', '2000-01-01');
+            INSERT INTO raw_events VALUES(7, 'author', 'Author', 'post-7', 'x-list',
+                '2026-10-25T10:00:00+00:00', '{}');
+            INSERT INTO normalized_posts VALUES(7, '完整正文', '[]');
+        """)
+        conn.execute("UPDATE fact_signals SET generated_at=?", (datetime.now(timezone.utc).isoformat(),))
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_uses_shared_body_recovery_and_completeness(self):
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE raw_events SET raw_json=? WHERE id=7", (json.dumps({"truncated": True}),))
+        conn.execute("INSERT INTO content_enrichments(raw_event_id,video_meta_json) VALUES(7,?)", (
+            json.dumps([{"_longform": {"status": "ok", "title": "Full", "body": "recovered full body"}}]),
+        ))
+        conn.commit()
+        conn.close()
+        row = analyzer.query_new_signals(self.db)[0]
+        self.assertEqual("recovered full body", row["full_text"])
+        self.assertTrue(row["complete_source"])
+
+    def test_truncated_canonical_body_is_not_complete(self):
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE normalized_posts SET canonical_text='partial…' WHERE raw_event_id=7")
+        conn.commit()
+        conn.close()
+        self.assertFalse(analyzer.query_new_signals(self.db)[0]["complete_source"])
+
+    def test_low_score_old_candidate_is_queued_and_retry_survives(self):
+        first = analyzer.query_new_signals(self.db)
+        self.assertEqual([7], [item["raw_event_id"] for item in first])
+        analyzer.update_queue(self.db, 7, "retry", error="workflow unavailable")
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE fact_signals SET generated_at='2000-01-01'")
+        retry = analyzer.query_new_signals(self.db)
+        self.assertEqual([7], [item["raw_event_id"] for item in retry])
+        self.assertEqual("https://x.com/i/web/status/post-7", retry[0]["source_url"])
+        analyzer.update_queue(self.db, 7, "complete", run_id="run-test")
+        self.assertEqual([], analyzer.query_new_signals(self.db))
+
+    def test_dry_run_does_not_create_queue(self):
+        before = self.db.read_bytes()
+        self.assertEqual(len(analyzer.query_new_signals(self.db, persist=False)), 1)
+        self.assertEqual(before, self.db.read_bytes())
+        with sqlite3.connect(self.db) as conn:
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name=?", (analyzer.QUEUE_TABLE,)).fetchone())
+
+    def test_new_pending_candidate_is_not_starved_by_retry(self):
+        analyzer.query_new_signals(self.db)
+        analyzer.update_queue(self.db, 7, "retry", error="missing evidence")
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("INSERT INTO raw_events SELECT 8,author_username,author_name,'post-8',source,created_at,raw_json FROM raw_events WHERE id=7")
+            conn.execute("INSERT INTO fact_signals SELECT 2,8,event_key,signal_type,sentiment,score,confidence,categories_json,tags_json,evidence_json,generated_at FROM fact_signals WHERE id=1")
+            conn.execute("INSERT INTO normalized_posts VALUES(8,'新研究','[]')")
+        self.assertEqual(analyzer.query_new_signals(self.db)[0]["raw_event_id"], 8)
+
+    def test_recovered_research_reopens_a_previously_rejected_source(self):
+        analyzer.query_new_signals(self.db)
+        analyzer.update_queue(self.db, 7, "rejected", error="old partial content")
+        self.assertEqual(analyzer.query_new_signals(self.db), [])
+        conn = sqlite3.connect(self.db)
+        try:
+            content.save_assessment(conn, 7, "完整正文", {"version": 1, "policy_version": 4,
+                "purpose": "research", "gate": "accepted"})
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(analyzer.query_new_signals(self.db)[0]["raw_event_id"], 7)
+
+    def test_assessment_cache_uses_canonical_input_hash(self):
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO raw_events VALUES(8, 'a', 'A', 'p8', 'x', '2026-10-25T10:00:00+00:00', '{}')")
+        canonical = "canonical source text"
+        recovered = "recovered complete research body"
+        assessment = {"version": 1, "policy_version": 4, "purpose": "research", "gate": "accepted",
+                      "body_sha256": content.body_hash(recovered)}
+        content.ensure_content_schema(conn)
+        content.save_assessment(conn, 8, canonical, assessment)
+        self.assertEqual(assessment, content.get_assessment(conn, 8, canonical))
+        self.assertIsNone(content.get_assessment(conn, 8, canonical + " changed"))
+        conn.close()
+
+    def test_workflow_requires_nonempty_business_artifacts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            steps = {}
+            for name in ("ingest", "verify", "extract", "knowledge", "signal", "memory", "log"):
+                artifact = root / f"{name}.md"
+                artifact.write_text(f"{name} completed\n", encoding="utf-8")
+                output = root / f"{name}.json"
+                output.write_text(json.dumps({"mode": "external_command", "artifacts": [str(artifact)]}), encoding="utf-8")
+                steps[name] = {"status": "success", "output_ref": str(output)}
+            with self.assertRaisesRegex(RuntimeError, "ingest"):
+                analyzer._validate_business_artifacts(steps, kb_root=root, runtime_root=root)
+            steps["verify"]["output_ref"] = str(root / "missing.json")
+            with self.assertRaisesRegex(RuntimeError, "verify"):
+                analyzer._validate_business_artifacts(steps, kb_root=root, runtime_root=root)
+
+    def test_json_source_contract_is_readable_by_bridge(self):
+        bridge_spec = importlib.util.spec_from_file_location(
+            "finagent_workflow_bridge_under_test", ROOT / "investrag_workflow_bridge.py")
+        bridge = importlib.util.module_from_spec(bridge_spec)
+        assert bridge_spec.loader is not None
+        bridge_spec.loader.exec_module(bridge)
+        payload = {"signal": {"signal_id": 12, "raw_event_id": 7, "full_text": "complete body"},
+                   "analysis": {"tier": "A"}}
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source.json"
+            source.write_text(json.dumps(payload), encoding="utf-8")
+            bridge.SOURCE_URI = source
+            self.assertEqual(payload, bridge.load_payload())
+
+    def test_metadata_only_harness_output_is_not_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "ingest.json"
+            output.write_text(json.dumps({"mode": "metadata_only", "artifacts": []}), encoding="utf-8")
+            steps = {name: {"status": "success", "output_ref": str(output)}
+                     for name in ("ingest", "verify", "extract", "knowledge", "signal", "memory", "log")}
+            with self.assertRaisesRegex(RuntimeError, "ingest"):
+                analyzer._validate_business_artifacts(steps, kb_root=Path(folder), runtime_root=Path(folder))
+
+
+if __name__ == "__main__":
+    unittest.main()

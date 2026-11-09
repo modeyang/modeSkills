@@ -1,0 +1,136 @@
+# FinAgent Monitor Skill
+
+FinAgent Monitor 当前只保留 v3 主线。3.1 内容改造将即时情报与精选研究分流：小作文和市场观点可以阅读，只有通过内容质量门的产业/公司研究才进入 INVESTRAG 来源处理。原创 X 深研可以候选。
+
+## 内容评估与精选入库
+
+```bash
+# 只读评估；不改 fact-store 或 INVESTRAG
+python3 scripts/finagent-content-review.py --limit 30 --since-hours 24
+
+# 缓存摘要及原文段落依据；只写 fact-store
+python3 scripts/finagent-content-review.py --limit 30 --since-hours 24 --apply
+
+# 预览研究去向（内容、来源和完整性门，不按旧 score 门）
+python3 scripts/fact_signal_invest_analyzer.py --dry-run --json --limit 20
+
+# 选中研究才写；首次验证必须使用隔离 DB/KB/runtime
+FINAGENT_DB_PATH=/path/to/isolated.db \
+INVESTRAG_ROOT=/path/to/isolated-kb \
+FINAGENT_WORKFLOW_DB=/path/to/isolated-workflow.db \
+python3 scripts/fact_signal_invest_analyzer.py --apply --json
+```
+
+LLM 沿用现有 OpenAI-compatible 客户端，在 `scripts/.env` 配置；变量见 `.env.example`。网页请求不调用模型；生成报告时每轮最多补评估 5 条，受控回填默认最多 30 条。未配置模型、模型失败、正文不全、缺论证/条件时待审；原文摘录不会冒充完成摘要。研究日期只采原文明示信息，不用转发日期代替。
+
+入库复用已安装 `investrag-workflow` 的状态机和账本，通过本地 `finagent-workflow-runner.py` 固定 KB 与 runtime 根，完整保存原文、核对已有 KB 身份、抽取、研究归档、知识比对、Signal/Memory 决定和日志。`FINAGENT_WORKFLOW_DIR` 可定位该已安装技能。`--apply` 的来源队列和失败重试不依赖旧 `/tmp` 游标；新源按 lookback 加入，已选中失败项不随窗口过期丢失。
+
+**来源处理完成和正式知识升格分开计数。**当前自动路径只处理单一来源：核验只锚定已有公司身份，观点和经营数值仍未独立核实；缺少交叉证据时明确记录不改主档、不创建新实体、不生成 Signal/Memory。不会用 evidence 占位文件冒充卡片更新。正式主档合并与多来源升格继续由现行 INVESTRAG 工作流按证据执行；本版本不自动裁决冲突或伪造升格。
+
+返回码：0 表示预览完成或本批选中来源已处理，2 表示有待审/受阻项或同库分析器正在运行。JSON 提供 `accepted_research/completed_sources/formal_promotions/pending_retry`、逐项理由及产物路径。`--push` 仅显式发送完成来源的终态摘要；不改现有调度频率或渠道。
+
+## 回归验证
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py'
+python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+python3 -m unittest discover -s scripts/v3/tests -p 'test_*.py'
+python3 -m unittest discover -s dashboard/tests -p 'test_*.py'
+node --check dashboard/static/dashboard.js
+bash -n scripts/finagent-invest-analyze.sh
+```
+
+`tests/` 验证公开内容 CLI；`scripts/tests/` 覆盖队列及真实 harness 的临时 KB 运行（未安装 harness 时对应集成项明确跳过）；其余保留核心与 Dashboard 回归。测试不指向生产库。
+
+## 当前入口
+
+- **Agent 操作指南**: `AGENTS.md`（约束、默认 env、工作流、排障）
+- **Slash 技能手册**: `SKILL.md`（`/finagent-monitor`）
+- CLI: `python3 scripts/finagent-monitor-v3.py`
+- 调度: `bash scripts/finagent-monitor-v3-scheduler.sh auto`
+- 主文档: `scripts/v3/README.md`
+- launchd: `references/com.nexalpha.finagent-monitor.v3.plist`
+
+## 当前目录
+
+```text
+finagent-monitor/
+├── scripts/
+│   ├── finagent-monitor-v3.py
+│   ├── finagent-feedback-v3.py
+│   ├── finagent-monitor-v3-scheduler.sh
+│   ├── finagent-monitor-v3-healthcheck.sh
+│   ├── ops/
+│   └── v3/
+├── references/
+│   └── com.nexalpha.finagent-monitor.v3.plist
+├── archives/
+│   └── legacy/20260329-v1-v2-cleanup/
+└── logs/
+```
+
+## 快速使用
+
+```bash
+python3 scripts/finagent-monitor-v3.py \
+  --sources bird \
+  --mode intraday
+```
+
+```bash
+bash scripts/finagent-monitor-v3-scheduler.sh auto
+```
+
+## Dashboard
+
+本地观察台（投资讯息、分析复盘、博主管理与 Trace Detail；查询只读，博主页支持显式同步）：
+
+```bash
+cd skills/finagent-monitor
+python3 dashboard/app.py
+# 或指定库：python3 dashboard/app.py --db-path scripts/v3/data/finagent_monitor_v3.db
+```
+
+打开 `http://127.0.0.1:8766`。
+
+说明：
+- Dashboard 查询只读；「同步最新推文」会调用现有 `x-authors` 管线入库，不直接改写评分或报告
+- 默认读取 `scripts/v3/data/finagent_monitor_v3.db`
+- 默认「最新情报」任务显示相关内容，不要求已生成 Signal 或达到60分；管理筛选仍可显式指定分数和形态
+- 四个任务入口：最新情报、重点博主最近相关观点、公司/产业研究、市场观点；卡片优先展示摘要、对象、作者时间和原文直达
+- 右侧直接阅读已采集正文，Trace 折叠；研究日期未知时明确标注；市场观点按主题对照，不将转载数量视为独立共识
+- 有用/无用/中性反馈通过显式同源 POST 保存；未评分原文使用独立 raw_feedback，不伪造 signal_id
+- 「博主管理」按 FinAgent List 已入库历史聚类，展示专业度拆分、画像、链路覆盖和补采建议；不把已入库范围误称为 X 全量发帖
+- 博主详情的「同步最新推文」按 `x-authors` 拉取近 72 小时、最多 100 条 / 3 页，后台入库后轮询任务状态并刷新画像
+
+### Dashboard 系统服务
+
+macOS 使用用户级 launchd 管理 Dashboard：
+
+```bash
+bash scripts/finagent-dashboard-service.sh install
+bash scripts/finagent-dashboard-service.sh status
+bash scripts/finagent-dashboard-service.sh restart
+bash scripts/finagent-dashboard-service.sh stop
+bash scripts/finagent-dashboard-service.sh uninstall
+```
+
+服务默认监听 `http://127.0.0.1:8766`，日志写入 `logs/finagent-dashboard*.log`，不需要 sudo。
+
+## launchd
+
+```bash
+cp references/com.nexalpha.finagent-monitor.v3.plist \
+  ~/Library/LaunchAgents/
+
+launchctl load ~/Library/LaunchAgents/com.nexalpha.finagent-monitor.v3.plist
+```
+
+## 归档说明
+
+2026-03-29 起，以下旧内容已归档到 `archives/legacy/20260329-v1-v2-cleanup/`：
+
+- v1/v2 监控脚本
+- 旧版 launchd 配置
+- v1 运行时状态文件和日志
+- 旧版配置文档
