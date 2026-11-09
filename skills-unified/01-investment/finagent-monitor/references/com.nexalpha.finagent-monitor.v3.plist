@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Replace @SKILL_DIR@ and @DATA_DIR@ with absolute paths before bootstrap. Inject secrets via the local runtime environment. -->
+    <!-- Replace @SKILL_DIR@, @DATA_DIR@, and @NODE_BIN@ with absolute paths before bootstrap. Inject secrets through the local runtime environment. -->
 	<key>Label</key>
 	<string>com.nexalpha.finagent-monitor.v3</string>
 	<key>ProgramArguments</key>
@@ -20,7 +20,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<string>@NODE_BIN@:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
 		<key>FINAGENT_SOURCES</key>
 		<string>x-list,x-search,x-authors,x-timeline</string>
 		<key>FINAGENT_LIST_ID</key>

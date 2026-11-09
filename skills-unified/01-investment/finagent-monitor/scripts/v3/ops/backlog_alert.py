@@ -17,12 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from finagent_monitor_v3.config import PipelineConfig
 from finagent_monitor_v3.storage import Repository
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pipeline backlog health check")
-    parser.add_argument("--db", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "finagent_monitor_v3.db")
+    parser.add_argument("--db", type=Path, default=PipelineConfig.from_env().db_path)
     parser.add_argument("--threshold", type=int, default=100)
     parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()

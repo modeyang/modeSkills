@@ -2,10 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/finagent-runtime-paths.sh"
 cd "$ROOT_DIR"
 
-DB_PATH="${FINAGENT_DB_PATH:-$ROOT_DIR/scripts/v3/data/finagent_monitor_v3.db}"
-REPORTS_DIR="${FINAGENT_REPORTS_DIR:-$ROOT_DIR/scripts/v3/reports}"
+DB_PATH="$FINAGENT_DB_PATH"
+REPORTS_DIR="$FINAGENT_REPORT_DIR"
 WINDOW_HOURS="${FINAGENT_ACCEPTANCE_WINDOW_HOURS:-72}"
 
 echo "[1/4] run unit regressions"

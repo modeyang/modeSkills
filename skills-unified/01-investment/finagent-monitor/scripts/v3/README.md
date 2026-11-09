@@ -109,7 +109,7 @@ FINAGENT_ENABLE_ENTITY_EXTRACTION=true \
 python3 scripts/finagent-monitor-v3.py --sources x-list --mode intraday
 ```
 
-The OpenAI-compatible client reads `scripts/.env` keys `LLM_API_KEY`,
+The OpenAI-compatible client reads `$HOME/.finagent/.env` keys `LLM_API_KEY`,
 `LLM_BASE_URL`, and `LLM_MODEL`; process environment variables override the file.
 
 This stage reuses `signal_entities` / `entity_extraction_state`, is bounded by
@@ -163,8 +163,8 @@ Feedback CLI:
 ```bash
 python3 scripts/finagent-feedback-v3.py add --signal-id 123 --label useful --note "manual confirmation"
 python3 scripts/finagent-feedback-v3.py summary --days 14
-python3 scripts/finagent-feedback-v3.py weights --days 30 --output scripts/v3/data/feedback_weights.json
-python3 scripts/finagent-feedback-v3.py show-weights --path scripts/v3/data/feedback_weights.json
+python3 scripts/finagent-feedback-v3.py weights --days 30
+python3 scripts/finagent-feedback-v3.py show-weights --path "$HOME/.finagent/feedback_weights.json"
 ```
 
 ## Ops
@@ -199,15 +199,12 @@ bash scripts/finagent-monitor-v3-healthcheck.sh
 Acceptance report (phase-4A/4B/4C/5/6 metrics):
 
 ```bash
-python3 scripts/v3/ops/acceptance_report.py \
-  --db-path scripts/v3/data/finagent_monitor_v3.db \
-  --reports-dir scripts/v3/reports \
-  --window-hours 72
+python3 scripts/v3/ops/acceptance_report.py --window-hours 72
 ```
 
 Outputs:
-- `scripts/v3/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.md`
-- `scripts/v3/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.json`
+- `$HOME/.finagent/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.md`
+- `$HOME/.finagent/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.json`
 
 LaunchAgent template:
 

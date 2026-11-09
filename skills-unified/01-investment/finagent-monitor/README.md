@@ -21,7 +21,7 @@ FINAGENT_WORKFLOW_DB=/path/to/isolated-workflow.db \
 python3 scripts/fact_signal_invest_analyzer.py --apply --json
 ```
 
-LLM 沿用现有 OpenAI-compatible 客户端，在 `scripts/.env` 配置；变量见 `.env.example`。网页请求不调用模型；生成报告时每轮最多补评估 5 条，受控回填默认最多 30 条。未配置模型、模型失败、正文不全、缺论证/条件时待审；原文摘录不会冒充完成摘要。研究日期只采原文明示信息，不用转发日期代替。
+LLM 沿用现有 OpenAI-compatible 客户端，在 `$HOME/.finagent/.env` 配置；变量见 `.env.example`。网页请求不调用模型；生成报告时每轮最多补评估 5 条，受控回填默认最多 30 条。未配置模型、模型失败、正文不全、缺论证/条件时待审；原文摘录不会冒充完成摘要。研究日期只采原文明示信息，不用转发日期代替。
 
 入库复用已安装 `investrag-workflow` 的状态机和账本，通过本地 `finagent-workflow-runner.py` 固定 KB 与 runtime 根，完整保存原文、核对已有 KB 身份、抽取、研究归档、知识比对、Signal/Memory 决定和日志。`FINAGENT_WORKFLOW_DIR` 可定位该已安装技能。`--apply` 的来源队列和失败重试不依赖旧 `/tmp` 游标；新源按 lookback 加入，已选中失败项不随窗口过期丢失。
 
@@ -86,16 +86,16 @@ bash scripts/finagent-monitor-v3-scheduler.sh auto
 本地观察台（投资讯息、分析复盘、博主管理与 Trace Detail；查询只读，博主页支持显式同步）：
 
 ```bash
-cd skills/finagent-monitor
+cd skills-unified/01-investment/finagent-monitor
 python3 dashboard/app.py
-# 或指定库：python3 dashboard/app.py --db-path scripts/v3/data/finagent_monitor_v3.db
+# 或指定库：python3 dashboard/app.py --db-path "$HOME/.finagent/finagent_monitor_v3.db"
 ```
 
 打开 `http://127.0.0.1:8766`。
 
 说明：
 - Dashboard 查询只读；「同步最新推文」会调用现有 `x-authors` 管线入库，不直接改写评分或报告
-- 默认读取 `scripts/v3/data/finagent_monitor_v3.db`
+- 默认读取 `$HOME/.finagent/finagent_monitor_v3.db`，报告位于 `$HOME/.finagent/reports/`
 - 默认「最新情报」任务显示相关内容，不要求已生成 Signal 或达到60分；管理筛选仍可显式指定分数和形态
 - 四个任务入口：最新情报、重点博主最近相关观点、公司/产业研究、市场观点；卡片优先展示摘要、对象、作者时间和原文直达
 - 右侧直接阅读已采集正文，Trace 折叠；研究日期未知时明确标注；市场观点按主题对照，不将转载数量视为独立共识

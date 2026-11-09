@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from finagent_monitor_v3.config import DEFAULT_DATA_DIR, DEFAULT_EXPORT_DIR, PipelineConfig, ensure_private_data_dir
 from finagent_monitor_v3.storage import Repository
 from finagent_monitor_v3.utils.time import cutoff_iso
 
@@ -47,6 +48,7 @@ def export_jsonl(repo: Repository, hours: int, output: Path) -> int:
     ).fetchall()
 
     count = 0
+    output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w") as f:
         for row in rows:
             record = {
@@ -68,11 +70,13 @@ def export_jsonl(repo: Repository, hours: int, output: Path) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export pipeline_events to JSONL")
-    parser.add_argument("--db", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "finagent_monitor_v3.db")
+    parser.add_argument("--db", type=Path, default=PipelineConfig.from_env().db_path)
     parser.add_argument("--hours", type=int, default=24, help="Export events from last N hours")
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "pipeline_events.jsonl")
+    parser.add_argument("--output", type=Path, default=DEFAULT_EXPORT_DIR / "pipeline_events.jsonl")
     args = parser.parse_args()
 
+    if DEFAULT_DATA_DIR in args.output.resolve().parents:
+        ensure_private_data_dir()
     repo = Repository(args.db)
     count = export_jsonl(repo, args.hours, args.output)
     print(f"Exported {count} events to {args.output} (last {args.hours}h)")

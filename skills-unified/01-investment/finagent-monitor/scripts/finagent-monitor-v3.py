@@ -106,13 +106,13 @@ def parse_args() -> argparse.Namespace:
         "--db-path",
         type=Path,
         default=None,
-        help="SQLite fact-store path (default: FINAGENT_DB_PATH or v3 data directory)",
+        help="SQLite fact-store path (default: FINAGENT_DB_PATH or ~/.finagent/finagent_monitor_v3.db)",
     )
     parser.add_argument(
         "--report-dir",
         type=Path,
         default=None,
-        help="Report directory (default: FINAGENT_REPORT_DIR or v3 reports directory)",
+        help="Report directory (default: FINAGENT_REPORT_DIR or ~/.finagent/reports)",
     )
     parser.add_argument("--min-signal-score", type=float, default=60.0)
     parser.add_argument("--packet-min-score", type=float, default=70.0)

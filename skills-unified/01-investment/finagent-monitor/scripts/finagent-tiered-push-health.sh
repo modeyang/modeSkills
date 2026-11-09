@@ -7,9 +7,10 @@
 #   3. 最近 24h 信号入库量是否正常（DB check）
 # 异常时发通知到 #Finagent-feed，正常时静默
 
-LOG_FILE="/tmp/finagent_tiered.log"
-LOG_PREFIX="/Users/yanggenxing/agent_knb/skills/finagent-monitor/logs"
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+LOG_FILE="$FINAGENT_LOG_DIR/finagent_tiered.log"
+DB="$FINAGENT_DB_PATH"
 
 ALERT_CHANNEL="#Finagent-feed"
 PLIST_NAME="com.nexalpha.finagent-tiered-push.plist"

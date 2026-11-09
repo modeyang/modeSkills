@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 
 def parse_args() -> argparse.Namespace:
-    root = Path(__file__).resolve().parents[2]
-    obs_dir = root / "logs" / "observation"
-    out_dir = root / "scripts" / "v3" / "reports" / "acceptance"
+    data_dir = Path.home() / ".finagent"
+    obs_dir = Path(os.getenv("FINAGENT_OBS_LOG_DIR", str(data_dir / "logs" / "observation"))).expanduser()
+    reports_dir = os.getenv("FINAGENT_REPORT_DIR", os.getenv("FINAGENT_REPORTS_DIR", str(data_dir / "reports")))
+    out_dir = Path(reports_dir).expanduser() / "acceptance"
     parser = argparse.ArgumentParser(description="Summarize 72h observation logs")
     parser.add_argument("--log-file", type=Path, default=None, help="JSONL from observe_72h.sh")
     parser.add_argument("--obs-dir", type=Path, default=obs_dir)

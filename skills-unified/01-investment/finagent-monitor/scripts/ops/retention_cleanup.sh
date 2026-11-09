@@ -2,9 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-LOG_DIR="${FINAGENT_LOG_DIR:-$ROOT_DIR/logs}"
-REPORTS_DIR="${FINAGENT_REPORTS_DIR:-$ROOT_DIR/scripts/v3/reports}"
-DB_PATH="${FINAGENT_DB_PATH:-$ROOT_DIR/scripts/v3/data/finagent_monitor_v3.db}"
+source "$ROOT_DIR/scripts/finagent-runtime-paths.sh"
+LOG_DIR="$FINAGENT_LOG_DIR"
+REPORTS_DIR="$FINAGENT_REPORT_DIR"
+DB_PATH="$FINAGENT_DB_PATH"
 
 LOG_RETENTION_DAYS="${FINAGENT_LOG_RETENTION_DAYS:-14}"
 REPORT_RETENTION_DAYS="${FINAGENT_REPORT_RETENTION_DAYS:-14}"

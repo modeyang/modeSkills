@@ -23,14 +23,17 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from investrag_workflow_bridge import validate_step
 from finagent_monitor_v3.analysis import content
 from finagent_monitor_v3.analysis.content_review import content_input
+from finagent_monitor_v3.config import DEFAULT_DATA_DIR, DEFAULT_DB_PATH, DEFAULT_WORKFLOW_DB_PATH
 
-DB_PATH = Path(os.environ.get("FINAGENT_DB_PATH", str(SCRIPT_DIR / "v3/data/finagent_monitor_v3.db"))).expanduser()
+DB_PATH = Path(os.environ.get("FINAGENT_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 INVESTRAG_BASE = Path(os.environ.get("INVESTRAG_ROOT", str(REPOSITORY_ROOT / "wiki"))).expanduser()
 WORKFLOW_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_DIR", str(Path.home() / ".hermes/skills/investment/investrag-workflow"))).expanduser()
 WORKFLOW_RUNNER = SCRIPT_DIR / "finagent-workflow-runner.py"
-WORKFLOW_DB = Path(os.environ.get("FINAGENT_WORKFLOW_DB", str(DB_PATH.with_name("finagent_research_workflow.db")))).expanduser()
-WORKFLOW_SOURCE_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_SOURCE_DIR", "/tmp/finagent-investrag-workflow")).expanduser()
+WORKFLOW_DB = Path(os.environ.get("FINAGENT_WORKFLOW_DB", str(DEFAULT_WORKFLOW_DB_PATH))).expanduser()
+WORKFLOW_SOURCE_DIR = Path(
+    os.environ.get("FINAGENT_WORKFLOW_SOURCE_DIR", str(DEFAULT_DATA_DIR / "exports" / "workflow-sources"))
+).expanduser()
 QUEUE_TABLE = "finagent_research_queue"
 
 

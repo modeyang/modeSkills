@@ -12,15 +12,14 @@ FinAgent 每日投资日报
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB = Path.home() / "agent_knb" / "skills" / "finagent-monitor" / "scripts" / "v3" / "data" / "finagent_monitor_v3.db"
-DB = DB.resolve()
-
-POOL_FILE = Path("/tmp/finagent_tiered_pool.txt")
+DB = Path(os.getenv("FINAGENT_DB_PATH", str(Path.home() / ".finagent" / "finagent_monitor_v3.db"))).expanduser()
+POOL_FILE = Path.home() / ".finagent" / "exports" / "tiered_pool.txt"
 
 PORTFOLIO_TICKERS = [
     "协创数据", "铜冠铜箔", "德福科技", "天通股份", "帝科股份",

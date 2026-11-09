@@ -2,9 +2,12 @@
 # finagent-report-push.sh
 # Watch for new FinAgent reports and push detailed summaries to #Finagent-feed
 
-REPORTS_DIR="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/reports"
-EXTRACT_SCRIPT="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/extract-report.py"
-STATE_FILE="/tmp/finagent_report_pushed.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+REPORTS_DIR="$FINAGENT_REPORT_DIR"
+EXTRACT_SCRIPT="$SCRIPT_DIR/extract-report.py"
+STATE_FILE="$FINAGENT_STATE_DIR/report_pushed.txt"
+mkdir -p "$REPORTS_DIR" "$FINAGENT_STATE_DIR"
 TARGET="#Finagent-feed"
 
 # Initialize state with already-seen files

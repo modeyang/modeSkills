@@ -3,24 +3,28 @@
 # 三层分发架构（单次执行版，由 launchd 每 10 分钟触发）
 #   主推送 (≥80分): #Finagent-feed
 #   快讯层 (60-80分): #investrag
-#   全量归档 (≥50分): /tmp/finagent_tiered_pool.txt → 日报输入
+#   全量归档 (≥50分): ~/.finagent/exports/tiered_pool.txt → 日报输入
 #
 # 复用 finagent-feed-push.sh 的状态文件（共享 cursor，避免重复推送）
 
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
-STATE_FILE="/tmp/finagent_feed_last_seen.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+DB="$FINAGENT_DB_PATH"
+STATE_FILE="$FINAGENT_STATE_DIR/feed_last_seen.txt"
+TIERED_LOG="$FINAGENT_LOG_DIR/finagent_tiered.log"
+mkdir -p "$FINAGENT_STATE_DIR" "$FINAGENT_LOG_DIR" "$FINAGENT_EXPORT_DIR"
 
 # slock: use PATH binary (launchd PATH includes /usr/local/bin:/opt/homebrew/bin)
-# env vars from launchd plist: SLOCK_AGENT_ID, SLOCK_API_KEY, SLOCK_SERVER_URL
-# If not set (e.g. manual run), fall back to current agent's slock + config
-if command -v slock &>/dev/null; then
-    SLOCK="slock"
-else
-    SLOCK="/Users/yanggenxing/.slock/agents/80f42f92-6cdb-4bc6-bfe4-1727eafe22b3/.slock/slock"
+# SLOCK credentials come from the local runtime environment, never this script.
+# If SLOCK_SERVER_URL is absent, load the user's local slock config below.
+if ! command -v slock &>/dev/null; then
+    echo "slock not found on PATH" >&2
+    exit 127
 fi
+SLOCK="slock"
 # Ensure SLOCK_SERVER_URL from config if not already in env
 if [ -z "$SLOCK_SERVER_URL" ]; then
-    source "/Users/yanggenxing/.slock/config" 2>/dev/null || true
+    source "$HOME/.slock/config" 2>/dev/null || true
 fi
 
 # 主推送阈值（高信息密度，强持仓映射）
@@ -32,7 +36,7 @@ POOL_THRESHOLD=50
 
 FLASH_TARGET="#investrag"
 MAIN_TARGET="#Finagent-feed"
-POOL_FILE="/tmp/finagent_tiered_pool.txt"
+POOL_FILE="$FINAGENT_EXPORT_DIR/tiered_pool.txt"
 
 # === 硬污染词（复用 feed-push 的 6 类体系）===
 FILTER_PATTERNS="翻车|AI荐股|段子|笑话|抖机灵|调侃|KTV|公主|整活|😂|🤣|😅|😭|🙃|🙈|💀|🤮|🥴|尽头"
@@ -105,7 +109,7 @@ LIMIT 50;
 " 2>/dev/null)
 
 if [ -z "$RESULTS" ]; then
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - no new signals, exiting." >> /tmp/finagent_tiered.log
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - no new signals, exiting." >> "$TIERED_LOG"
     exit 0
 fi
 
@@ -197,7 +201,7 @@ done <<< "$RESULTS"
 # Use temp file + atomic move to avoid partial writes
 TEMP_FILE="${STATE_FILE}.tmp"
 echo "$MAX_ID" > "$TEMP_FILE" && mv "$TEMP_FILE" "$STATE_FILE" || {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - FAIL: could not write state file" >> /tmp/finagent_tiered.log
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - FAIL: could not write state file" >> "$TIERED_LOG"
     exit 1
 }
 
@@ -223,14 +227,14 @@ ${FLASH_MSG}
 EOF
 fi
 
-echo "$(date '+%Y-%m-%d %H:%M:%S') - main:$MAIN_COUNT flash:$FLASH_COUNT" >> /tmp/finagent_tiered.log
+echo "$(date '+%Y-%m-%d %H:%M:%S') - main:$MAIN_COUNT flash:$FLASH_COUNT" >> "$TIERED_LOG"
 
 # === 下游触发：投资分析器 ===
 # 当有新信号进入 pipeline 时，触发投资分析（异步，不阻塞推送）
 # 仅在有新主推送或快讯时触发，避免空跑
-INVEST_ANALYZER="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/finagent-invest-analyze.sh"
+INVEST_ANALYZER="$SCRIPT_DIR/finagent-invest-analyze.sh"
 if [ -f "$INVEST_ANALYZER" ] && [ $((MAIN_COUNT + FLASH_COUNT)) -gt 0 ]; then
-    (bash "$INVEST_ANALYZER" --apply --push --investrag-push >> /tmp/finagent_invest_analyze_async.log 2>&1 &)
+    (bash "$INVEST_ANALYZER" --apply --push --investrag-push >> "$FINAGENT_LOG_DIR/finagent_invest_analyze_async.log" 2>&1 &)
 fi
 
 # End of single execution — launchd will re-trigger in 10 minutes

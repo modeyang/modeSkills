@@ -2,8 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
 V3_DIR="${SCRIPT_DIR}/v3"
-DB_PATH="${FINAGENT_DB_PATH:-${V3_DIR}/data/finagent_monitor_v3.db}"
+DB_PATH="$FINAGENT_DB_PATH"
 WINDOW_HOURS="${FINAGENT_HEALTH_WINDOW_HOURS:-24}"
 
 if [[ ! -f "$DB_PATH" ]]; then

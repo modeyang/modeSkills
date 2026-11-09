@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- 工作目录：`/Users/yanggenxing/agent_knb/skills/finagent-monitor`
+- 工作目录：`skills-unified/01-investment/finagent-monitor`
 - 分支：`main`
 - GitHub：`main` 已与 `origin/main` 同步
 - 关键提交：`c866865e feat(finagent): route investment signals through workflow`
@@ -48,7 +48,7 @@
 已完成：
 
 - A/B 级信号不再由 analyzer 直接写 `03_memory/signals`。
-- analyzer 通过 `/Users/yanggenxing/.hermes/skills/investment/investrag-workflow/scripts/run_workflow.py` 调用 Harness。
+- analyzer 通过 `$HOME/.hermes/skills/investment/investrag-workflow/scripts/run_workflow.py` 调用 Harness。
 - workflow adapter 负责 raw、source_index、extracted、evidence、signal 和 memory decision 的关联产物。
 - 保留 `fact_signal_id`、`event_key`、`source_refs`、`evidence_refs`、`expiry`、`trigger`、`invalid_if` 和验证状态。
 - workflow 失败时不推进 analyzer 状态游标。
@@ -108,8 +108,8 @@ git diff --check: passed
 - `.DS_Store`
 - `MEMORY.md`
 - `scripts/daily_news_brief.sh`
-- `scripts/v3/data/feedback_weights.json`
-- `scripts/v3/data/finagent_monitor_v3.db`
+- `$HOME/.finagent/feedback_weights.json`
+- `$HOME/.finagent/finagent_monitor_v3.db`
 - `.workbuddy-ai/`
 
 不要提交生产 SQLite、个人 MEMORY、`.DS_Store`、运行时目录或 `.workbuddy-ai/`。

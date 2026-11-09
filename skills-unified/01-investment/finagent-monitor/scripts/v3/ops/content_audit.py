@@ -29,7 +29,7 @@ from finagent_monitor_v3.config import PipelineConfig
 from finagent_monitor_v3.models import SourcePost
 from finagent_monitor_v3.storage import Repository
 
-DEFAULT_DB = V3_DIR / "data" / "finagent_monitor_v3.db"
+DEFAULT_DB = PipelineConfig.from_env().db_path
 
 
 def preflight(db_path: Path, ocr_languages: str) -> dict[str, Any]:

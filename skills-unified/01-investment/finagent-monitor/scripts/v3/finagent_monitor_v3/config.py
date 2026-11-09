@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
-import os
 
 
-DEFAULT_BASE_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_DB_PATH = DEFAULT_BASE_DIR / "data" / "finagent_monitor_v3.db"
-DEFAULT_REPORT_DIR = DEFAULT_BASE_DIR / "reports"
-DEFAULT_PORTFOLIO_PATH = DEFAULT_BASE_DIR / "data" / "portfolio.sample.json"
-DEFAULT_FEEDBACK_WEIGHTS_PATH = DEFAULT_BASE_DIR / "data" / "feedback_weights.json"
+DEFAULT_DATA_DIR = Path.home() / ".finagent"
+DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "finagent_monitor_v3.db"
+DEFAULT_WORKFLOW_DB_PATH = DEFAULT_DATA_DIR / "finagent_research_workflow.db"
+DEFAULT_REPORT_DIR = DEFAULT_DATA_DIR / "reports"
+DEFAULT_LOG_DIR = DEFAULT_DATA_DIR / "logs"
+DEFAULT_ARCHIVE_DIR = DEFAULT_DATA_DIR / "archives"
+DEFAULT_EXPORT_DIR = DEFAULT_DATA_DIR / "exports"
+SAMPLE_PORTFOLIO_PATH = Path(__file__).resolve().parents[1] / "data" / "portfolio.sample.json"
+USER_PORTFOLIO_PATH = DEFAULT_DATA_DIR / "portfolio.json"
+DEFAULT_PORTFOLIO_PATH = USER_PORTFOLIO_PATH if USER_PORTFOLIO_PATH.is_file() else SAMPLE_PORTFOLIO_PATH
+DEFAULT_FEEDBACK_WEIGHTS_PATH = DEFAULT_DATA_DIR / "feedback_weights.json"
+
+
+def ensure_private_data_dir() -> None:
+    DEFAULT_DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    DEFAULT_DATA_DIR.chmod(0o700)
 
 
 @dataclass(slots=True)
@@ -76,9 +87,11 @@ class PipelineConfig:
     entity_extraction_genre: str | None = None
 
     @classmethod
-    def from_env(cls) -> "PipelineConfig":
+    def from_env(cls) -> PipelineConfig:
         db_path = Path(os.getenv("FINAGENT_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
-        report_dir = Path(os.getenv("FINAGENT_REPORT_DIR", str(DEFAULT_REPORT_DIR))).expanduser()
+        report_dir = Path(
+            os.getenv("FINAGENT_REPORT_DIR", os.getenv("FINAGENT_REPORTS_DIR", str(DEFAULT_REPORT_DIR)))
+        ).expanduser()
         list_id = os.getenv("FINAGENT_LIST_ID", "2002410599381393796")
         cookie_source = os.getenv("FINAGENT_COOKIE_SOURCE", "chrome")
         auth_token = os.getenv("FINAGENT_AUTH_TOKEN", "").strip() or None
@@ -217,6 +230,13 @@ class PipelineConfig:
         )
 
     def ensure_dirs(self) -> None:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.report_dir.mkdir(parents=True, exist_ok=True)
-        self.feedback_weights_path.parent.mkdir(parents=True, exist_ok=True)
+        directories = (self.db_path.parent, self.report_dir, self.feedback_weights_path.parent)
+        uses_default_root = any(
+            path == DEFAULT_DATA_DIR or DEFAULT_DATA_DIR in path.parents for path in directories
+        )
+        if uses_default_root:
+            ensure_private_data_dir()
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if directory == DEFAULT_DATA_DIR or DEFAULT_DATA_DIR in directory.parents:
+                directory.chmod(0o700)

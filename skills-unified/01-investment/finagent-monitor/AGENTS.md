@@ -58,25 +58,22 @@ finagent-monitor/
 │   ├── finagent-*-push*.sh             # 飞书推送链路
 │   └── v3/
 │       ├── finagent_monitor_v3/        # 核心 Python 包
-│       ├── data/finagent_monitor_v3.db # 生产 fact-store（默认）
 │       ├── data/portfolio.sample.json  # 持仓 overlay 样例
-│       ├── reports/                    # 报告输出（体量大，勿整库提交）
 │       └── tests/
 ├── dashboard/                # 观察台；查询只读，博主页可显式触发同步
-├── references/               # launchd plist + 配置说明
-├── logs/                     # 运行日志
-├── data/                     # 预留
-└── archives/                 # 旧库/legacy，勿当生产写入口
+└── references/               # launchd plist templates + 配置说明
+
+运行时数据库、反馈权重、报告、日志、导出与归档统一放在 `$HOME/.finagent/`（目录权限 `0700`）。
 ```
 
 | 路径                                       | 可写？       | 说明                                 |
 | ---------------------------------------- | --------- | ---------------------------------- |
 | `scripts/v3/finagent_monitor_v3/**`      | ✅ 代码改动主战场 | adapter / scoring / reports        |
-| `scripts/v3/data/finagent_monitor_v3.db` | ⚠️ 生产库    | 勿随意 `rm`；实验用独立 `FINAGENT_DB_PATH`  |
-| `scripts/v3/reports/`                    | ✅ 运行生成    | 体量大；清理走 `ops/retention_cleanup.sh` |
-| `scripts/v3/data/agent_verify_*/`        | ✅ 验证夹具    | 可留作回归样本                            |
-| `logs/`                                  | ✅ 自动写     | 勿手改当状态机                            |
-| `archives/`                              | ❌ 只读归档    | v1/v2 与旧 db                        |
+| `scripts/v3/data/portfolio.sample.json`  | ❌ 示例模板   | 可提交；不得放入真实持仓或运行态数据             |
+| `$HOME/.finagent/finagent_monitor_v3.db` | ⚠️ 生产库    | 勿随意 `rm`；实验用独立 `FINAGENT_DB_PATH`  |
+| `$HOME/.finagent/reports/`               | ✅ 运行生成    | 体量大；清理走 `ops/retention_cleanup.sh` |
+| `$HOME/.finagent/logs/`                  | ✅ 自动写     | 勿手改当状态机                            |
+| `$HOME/.finagent/archives/`              | ❌ 只读归档    | 归档和恢复依据                           |
 | `dashboard/`                             | ✅ 受控 UI   | 查询只读；仅博主同步按钮通过现有 x-authors 管线写入 fact-store |
 
 30 分钟 `com.nexalpha.finagent-monitor.v3-ingest` 只负责入库，必须通过 `--no-report` 禁止生成盘中 Markdown；盘中报告使用增量水位线，非新增或非事件更新不得重复展示。
@@ -151,10 +148,10 @@ finagent-monitor/
 工作目录约定：
 
 ```bash
-cd /Users/yanggenxing/agent_knb/skills/finagent-monitor
+cd skills-unified/01-investment/finagent-monitor
 ```
 
-PATH 需能找到 `bird` / `opencli`（调度已拼 nvm node 路径）。opencli 需已 login：`opencli twitter whoami`。
+PATH 需能找到 `bird` / `opencli`（launchd 模板安装时注入当前 Node bin 路径）。opencli 需已 login：`opencli twitter whoami`。
 
 ---
 

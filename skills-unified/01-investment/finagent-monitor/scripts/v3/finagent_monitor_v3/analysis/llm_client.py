@@ -19,7 +19,7 @@ DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "qwen-plus"
 DEFAULT_TIMEOUT_SEC = 60.0
 DEFAULT_MAX_RETRIES = 2
-DEFAULT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+DEFAULT_ENV_FILE = Path.home() / ".finagent" / ".env"
 
 
 class LLMNotConfiguredError(RuntimeError):

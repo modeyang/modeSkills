@@ -4,11 +4,17 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+V3_DIR = Path(__file__).resolve().parents[1]
+if str(V3_DIR) not in sys.path:
+    sys.path.insert(0, str(V3_DIR))
+
+from finagent_monitor_v3.config import DEFAULT_DATA_DIR, PipelineConfig, ensure_private_data_dir
 
 UTC = timezone.utc
 
@@ -21,11 +27,12 @@ class ReportArtifacts:
 
 
 def parse_args() -> argparse.Namespace:
-    this_file = Path(__file__).resolve()
-    v3_dir = this_file.parents[1]
-    default_db = v3_dir / "data" / "finagent_monitor_v3.db"
-    default_reports_dir = v3_dir / "reports"
+    config = PipelineConfig.from_env()
+    default_db = config.db_path
+    default_reports_dir = config.report_dir
     default_output_dir = default_reports_dir / "acceptance"
+    if DEFAULT_DATA_DIR in default_output_dir.parents:
+        ensure_private_data_dir()
 
     parser = argparse.ArgumentParser(
         description="Generate FinAgent v3 acceptance report (Markdown + JSON)."
