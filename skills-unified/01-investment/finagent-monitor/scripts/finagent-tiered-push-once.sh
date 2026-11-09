@@ -17,11 +17,16 @@ mkdir -p "$FINAGENT_STATE_DIR" "$FINAGENT_LOG_DIR" "$FINAGENT_EXPORT_DIR"
 # slock: use PATH binary (launchd PATH includes /usr/local/bin:/opt/homebrew/bin)
 # SLOCK credentials come from the local runtime environment, never this script.
 # If SLOCK_SERVER_URL is absent, load the user's local slock config below.
-if ! command -v slock &>/dev/null; then
-    echo "slock not found on PATH" >&2
+if [ -z "$SLOCK" ]; then
+    SLOCK="${FINAGENT_SLOCK_BIN:-$(command -v slock || true)}"
+fi
+if [ -z "$SLOCK" ]; then
+    SLOCK="$(ls -t "$HOME"/.slock/cli-transport/*/*/slock 2>/dev/null | head -1)"
+fi
+if [ -z "$SLOCK" ]; then
+    echo "slock binary not found" >&2
     exit 127
 fi
-SLOCK="slock"
 # Ensure SLOCK_SERVER_URL from config if not already in env
 if [ -z "$SLOCK_SERVER_URL" ]; then
     source "$HOME/.slock/config" 2>/dev/null || true
