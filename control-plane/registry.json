@@ -63,7 +63,7 @@
         "display_name": "finagent-monitor",
         "skill_name": "finagent-monitor"
       },
-      "metadata_hash": "sha256:82baa513962b3ae64b6db8b9eacc12062cebd9db0dbd23c13f4bd99b0c25aacf",
+      "metadata_hash": "sha256:275590fef064b4ddf0a7211a89958b56c88d2b38da2d6cfb13f7ebd88ad9a918",
       "source": {
         "path": "skills-unified/01-investment/finagent-monitor/SKILL.md",
         "type": "local"
