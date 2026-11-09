@@ -6,10 +6,9 @@ import subprocess
 import sys
 import tarfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 ARCHIVER = ROOT_DIR / "scripts" / "ops" / "archive_old_posts.py"
@@ -28,7 +27,7 @@ FACT_TABLES = (
 )
 class ArchiveOldPostsCliTest(unittest.TestCase):
     def _seed_database(self, path: Path) -> tuple[int, int]:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         old_created = (now - timedelta(days=61)).isoformat(timespec="seconds")
         recent_created = (now - timedelta(days=59)).isoformat(timespec="seconds")
         old_fetched = now.isoformat(timespec="seconds")
@@ -231,7 +230,10 @@ SELECT 'signal_entities', count(*) FROM signal_entities
                     conn.execute("SELECT representative_raw_event_id FROM events WHERE event_key='shared'").fetchone()[0],
                     recent_id,
                 )
-                self.assertEqual(conn.execute("SELECT event_key FROM report_event_state").fetchall(), [("shared",)])
+                self.assertEqual(
+                    conn.execute("SELECT event_key FROM report_event_state ORDER BY event_key").fetchall(),
+                    [("expired-only",), ("shared",)],
+                )
                 self.assertEqual(conn.execute("SELECT count(*) FROM source_cursors").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT count(*) FROM report_watermarks").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT count(*) FROM author_timeline_sync_state").fetchone()[0], 1)

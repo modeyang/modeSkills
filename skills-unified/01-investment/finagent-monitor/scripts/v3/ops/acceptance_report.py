@@ -14,7 +14,11 @@ V3_DIR = Path(__file__).resolve().parents[1]
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.config import DEFAULT_DATA_DIR, PipelineConfig, ensure_private_data_dir
+from finagent_monitor_v3.config import (
+    DEFAULT_DATA_DIR,
+    PipelineConfig,
+    ensure_private_data_dir,
+)
 
 UTC = timezone.utc
 

@@ -4,17 +4,21 @@ import argparse
 import json
 import mimetypes
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from wsgiref.simple_server import make_server
 
 try:
-    from .blogger_profiles import blogger_exists, fetch_blogger_profile, fetch_blogger_profiles
+    from .blogger_profiles import (
+        blogger_exists,
+        fetch_blogger_profile,
+        fetch_blogger_profiles,
+    )
     from .queries import (
         fetch_authors,
         fetch_event_clusters,
@@ -28,7 +32,11 @@ try:
         fetch_trace_detail,
     )
 except ImportError:
-    from blogger_profiles import blogger_exists, fetch_blogger_profile, fetch_blogger_profiles  # noqa: F401
+    from blogger_profiles import (  # noqa: F401
+        blogger_exists,
+        fetch_blogger_profile,
+        fetch_blogger_profiles,
+    )
     from queries import (  # noqa: F401
         fetch_authors,
         fetch_event_clusters,

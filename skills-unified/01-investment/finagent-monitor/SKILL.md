@@ -52,7 +52,7 @@ description: >
 ### 1) ingest（全通道入库）
 
 ```bash
-cd skills/finagent-monitor
+cd skills-unified/01-investment/finagent-monitor
 python3 scripts/finagent-monitor-v3.py \
   --sources x-list,x-search,x-authors,x-timeline \
   --x-search-queries "AI算力,PCB,半导体设备" \

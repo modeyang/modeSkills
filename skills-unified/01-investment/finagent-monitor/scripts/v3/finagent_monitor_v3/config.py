@@ -4,7 +4,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-
 DEFAULT_DATA_DIR = Path.home() / ".finagent"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "finagent_monitor_v3.db"
 DEFAULT_WORKFLOW_DB_PATH = DEFAULT_DATA_DIR / "finagent_research_workflow.db"

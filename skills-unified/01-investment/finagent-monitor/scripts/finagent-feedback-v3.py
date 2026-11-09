@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -12,13 +12,13 @@ V3_DIR = ROOT_DIR / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.config import (
+from finagent_monitor_v3.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_DATA_DIR,
     DEFAULT_DB_PATH,
     DEFAULT_FEEDBACK_WEIGHTS_PATH,
     ensure_private_data_dir,
 )
-from finagent_monitor_v3.feedback.service import (
+from finagent_monitor_v3.feedback.service import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     add_feedback,
     build_feedback_weights,
     load_feedback_weights,

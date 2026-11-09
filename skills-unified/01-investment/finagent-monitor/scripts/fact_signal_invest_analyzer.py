@@ -7,27 +7,32 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
+from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR / "v3"))
 sys.path.insert(0, str(SCRIPT_DIR))
-from investrag_workflow_bridge import validate_step
-from finagent_monitor_v3.analysis import content
-from finagent_monitor_v3.analysis.content_review import content_input
-from finagent_monitor_v3.config import DEFAULT_DATA_DIR, DEFAULT_DB_PATH, DEFAULT_WORKFLOW_DB_PATH
+from finagent_monitor_v3.analysis import content  # noqa: E402  # pyright: ignore[reportMissingImports]
+from finagent_monitor_v3.analysis.content_review import content_input  # noqa: E402  # pyright: ignore[reportMissingImports]
+from finagent_monitor_v3.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    DEFAULT_DATA_DIR,
+    DEFAULT_DB_PATH,
+    DEFAULT_WORKFLOW_DB_PATH,
+)
+from investrag_workflow_bridge import validate_step  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 DB_PATH = Path(os.environ.get("FINAGENT_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-INVESTRAG_BASE = Path(os.environ.get("INVESTRAG_ROOT", str(REPOSITORY_ROOT / "wiki"))).expanduser()
+INVESTRAG_BASE = Path(
+    os.environ.get("INVESTRAG_ROOT", str(Path.home() / "INVESTRAG"))
+).expanduser()
 WORKFLOW_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_DIR", str(Path.home() / ".hermes/skills/investment/investrag-workflow"))).expanduser()
 WORKFLOW_RUNNER = SCRIPT_DIR / "finagent-workflow-runner.py"
 WORKFLOW_DB = Path(os.environ.get("FINAGENT_WORKFLOW_DB", str(DEFAULT_WORKFLOW_DB_PATH))).expanduser()
@@ -55,12 +60,14 @@ def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12,
     try:
         if persist:
             _ensure_queue(conn)
+            # pi-lens-ignore: python-sql-injection
             conn.execute(f"""INSERT OR IGNORE INTO {QUEUE_TABLE}(raw_event_id,signal_id,status,updated_at)
                 SELECT raw_event_id,MIN(id),'pending',CURRENT_TIMESTAMP FROM fact_signals
                 WHERE id>? AND julianday(generated_at)>=julianday('now',?) GROUP BY raw_event_id""",
                 (last_id, f"-{lookback_hours} hours"))
             conn.commit()
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='content_assessments'").fetchone():
+                # pi-lens-ignore: python-sql-injection
                 conn.execute(f"""UPDATE {QUEUE_TABLE} SET status='pending',updated_at=CURRENT_TIMESTAMP
                     WHERE status='rejected' AND EXISTS(SELECT 1 FROM content_assessments ca
                       WHERE ca.raw_event_id={QUEUE_TABLE}.raw_event_id AND json_valid(ca.assessment_json)
@@ -75,6 +82,7 @@ def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12,
         else:
             queue_join, where = "", "fs.id>? AND julianday(fs.generated_at)>=julianday('now',?)"
             order, extra, params = "fs.id DESC", "NULL AS workflow_run_id", (last_id, f"-{lookback_hours} hours")
+        # pi-lens-ignore: python-sql-injection
         rows = conn.execute(f"""SELECT fs.id AS signal_id,fs.raw_event_id,fs.event_key,fs.score,fs.confidence,
             np.canonical_text,np.links_json,re.author_username,re.author_name,re.source_post_id,re.source,
             re.created_at AS post_created_at,re.raw_json,ce.video_meta_json,ce.link_meta_json,{extra}
@@ -92,6 +100,7 @@ def update_queue(db_path: Path, raw_event_id: int, status: str, *, error: str = 
         raise ValueError("invalid research queue status")
     with closing(sqlite3.connect(db_path)) as conn, conn:
         _ensure_queue(conn)
+        # pi-lens-ignore: python-sql-injection
         conn.execute(f"""UPDATE {QUEUE_TABLE} SET status=?,attempts=attempts+1,last_error=?,
             workflow_run_id=COALESCE(NULLIF(?,''),workflow_run_id),updated_at=CURRENT_TIMESTAMP WHERE raw_event_id=?""",
             (status, error[:1000], run_id, raw_event_id))

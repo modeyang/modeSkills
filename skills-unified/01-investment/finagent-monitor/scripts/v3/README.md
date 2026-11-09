@@ -260,7 +260,7 @@ python3 -m unittest discover -s scripts/v3/tests -p "test_*.py"
 Run the local content dashboard (queries are read-only; feedback and blogger sync are explicit actions):
 
 ```bash
-# from agent_knb repo root
+# from the modeSkills repository root
 python3 dashboard/app.py
 ```
 

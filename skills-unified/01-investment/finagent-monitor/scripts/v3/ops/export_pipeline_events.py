@@ -28,7 +28,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from finagent_monitor_v3.config import DEFAULT_DATA_DIR, DEFAULT_EXPORT_DIR, PipelineConfig, ensure_private_data_dir
+from finagent_monitor_v3.config import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_EXPORT_DIR,
+    PipelineConfig,
+    ensure_private_data_dir,
+)
 from finagent_monitor_v3.storage import Repository
 from finagent_monitor_v3.utils.time import cutoff_iso
 

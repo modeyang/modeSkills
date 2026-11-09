@@ -34,14 +34,14 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 V3_DIR = Path(__file__).resolve().parents[1] / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.config import (
+from finagent_monitor_v3.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_ARCHIVE_DIR,
     DEFAULT_DATA_DIR,
     DEFAULT_DB_PATH,
@@ -74,10 +74,10 @@ DELETE_ORDER = [t for t in TABLES if t != "raw_events"] + ["raw_events"]
 # Preserve retry state while retaining the old raw_event reference in the archive.
 ARCHIVE_ONLY = {"dead_letter_queue": f"raw_event_id IN ({OLD_IDS})"}
 
-# Keyed by event_key, so they need explicit orphan cleanup instead of a cascade.
+# Keyed by event_key, so orphan events need explicit cleanup instead of a cascade.
+# report_event_state is control state: keep it even when its event is pruned.
 POST_DELETE = {
     "events": "event_key NOT IN (SELECT event_key FROM event_members)",
-    "report_event_state": "event_key NOT IN (SELECT event_key FROM events)",
 }
 
 ALLOWED = frozenset(TABLES) | frozenset(ARCHIVE_ONLY) | frozenset(POST_DELETE)
@@ -122,9 +122,19 @@ def estimate_table_bytes(
 
 
 def ensure_dead_letter_queue_retains_state(conn: sqlite3.Connection) -> None:
+    expected_columns = {
+        "id", "raw_event_id", "source", "source_post_id", "step", "error_text",
+        "error_type", "payload_json", "retry_count", "max_retries", "status",
+        "created_at", "updated_at",
+    }
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(dead_letter_queue)")}
+    if columns != expected_columns:
+        raise RuntimeError(
+            "dead_letter_queue schema changed; update the retention migration before applying"
+        )
     foreign_keys = conn.execute("PRAGMA foreign_key_list(dead_letter_queue)").fetchall()
     raw_event_fk = next((row for row in foreign_keys if row[2] == "raw_events" and row[3] == "raw_event_id"), None)
-    if raw_event_fk is None or str(raw_event_fk[6]).upper() == "SET NULL":
+    if raw_event_fk is not None and str(raw_event_fk[6]).upper() == "SET NULL":
         return
 
     conn.execute(
@@ -191,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.db.is_file():
         sys.exit(f"[FAIL] db not found: {args.db}")
 
-    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=args.days)
+    cutoff_dt = datetime.now(UTC) - timedelta(days=args.days)
     CUTOFF = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
     params = {"cutoff": CUTOFF}
     db_uri = args.db.resolve().as_uri() + ("" if args.apply else "?mode=ro")
@@ -247,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             (tmp_dir / "manifest.json").write_text(
                 json.dumps(
                     {
-                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "created_at": datetime.now(UTC).isoformat(),
                         "source_db": str(args.db),
                         "size_before_bytes": size_before,
                         "page_count_before": pages_before,
