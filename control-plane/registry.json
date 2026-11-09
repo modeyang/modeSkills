@@ -55,6 +55,24 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/finagent-monitor",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "finagent-monitor",
+        "skill_name": "finagent-monitor"
+      },
+      "metadata_hash": "sha256:d6a10f5034c37ce316e2d925c24d7d9c3f473afea3964b7e017298854043a01e",
+      "source": {
+        "path": "skills-unified/01-investment/finagent-monitor/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
       "id": "mode/invest-master",
       "kind": "skill",
       "load_policy": "on_demand",

@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### finagent-monitor — 迁移、运行态外置与事实库瘦身 ([规格 #69](https://github.com/modeyang/modeSkills/issues/69), [T1 #70](https://github.com/modeyang/modeSkills/issues/70), [T2 #71](https://github.com/modeyang/modeSkills/issues/71), [T3 #72](https://github.com/modeyang/modeSkills/issues/72), [T4 #73](https://github.com/modeyang/modeSkills/issues/73), [PR #74](https://github.com/modeyang/modeSkills/pull/74))
+
+- **需求与实现**：将 `finagent-monitor` 作为 `01-investment` 正式技能迁入，只导入源码、文档、测试与模板；所有运行时数据库、反馈权重、报告、日志、导出与归档统一迁到 `$HOME/.finagent`（`0700`），保留 `FINAGENT_DB_PATH`、`FINAGENT_WORKFLOW_DB`、`FINAGENT_REPORT_DIR` 等显式覆盖。事实库归档工具默认保留 60 天，先导出并校验 JSONL，再在单事务内删除、清理孤儿事件、修复代表帖引用并 `VACUUM`；同时扩展事实子表覆盖，并将死信队列外键改为 `ON DELETE SET NULL` 以保留重试状态。治理侧登记 `mode/finagent-monitor`（`active`、`first_party`、`on_demand`、`01-investment`），不加入全局 profile，刷新 lockfile。
+- **验证**：技能 V3 测试 83 项、Dashboard 54 项、脚本 12 项（2 项因未安装 INVESTRAG harness 跳过）、根 CLI 2 项通过；新增 CLI 路径隔离测试验证默认 `~/.finagent`、显式覆盖和目录权限，新增归档 CLI 测试验证 dry-run、归档校验、控制态保留、死信保留、外键检查、体积下降和事务回滚。`registry validate` 0 error（保留既有 `quant-stock-selection` 未登记 warning），`lock check` 0 diff。生产迁移后 `PRAGMA integrity_check=ok`、`foreign_key_check` 为空；Dashboard `/api/health` 200，Python 3.11/3.14 `--no-report` 探针成功；保留 57,538 帖，删除 10,670 帖及其事实链，库 1,404 MB → 1,222 MB。
+- **限制**：源仓库历史 DB blob 仍在 `.git`，历史重写不在本次范围；删除窗口丢失 `UNIQUE(source, source_post_id)` 去重标记，重扫同一窗口可能重新插入；当前部署仍指向集成 worktree，PR 合入 `main` 后需把全局软链与 launchd 路径改指主工作区；三个既有退出 127 任务和 `.skillclaw` 陈旧副本未修；未处理本机 Python 3.14 与调度 3.11 的兼容性差异。
+
 ### agent-archive — 评审修复 ([规格 #57](https://github.com/modeyang/modeSkills/issues/57), [Qoder #64](https://github.com/modeyang/modeSkills/issues/64))
 
 - **需求与实现**：修复 JSON 凭据脱敏、Grok Bot blob 越界符号链接、MemHub 无效创建时间回退、Qoder 消息锚点、重复 SIGTERM 清理及 native 层名称一致性。
