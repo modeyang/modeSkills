@@ -145,6 +145,24 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/quant-stock-selection",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "quant-stock-selection",
+        "skill_name": "quant-stock-selection"
+      },
+      "metadata_hash": "sha256:f21a1695d1163d3b519b1ef5d3876acdb718200cfc2228bb41fe3ad3ab500faa",
+      "source": {
+        "path": "skills-unified/01-investment/quant-stock-selection",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local"
+    },
+    {
       "id": "mode/to-ontology",
       "kind": "skill",
       "load_policy": "on_demand",
