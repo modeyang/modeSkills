@@ -1,0 +1,9 @@
+[project]
+name = "git-task-sync"
+version = "1.0.0"
+description = "Manifest-driven Git task synchronization"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false

@@ -99,9 +99,11 @@ def main():
     if not branch or run("git", "check-ref-format", "--branch", branch).returncode:
         raise ValueError("Default branch unavailable or invalid; provide --default-branch")
     steering = "AGENTS.md" if (root / "AGENTS.md").exists() or (root / "AGENTS.md").is_symlink() else "CLAUDE.md" if (root / "CLAUDE.md").exists() or (root / "CLAUDE.md").is_symlink() else "AGENTS.md"
-    paths = list(DOCS) + ["GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "docs/adr/README.md", "docs/adr/0001-record-architecture-decisions.md", steering, ".gitlab-ci.yml"]
+    paths = list(DOCS) + ["CHANGELOGS.md", "GLOSSARY.md", "GLOSSARY-MAP.md", "docs/adr", "docs/adr/README.md", "docs/adr/0001-record-architecture-decisions.md", steering, ".gitlab-ci.yml"]
     for path in paths:
-        safe(root, path)
+        destination = safe(root, path)
+        if path == "CHANGELOGS.md" and destination.exists() and not destination.is_file():
+            raise ValueError("CHANGELOGS.md is not a regular file")
     print(f"GitLab: {host}/{project}; default branch: {branch}; {version.stdout.strip()}")
     print("CI configuration: " + ("present" if (root / ".gitlab-ci.yml").is_file() else "absent; pipeline not verified"))
     if not args.skip_labels:
@@ -129,6 +131,15 @@ def main():
         text = (TEMPLATES / source).read_text().replace("<default-branch>", branch)
         path.write_text(text)
         print(f"Created {dest}")
+    changelog = safe(root, "CHANGELOGS.md")
+    if changelog.exists():
+        print("Preserved CHANGELOGS.md")
+    else:
+        changelog.write_text(
+            "# CHANGELOGS\n\n"
+            "Record concise dated task changes before each task commit.\n"
+        )
+        print("Created CHANGELOGS.md")
     if not (root / "GLOSSARY.md").exists() and not (root / "GLOSSARY-MAP.md").exists():
         (root / "GLOSSARY.md").write_text((TEMPLATES / "GLOSSARY.template.md").read_text())
     adr = root / "docs/adr"

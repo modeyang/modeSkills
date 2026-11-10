@@ -1,5 +1,5 @@
 {
-  "hash": "f0371ff4db2e44d1622bb2d254839b8282e1c082536c93f0d6d2287fbbc5a58f",
+  "hash": "6b46f91a1447ac1186d49f4b2b8acc68060103befbdb2d9cf5c9f5da528d42b6",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,8 +36,8 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "a676025caf0dca09b867bf5ffbd6b6a3bdb37446d600e9caaf20848e07ea5474",
-      "selected_count": 3,
+      "hash": "aa5f1ae298ecbab255743d37f6cc27fa8774d35b49c664ad6df489e3c7769f76",
+      "selected_count": 4,
       "skills": [
         {
           "active_core": true,
@@ -52,12 +52,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41",
+          "hash": "bf6a7a662092d4882c00f6068b83a41f3144d4da6be258108b8d08520d2aa31c",
           "id": "mode/setup-glab-env",
           "install_name": "setup-glab-env",
           "path": "skills-unified/06-utilities/setup-glab-env",
-          "token_estimate": 350,
-          "tree_sha256": "e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41"
+          "token_estimate": 386,
+          "tree_sha256": "bf6a7a662092d4882c00f6068b83a41f3144d4da6be258108b8d08520d2aa31c"
         },
         {
           "active_core": false,
@@ -68,13 +68,23 @@
           "path": "skills-unified/03-agent-framework/agent-archive",
           "token_estimate": 463,
           "tree_sha256": "849290f835c6c854018e43bd8f666ff89a7c0f5b5561c02459367d6af92a582d"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23",
+          "id": "mode/git-task-sync",
+          "install_name": "git-task-sync",
+          "path": "skills-unified/06-utilities/git-task-sync",
+          "token_estimate": 2791,
+          "tree_sha256": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23"
         }
       ],
-      "total_tokens": 858
+      "total_tokens": 3685
     },
     "project/modeskills": {
-      "hash": "a47fcff3e667d997040086a8a9a29276823a3ed777773c71f26fbee70a16e2cd",
-      "selected_count": 4,
+      "hash": "515e23a0461ebb297eba410313bbe72c1ab170993c7165dcc3ffd317f56f6139",
+      "selected_count": 5,
       "skills": [
         {
           "active_core": true,
@@ -115,11 +125,21 @@
           "path": "skills-unified/01-investment/a-share-stock-dossier",
           "token_estimate": 1099,
           "tree_sha256": "d33d8e23ab56721a8603fed18f27e2bc9a0434c379ef61f593b20a65896126c6"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23",
+          "id": "mode/git-task-sync",
+          "install_name": "git-task-sync",
+          "path": "skills-unified/06-utilities/git-task-sync",
+          "token_estimate": 2791,
+          "tree_sha256": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23"
         }
       ],
-      "total_tokens": 3001
+      "total_tokens": 5792
     }
   },
-  "registry_hash": "9a0a120b1bf484b61dcd54813371305927371c84abdab4167862c0e474491bb6",
+  "registry_hash": "e22751ab5eb1736d4d9c1bf11f0ed4d9f899b589de872458fd3ae1a21f73d897",
   "version": 1
 }
