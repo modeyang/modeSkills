@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Validate an agent-prepared review and write it to a private knowledge base."""
+"""Validate an agent-prepared review and write it to a private knowledge base.
+
+Decoupled holdings architecture: Holdings are queried dynamically from portfolio-sync
+(SQLite/Supabase); invest-review only writes research artifacts:
+  - trades.md
+  - trade_review.md
+"""
 import argparse
 import datetime as dt
-import io
 import json
 import math
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 SHANGHAI = dt.timezone(dt.timedelta(hours=8))
-NAMES = ('holdings.md', 'holdings.json', 'trades.md', 'trade_review.md')
+NAMES = ('trades.md', 'trade_review.md')
 
 
 def date_value(value):
@@ -39,6 +43,10 @@ def evidence_valid(evidence, day):
             or not all(isinstance(evidence.get(k), str) and evidence[k].strip()
                        for k in ('source', 'description'))):
         raise ValueError('historical end-of-day evidence required')
+
+
+def same_json(left, right):
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
 
 
 def conflicts_valid(record):
@@ -87,51 +95,6 @@ def snapshot_valid(snapshot, day):
         raise ValueError('snapshot positions require codes')
 
 
-def same_json(left, right):
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
-
-
-def holdings_valid(holdings, snapshot, day, evidence):
-    if not isinstance(holdings, dict) or not same_json(holdings.get('snapshot'), snapshot):
-        raise ValueError('holdings JSON must contain the supplied snapshot unchanged')
-    conflicts_valid(holdings)
-    for key in ('source_time', 'fetched_at', 'provenance', 'date_confirmed',
-                'completeness', 'verification_status'):
-        if key in holdings and (key not in snapshot or not same_json(holdings[key], snapshot[key])):
-            raise ValueError('holdings JSON has inconsistent ' + key)
-    account = dict(snapshot['account'])
-    account_id = snapshot.get('account_id')
-    if not isinstance(account_id, str) or not account_id.strip():
-        raise ValueError('snapshot account_id required')
-    if 'account_id' in account and account['account_id'] != account_id:
-        raise ValueError('snapshot account ID mismatch')
-    account['account_id'] = account_id
-    if 'account_id' in holdings and holdings['account_id'] != account_id:
-        raise ValueError('holdings account ID mismatch')
-    for key, value in (('date', day.isoformat()), ('account', account),
-                       ('positions', snapshot['positions']), ('snapshot_date_confirmed', True)):
-        if key not in holdings or not same_json(holdings[key], value):
-            raise ValueError('holdings JSON has inconsistent ' + key)
-    if not isinstance(holdings.get('source'), str) or not holdings['source'].strip():
-        raise ValueError('holdings JSON requires source')
-    try:
-        query = dt.datetime.fromisoformat(holdings['query_time'])
-        fetched = dt.datetime.fromisoformat(snapshot['fetched_at'])
-        if query.utcoffset() is None or query == fetched:
-            raise ValueError
-    except (KeyError, TypeError, ValueError):
-        raise ValueError('a separate timezone-aware query_time is required') from None
-    if evidence is not None and not same_json(holdings.get('historical_eod_evidence'), evidence):
-        raise ValueError('holdings JSON must retain historical end-of-day evidence')
-    if ('account_updated_at' not in holdings
-            or (holdings['account_updated_at'] is not None
-                and (not isinstance(holdings['account_updated_at'], str)
-                     or not holdings['account_updated_at'].strip()))
-            or not isinstance(holdings.get('gaps'), list)
-            or not all(isinstance(gap, str) and gap.strip() for gap in holdings['gaps'])):
-        raise ValueError('holdings JSON requires account_updated_at and gaps')
-
-
 def prepare(payload):
     day = date_value(payload.get('date'))
     today = dt.datetime.now(SHANGHAI).date()
@@ -143,14 +106,9 @@ def prepare(payload):
         evidence_valid(payload.get('historical_eod_evidence'), day)
     outputs = payload.get('outputs')
     if not isinstance(outputs, dict) or set(outputs) != set(NAMES):
-        raise ValueError('four output files are required')
+        raise ValueError('two output files (trades.md, trade_review.md) are required')
     if not all(isinstance(outputs[n], str) and outputs[n].strip() for n in NAMES):
         raise ValueError('outputs must be non-empty text')
-    try:
-        holdings = json_load(io.StringIO(outputs['holdings.json']))
-    except json.JSONDecodeError as exc:
-        raise ValueError('holdings JSON is invalid') from exc
-    holdings_valid(holdings, snapshot, day, payload.get('historical_eod_evidence'))
     review = outputs['trade_review.md']
     for section in ('数据质量门', '结果评价', '过程评分', '事实', '计算', '推断', '流程改进'):
         if section not in review:
@@ -176,118 +134,6 @@ def daily_path(root):
     return path
 
 
-def existing_date(daily, incoming_day):
-    links = [daily / 'latest_holdings.md', daily / 'latest_holdings.json']
-    if not any(os.path.lexists(p) for p in links):
-        return None
-    if not all(p.is_symlink() for p in links):
-        raise ValueError('latest entries must both be symlinks or both absent')
-    targets = [os.readlink(p) for p in links]
-    matches = [re.fullmatch(r'(\d{4}-\d{2}-\d{2})/' + re.escape(name), target)
-               for name, target in zip(NAMES[:2], targets, strict=True)]
-    if matches[0] is None or matches[1] is None or matches[0].group(1) != matches[1].group(1):
-        raise ValueError('latest links are inconsistent or unsafe')
-    day = date_value(matches[0].group(1))
-    directory = daily / day.isoformat()
-    if directory.is_symlink() or not directory.is_dir():
-        raise ValueError('latest directory is invalid')
-    for name in NAMES[:2]:
-        if (directory / name).is_symlink() or not (directory / name).is_file():
-            raise ValueError('latest target is invalid')
-    try:
-        with (directory / 'holdings.json').open(encoding='utf-8') as stream:
-            holdings = json_load(stream)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError('latest holdings JSON is invalid') from exc
-    if not isinstance(holdings, dict):
-        raise ValueError('latest holdings JSON is invalid')
-    if day > dt.datetime.now(SHANGHAI).date():
-        raise ValueError('latest holdings date is in the future')
-    if holdings.get('date') != day.isoformat():
-        raise ValueError('latest holdings date is inconsistent')
-    if day < incoming_day:
-        records = [holdings]
-        if 'snapshot' in holdings:
-            if not isinstance(holdings['snapshot'], dict) or holdings['snapshot'].get('date') != day.isoformat():
-                raise ValueError('latest snapshot date is inconsistent')
-            records.append(holdings['snapshot'])
-        for record in records:
-            if ('account' in record and not isinstance(record['account'], dict)) or (
-                    'positions' in record and (not isinstance(record['positions'], list)
-                    or not all(isinstance(row, dict) for row in record['positions']))):
-                raise ValueError('latest holdings structure is invalid')
-            if 'source_time' in record:
-                try:
-                    timestamp = dt.datetime.fromisoformat(record['source_time'])
-                    if timestamp.utcoffset() is None or timestamp.astimezone(SHANGHAI).date() != day:
-                        raise ValueError
-                except (TypeError, ValueError):
-                    raise ValueError('latest source time is inconsistent') from None
-            conflicts_valid(record)
-        if 'historical_eod_evidence' in holdings:
-            evidence_valid(holdings['historical_eod_evidence'], day)
-        if 'snapshot' in holdings:
-            snapshot = holdings['snapshot']
-            for key in ('positions', 'account_id', 'source_time', 'fetched_at', 'provenance',
-                        'date_confirmed', 'completeness', 'verification_status'):
-                if key in holdings and key in snapshot and not same_json(holdings[key], snapshot[key]):
-                    raise ValueError('latest holdings has inconsistent ' + key)
-            if 'account' in holdings and 'account' in snapshot:
-                account = holdings['account']
-                source_account = snapshot['account']
-                if (not isinstance(account, dict) or not isinstance(source_account, dict)
-                        or any(key not in account or not same_json(account[key], value)
-                               for key, value in source_account.items())
-                        or ('account_id' in account and 'account_id' in snapshot
-                            and account['account_id'] != snapshot['account_id'])):
-                    raise ValueError('latest holdings has inconsistent account')
-        return day
-    if day < dt.datetime.now(SHANGHAI).date() or 'historical_eod_evidence' in holdings:
-        evidence_valid(holdings.get('historical_eod_evidence'), day)
-    conflicts_valid(holdings)
-    if 'snapshot' not in holdings:
-        snapshot = dict(holdings)
-        snapshot['date_confirmed'] = holdings.get('snapshot_date_confirmed')
-        snapshot_valid(snapshot, day)
-    else:
-        snapshot = holdings['snapshot']
-        snapshot_valid(snapshot, day)
-        holdings_valid(holdings, snapshot, day, holdings.get('historical_eod_evidence'))
-    return day
-
-
-class LinksRestoredError(ValueError):
-    pass
-
-
-def update_links(daily, day):
-    # Each rename is atomic; rollback is best effort if the second rename fails.
-    previous = {name: os.readlink(daily / name) if (daily / name).is_symlink() else None
-                for name in ('latest_holdings.md', 'latest_holdings.json')}
-    changed = []
-    try:
-        for name, target in zip(previous, NAMES[:2], strict=True):
-            with tempfile.TemporaryDirectory(prefix='.latest-', dir=daily) as tmp:
-                staged = Path(tmp) / 'link'
-                staged.symlink_to(f'{day.isoformat()}/{target}')
-                os.replace(staged, daily / name)
-                changed.append(name)
-    except OSError as exc:
-        try:
-            for name in reversed(changed):
-                old = previous[name]
-                if old is None:
-                    (daily / name).unlink()
-                else:
-                    with tempfile.TemporaryDirectory(prefix='.latest-', dir=daily) as tmp:
-                        staged = Path(tmp) / 'link'
-                        staged.symlink_to(old)
-                        os.replace(staged, daily / name)
-        except OSError as rollback:
-            raise ValueError('link update and rollback failed; inspect both links') from rollback
-        raise LinksRestoredError('link update failed; previous links restored') from exc
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
@@ -298,7 +144,6 @@ def main():
             raise ValueError('input must be a JSON object')
         day, outputs = prepare(payload)
         daily = daily_path(args.root)
-        previous = existing_date(daily, day)
         destination = daily / day.isoformat()
         if destination.is_symlink():
             raise ValueError('symlink in date directory')
@@ -323,20 +168,7 @@ def main():
             except OSError as rollback:
                 raise ValueError('output write and rollback failed; inspect date directory') from rollback
             raise ValueError('output write failed; created files removed') from exc
-        if previous is None or previous <= day:
-            try:
-                update_links(daily, day)
-            except LinksRestoredError as exc:
-                try:
-                    for path in reversed(created):
-                        path.unlink()
-                except OSError as rollback:
-                    raise ValueError('links restored but output rollback failed; inspect date directory') from rollback
-                raise ValueError('link update failed; previous links restored and created files removed') from exc
-            status = 'updated'
-        else:
-            status = 'preserved newer links'
-        print(json.dumps({'date': day.isoformat(), 'files': list(NAMES), 'latest': status}))
+        print(json.dumps({'date': day.isoformat(), 'files': list(NAMES)}))
     except (ValueError, TypeError, OSError, json.JSONDecodeError) as exc:
         print(f'❌ {exc}', file=sys.stderr)
         return 1

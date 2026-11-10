@@ -15,12 +15,12 @@ description: 执行 A 股盘后持仓与交易复盘；用数据质量门将结�
    - `/Users/yanggenxing/.agents/skills/iwencai-unified/SKILL.md`
    以当前 `SCHEMA.md` 为写入路径权威。
 2. 确定目标交易日（默认当天；用户指定日期时使用指定日期），并判断其是否为 A 股交易日。非交易日只报告跳过原因，不创建复盘文件。
-3. **数据质量门**：委托 `portfolio-sync` 采集当日数据并通过其 `status`、`snapshots --date`、`trades --start --end` JSON 接口获取状态、目标日快照和成交；历史复盘不触发当前采集。使用 `portfolio-sync` 自己的操作指南配置私有数据库和账户，禁止直接调用账本采集器以外的账本接口或读取其内部表。记录查询时间、来源时间、来源、观察/导入状态、账户更新时间（可得时）、日期确认、完整性、可用账户和持仓原始字段、成交、覆盖证据与缺口；保留字符串数值。
+3. **数据质量门**：委托 `portfolio-sync` 采集当日数据并通过其 `status`、`snapshots --date`、`trades --start --end` JSON 接口（或内部 `get_latest_holdings`）获取状态、目标日快照和成交；历史复盘不触发当前采集。使用 `portfolio-sync` 自己的操作指南配置私有数据库和账户，禁止直接调用账本采集器以外的账本接口或读取其内部表。持仓数据由 `portfolio-sync` 统一维护于 SQLite / Supabase，**不再在 daily 目录下重复生成静态持仓文件**。
    - 仅接受来源时间属于目标日、`provenance=observed`、`date_confirmed=true`、`completeness=complete` 的快照；历史日另须有可核验的日终证据。导入的未核验快照不能升级为已确认。
    - `trades` 返回的是已观察的规范记录，不等于身份冲突已解决：有 `conflicts` 时展示规范记录并标注身份存在争议，不将其称为已确认成交；隔离的冲突版本不在该接口中，不能猜测其内容。`coverage=unproven` 包括空列表，不能证明无成交或完整覆盖。记录冲突数量、采集失败和同步滞后；禁止声称无成交或全部成交。现有采集器未保存日期覆盖证据，且不提供完整账户摘要或独立的日终证明；不得自行补造这些信息。
    - 默认只使用本地接口；如经授权读取远端只读投影，核对 `source_time`、`published_at` 和同步状态，字段缺失或状态未知须标记。复盘不得发布、确认、推进游标或历史入队。
    - 对历史交易日，只能使用可证明属于目标日的归档持仓快照或可验证的日终来源；不得把随后 `positions` 的当前快照当作历史收盘持仓。
-   - 若无法确认持仓快照日期、登录失效、命令失败或数据不足，停止并报告阻塞；不得创建四个复盘文件，也不得更新 `latest_holdings` 链接。
+   - 若无法确认持仓快照日期、登录失效、命令失败或数据不足，停止并报告阻塞；不得创建复盘文件。
 4. 使用 `westock-data` 获取成交股与持仓股目标日分时、20 日日 K、上证/深成指/创业板指目标日分时，以及相关板块行情和强弱。使用 `iwencai-unified` 查询这些股票的所属概念、行业分类和上市板块；以问财结果为准，空缺或失败记为数据缺口，不自行推断。
 5. 规范化并去重股票代码。公开行情查询只发送代码，不发送数量、成本、盈亏、账户标识、负债或交易标识。分时最多 6 个并发，K 线可批量；目标日不是当天时，使用覆盖该日期的历史分时并按目标日期过滤，绝不使用查询当天分时替代。命令不可用时使用可用替代命令并记录缺口。
 6. **结果与过程分开**：先判定数据质量门，再分析全部当日成交。
@@ -34,30 +34,23 @@ description: 执行 A 股盘后持仓与交易复盘；用数据质量门将结�
 
 完成分析并核实证据后，必须按 [写入契约](OUTPUT_CONTRACT.md) 调用 `scripts/write_review.py`，并核对 SCHEMA 和独占输出目录。脚本不采集、不联网、不发布、不生成分析；Agent 负责核实交易日、历史证据、行情、对账及分析真实性。
 
-生成并验证：
+生成并验证当日交易复盘研究产物：
 
 ```text
-01_sources/research/daily/<YYYY-MM-DD>/holdings.md
-01_sources/research/daily/<YYYY-MM-DD>/holdings.json
 01_sources/research/daily/<YYYY-MM-DD>/trades.md
 01_sources/research/daily/<YYYY-MM-DD>/trade_review.md
 ```
 
-仅当目标日快照来源时间属于目标日、`provenance=observed`、`date_confirmed=true`、`completeness=complete`，且 `holdings.md/json` 核验通过时，才有资格更新以下相对软链接；历史日还须有可核验的日终证据。结果门未通过不影响资格，结果评价记为 N/A。现有入口必须为指向同一日期目录下普通文件的规范相对链接，JSON 日期须一致；拒绝越界、符号链接目标、无效或冲突数据。现有日期严格早于已验证目标日时，旧版 JSON 可缺少来源或历史日终证据，仅用于比较日期，不作为历史分析证据；日期等于或晚于目标日时仍须满足完整证据契约，否则停止。较新有效入口须保留；无入口或现有有效日期不晚于目标日时更新：
+**持仓数据源收敛规范**：依据系统架构准则，持仓数据已由 `portfolio-sync` 统一维护于私有 SQLite 数据库（`portfolio.sqlite`）与 Supabase 发布表中；复盘流程不再在每日目录下生成 `holdings.md` 或 `holdings.json`，亦不再维护 `latest_holdings.md/json` 软链接。下游技能统一对接 `portfolio-sync` 或 `scripts/get_latest_holdings.py` 查询最新持仓。已有历史 `latest_holdings.md/json` 文件作为历史只读兼容入口保留，不再动态更新覆盖。
 
-```text
-01_sources/research/daily/latest_holdings.md
-01_sources/research/daily/latest_holdings.json
-```
-
-脚本在写入前检查两个入口，验证四个文件及 JSON 后更新链接。最后执行：
+最后执行：
 
 ```bash
 git diff --check
 git status --short
 ```
 
-`trade_review.md` 必须含“数据质量门”“结果评价（或 N/A）”“过程评分”“事实/计算/推断”“流程改进”五节；`holdings.json` 必须记录查询时间、账户 `updated_at`（缺失时明确标记）、来源时间与观察状态、快照日期确认状态、可得原始账户与持仓字段及数据缺口。
+`trade_review.md` 必须含“数据质量门”“结果评价（或 N/A）”“过程评分”“事实/计算/推断”“流程改进”五节；流水详表记录于 `trades.md`。
 
 最终只报告：任务状态、生成文件、验证结果、数据缺口和阻塞原因。
 部署前检查全局同名技能冲突；不得自动覆盖或删除原有副本。仅供理论学习和理论练习使用，不构成投资建议。

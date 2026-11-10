@@ -4,13 +4,16 @@
     "enforce_lockfile": true,
     "enforce_policies": true
   },
+  "max_tokens": 8000,
   "extends": [
     "agent/base"
   ],
   "include_skills": [
     "mode/setup-glab-env",
     "mode/agent-archive",
-    "mode/git-task-sync"
+    "mode/git-task-sync",
+    "mode/invest-review",
+    "mode/portfolio-sync"
   ],
   "defaults": {
     "lockfile": "control-plane/skills.lock.json",
