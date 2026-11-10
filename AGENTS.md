@@ -26,7 +26,15 @@ Handoff / onboarding docs are **indexed here** so a fresh agent can find them wi
 **Monorepo of independent skills**:
 - `skills-unified/` - Skills organized by category: `01-investment/`, `02-content-extraction/`, `03-agent-framework/`, `04-content-creation/`, `05-mcp-tools/`, `06-utilities/`, `07-security/`
 - `mcps/*/` - MCP servers
-- Each skill: `SKILL.md` (or `skill.json`), `scripts/`, `pyproject.toml` or `requirements.txt`
+- Each skill: `SKILL.md` (or `skill.json`), `scripts/`, `tests/`, `pyproject.toml` or `requirements.txt`
+
+### 技能自闭环与独立打包准则 (Self-Contained Skills Standard)
+
+详见 [docs/skill-packaging-standard.md](docs/skill-packaging-standard.md)：
+- **零跨项目割裂**：技能的声明（`SKILL.md`）与具体实现（`scripts/`、`tests/`）必须统一维护在 `modeSkills` 内部同一技能目录中，严禁声明在技能库而脚本散落在业务消费仓（如 INVESTRAG）。
+- **可独立打包部署**：每个技能目录必须是完备的自闭环单元，可由 `scripts/skill_harness.py` 与 `deploy_skills.py` 统一部署至目标宿主（`~/.agents/skills/` 等）。
+- **契约化数据源解耦**：需要消费持仓或流水数据的技能，统一对接标准服务（如 `portfolio-sync` 的 SQLite/Supabase 查询契约），禁止要求宿主仓库在文件系统中维护静态过渡文件（如废除生成 `holdings.md/json` 与 `latest_holdings` 软链接）。
+- **测试自包含**：技能必须自带测试，且必须使用合成数据或临时私有数据库，脱离外部环境可独立执行并通过。
 
 ## Build, Lint, Test Commands
 

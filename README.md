@@ -59,7 +59,8 @@ GitLab 工程环境配置见 [setup-glab-env](skills-unified/06-utilities/setup-
 
 如果您想添加或维护 Skill：
 
-1. 按 [技能生命周期流程](docs/agents/skill-lifecycle.md) 明确需求、实现、测试与注册。
-2. 在 `skills-unified` 下选择分类并维护技能目录、`SKILL.md` 和相关代码。
-3. 在项目 [CHANGELOG.md](CHANGELOG.md) 中记录需求、实现和验证状态；已有技能级变更记录时同步更新。
-4. 先运行 `python3 deploy_skills.py` 检查计划，再按需执行 `python3 deploy_skills.py --apply`。
+1. 必须遵循 [技能自闭环与独立打包准则](docs/skill-packaging-standard.md)：技能声明（`SKILL.md`）、实现代码（`scripts/`）、测试（`tests/`）与契约必须一体化自闭环于自身目录中，严禁跨项目割裂维护。
+2. 按 [技能生命周期流程](docs/agents/skill-lifecycle.md) 明确需求、实现、测试与注册。
+3. 在 `skills-unified` 下选择分类并维护技能目录、`SKILL.md` 和相关代码。
+4. 在项目 [CHANGELOG.md](CHANGELOG.md) 中记录需求、实现和验证状态；已有技能级变更记录时同步更新。
+5. 先运行 `python3 deploy_skills.py` 检查计划，再按需执行 `python3 deploy_skills.py --apply`。

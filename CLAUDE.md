@@ -32,11 +32,21 @@ Most skills follow this structure:
 ```
 skill-name/
 ├── SKILL.md              # Main documentation & workflow instructions
+├── OUTPUT_CONTRACT.md    # Optional output specification
 ├── manus_prompt.md       # Agent prompt (for workflow skills)
 ├── scripts/              # Python helper scripts
+├── tests/                # Self-contained test suite
 ├── references/           # Additional reference docs
 └── assets/               # Templates or examples
 ```
+
+## 核心架构原则：独立打包、部署与执行 (Self-Contained Skills)
+
+详见 [docs/skill-packaging-standard.md](docs/skill-packaging-standard.md)：
+1. **严禁跨项目割裂**：技能的声明（`SKILL.md`）与实现（`scripts/`、`tests/`）必须位于同一技能目录下，严禁声明在 modeSkills 而实现分散在下游消费方项目（如 INVESTRAG）。
+2. **独立打包与部署**：技能目录是完备自闭环单元，通过控制平面（`skill_harness.py` / `deploy_skills.py`）统一部署至目标宿主环境，无外部悬空代码依赖。
+3. **数据源标准化**：技能消费数据通过标准化服务契约（如 `portfolio-sync` 的 SQLite/Supabase 接口），严禁在消费方工作区文件系统生成静态过渡文件（如禁止在每日复盘中生成冗余的 `holdings.md/json`）。
+4. **测试自闭环**：技能在自身 `tests/` 目录下必须提供独立测试，使用合成数据或临时内存库，100% 可独立执行与验证。
 
 ## Critical Constraints
 
