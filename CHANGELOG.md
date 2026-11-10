@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### quant-stock-selection — 控制面登记 ([登记 #77](https://github.com/modeyang/modeSkills/issues/77), [PR](https://github.com/modeyang/modeSkills/pull/78))
+
+- **需求与实现**：技能 `skills-unified/01-investment/quant-stock-selection` 此前已入库但未登记控制面，导致 registry 出现未登记 warning。本次在 `control-plane/registry.json` 登记 `mode/quant-stock-selection`（`active`、`first_party`、`on_demand`、`01-investment`），metadata_hash 对技能目录树计算；不加入全局 profile，随后刷新 lockfile。
+- **验证**：`registry validate` 0 error 0 warning，`lock update --write` 后 `lock check` 0 diff，harness 38 项测试通过。
+- **限制**：纯登记变更，不改动技能实现与测试；登记前需创建跟踪 Issue 供后续回溯。
+
 ### finagent-monitor — 迁移、运行态外置与事实库瘦身 ([规格 #69](https://github.com/modeyang/modeSkills/issues/69), [T1 #70](https://github.com/modeyang/modeSkills/issues/70), [T2 #71](https://github.com/modeyang/modeSkills/issues/71), [T3 #72](https://github.com/modeyang/modeSkills/issues/72), [T4 #73](https://github.com/modeyang/modeSkills/issues/73), [PR #74](https://github.com/modeyang/modeSkills/pull/74))
 
 - **需求与实现**：将 `finagent-monitor` 作为 `01-investment` 正式技能迁入，只导入源码、文档、测试与模板；所有运行时数据库、反馈权重、报告、日志、导出与归档统一迁到 `$HOME/.finagent`（`0700`），保留 `FINAGENT_DB_PATH`、`FINAGENT_WORKFLOW_DB`、`FINAGENT_REPORT_DIR` 等显式覆盖。事实库归档工具默认保留 60 天，先导出并校验 JSONL，再在单事务内删除、清理孤儿事件、修复代表帖引用并 `VACUUM`；同时扩展事实子表覆盖，并将死信队列外键改为 `ON DELETE SET NULL` 以保留重试状态。治理侧登记 `mode/finagent-monitor`（`active`、`first_party`、`on_demand`、`01-investment`），不加入全局 profile，刷新 lockfile。
