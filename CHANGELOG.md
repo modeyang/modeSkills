@@ -4,6 +4,16 @@
 
 ## 未发布
 
+### setup-glab-env — 初始化任务变更日志
+
+- **需求与实现**：项目初始化新增根目录 `CHANGELOGS.md`；已有文件保留，符号链接及非普通文件路径会在远端标签写入前拒绝。生成的 GitLab 工作流模板要求 `/skill:git-task-sync` 为正常任务提交追加摘要并纳入显式清单。
+- **验证与限制**：setup-glab-env 测试 9 项通过，使用 fake glab，没有写入 GitLab。未进行真实项目初始化。
+
+### git-task-sync — 迁入 modeSkills 并纳入任务变更日志 ([modeSkills #76](https://github.com/modeyang/modeSkills/issues/76), [TechAlpha #85](https://github.com/modeyang/TechAlpha/issues/85))
+
+- **需求与实现**：将 CLI、测试、技能说明和依赖清单迁入 `skills-unified/06-utilities/git-task-sync/`，加入 control-plane registry、global/project profiles 与锁文件；`/skill:git-task-sync` 的新任务提交前追加日期、摘要和交付路径到根目录 `CHANGELOGS.md`，并将日志列入显式清单。重试沿用原提交清单；TechAlpha 保留迁移指针。
+- **验证与限制**：git-task-sync CLI 109 项、modeSkills harness 38 项、setup-glab-env 9 项测试通过；最新基线上 `registry validate` 为 0 errors/0 warnings，`lock check` 为 0 diff。测试没有推送真实远端。日志写入由 Skill 工作流完成，直接调用 CLI 仍要求显式更新并列出日志。
+
 ### quant-stock-selection — 控制面登记 ([登记 #77](https://github.com/modeyang/modeSkills/issues/77), [PR](https://github.com/modeyang/modeSkills/pull/78))
 
 - **需求与实现**：技能 `skills-unified/01-investment/quant-stock-selection` 此前已入库但未登记控制面，导致 registry 出现未登记 warning。本次在 `control-plane/registry.json` 登记 `mode/quant-stock-selection`（`active`、`first_party`、`on_demand`、`01-investment`），metadata_hash 对技能目录树计算；不加入全局 profile，随后刷新 lockfile。

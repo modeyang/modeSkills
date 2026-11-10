@@ -60,6 +60,38 @@ else: print(json.dumps({"default_branch": "stable"}))
         self.assertEqual(self.setup_run('--skip-labels', '--skip-auth-check', '--default-branch', 'stable').returncode, 0)
         self.assertEqual(before, (self.repo / 'AGENTS.md').read_text())
 
+    def test_changelog_created_and_existing_content_preserved(self):
+        changelog = self.repo / 'CHANGELOGS.md'
+        args = ('--skip-labels', '--skip-auth-check', '--default-branch', 'stable')
+        result = self.setup_run(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(changelog.read_text(),
+                         '# CHANGELOGS\n\nRecord concise dated task changes before each task commit.\n')
+        changelog.write_text('# CHANGELOGS\n\nexisting entry\n')
+        result = self.setup_run(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(changelog.read_text(), '# CHANGELOGS\n\nexisting entry\n')
+
+    def test_changelog_unsafe_destinations_fail_before_writes(self):
+        changelog = self.repo / 'CHANGELOGS.md'
+        outside = self.base / 'outside.md'
+        outside.write_text('keep me\n')
+        for kind in ('symlink', 'directory'):
+            with self.subTest(kind=kind):
+                if kind == 'symlink':
+                    changelog.symlink_to(outside)
+                else:
+                    changelog.mkdir()
+                result = self.setup_run('--skip-labels', '--skip-auth-check', '--default-branch', 'stable')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Symlink' if kind == 'symlink' else 'not a regular file', result.stderr)
+                self.assertEqual(outside.read_text(), 'keep me\n')
+                self.assertFalse((self.repo / 'docs').exists())
+                if kind == 'symlink':
+                    changelog.unlink()
+                else:
+                    changelog.rmdir()
+
     def test_existing_docs_glossary_map_and_steering(self):
         (self.repo / 'docs/agents').mkdir(parents=True)
         doc = self.repo / 'docs/agents/domain.md'

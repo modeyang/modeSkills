@@ -9,7 +9,8 @@
   ],
   "include_skills": [
     "mode/setup-glab-env",
-    "mode/agent-archive"
+    "mode/agent-archive",
+    "mode/git-task-sync"
   ],
   "defaults": {
     "lockfile": "control-plane/skills.lock.json",

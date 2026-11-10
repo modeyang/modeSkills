@@ -10,10 +10,11 @@
     "mode/mx-finsearch",
     "mode/mx-macrodata",
     "mode/mx-stockpick",
-    "mode/a-share-stock-dossier"
+    "mode/a-share-stock-dossier",
+    "mode/git-task-sync"
   ],
   "max_skills": 80,
-  "max_tokens": 4850,
+  "max_tokens": 8000,
   "name": "modeSkills",
   "policies": "control-plane/policies.json",
   "profile_id": "project/modeskills",

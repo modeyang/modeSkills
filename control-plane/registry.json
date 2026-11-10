@@ -384,7 +384,7 @@
         "display_name": "setup-glab-env",
         "skill_name": "setup-glab-env"
       },
-      "metadata_hash": "sha256:e979e3c8ef7bcef2ffc99e997138f2d846ca5f262bbfef5a0c5dfc4d59044c41",
+      "metadata_hash": "sha256:bf6a7a662092d4882c00f6068b83a41f3144d4da6be258108b8d08520d2aa31c",
       "source": {
         "path": "skills-unified/06-utilities/setup-glab-env/SKILL.md",
         "type": "local"
@@ -392,6 +392,27 @@
       "status": "active",
       "trust": "first_party",
       "version": "0.0.0+local"
+    },
+    {
+      "id": "mode/git-task-sync",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "06-utilities",
+        "display_name": "git-task-sync",
+        "skill_name": "git-task-sync"
+      },
+      "metadata_hash": "sha256:034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23",
+      "source": {
+        "path": "skills-unified/06-utilities/git-task-sync/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "按显式文件清单安全提交和推送任务产物，并在新任务提交前维护 CHANGELOGS.md。",
+      "tags": ["git", "sync", "manifest", "safe-staging", "delivery", "agent-workflow"],
+      "risk_level": "medium"
     }
   ],
   "schema_version": "1.0.0"
