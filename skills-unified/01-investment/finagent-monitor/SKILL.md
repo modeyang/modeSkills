@@ -52,7 +52,7 @@ description: >
 ### 1) ingest（全通道入库）
 
 ```bash
-cd skills/finagent-monitor
+cd skills-unified/01-investment/finagent-monitor
 python3 scripts/finagent-monitor-v3.py \
   --sources x-list,x-search,x-authors,x-timeline \
   --x-search-queries "AI算力,PCB,半导体设备" \
@@ -121,7 +121,11 @@ python3 scripts/finagent-monitor-v3.py --sources bird --mode premarket|intraday|
 | `FINAGENT_LONGFORM_MAX_PER_RUN` | 每轮深取上限 | 调度默认 `15` |
 | `FINAGENT_OCR_LANGS` | Tesseract OCR 语言 | `chi_sim+eng` |
 | `FINAGENT_OPENCLI_BIN` / `FINAGENT_BIRD_BIN` | 二进制路径 | auto |
-| `FINAGENT_DB_PATH` / `FINAGENT_REPORT_DIR` | 库与报告 | `scripts/v3/data|reports` |
+| `FINAGENT_DB_PATH` | fact-store 数据库 | `$HOME/.finagent/finagent_monitor_v3.db` |
+| `FINAGENT_WORKFLOW_DB` | 研究工作流状态库 | `$HOME/.finagent/finagent_research_workflow.db` |
+| `FINAGENT_REPORT_DIR` | 报告目录（兼容 `FINAGENT_REPORTS_DIR`） | `$HOME/.finagent/reports/` |
+| `FINAGENT_FEEDBACK_WEIGHTS_PATH` | 反馈权重状态 | `$HOME/.finagent/feedback_weights.json` |
+| `FINAGENT_PORTFOLIO_PATH` | 可选私有持仓配置 | 优先 `$HOME/.finagent/portfolio.json`；不存在时沿用 `portfolio.sample.json` 模板 |
 
 调度：`bash scripts/finagent-monitor-v3-scheduler.sh auto`
 

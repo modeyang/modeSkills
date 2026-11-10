@@ -4,17 +4,21 @@ import argparse
 import json
 import mimetypes
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from wsgiref.simple_server import make_server
 
 try:
-    from .blogger_profiles import blogger_exists, fetch_blogger_profile, fetch_blogger_profiles
+    from .blogger_profiles import (
+        blogger_exists,
+        fetch_blogger_profile,
+        fetch_blogger_profiles,
+    )
     from .queries import (
         fetch_authors,
         fetch_event_clusters,
@@ -28,7 +32,11 @@ try:
         fetch_trace_detail,
     )
 except ImportError:
-    from blogger_profiles import blogger_exists, fetch_blogger_profile, fetch_blogger_profiles  # noqa: F401
+    from blogger_profiles import (  # noqa: F401
+        blogger_exists,
+        fetch_blogger_profile,
+        fetch_blogger_profiles,
+    )
     from queries import (  # noqa: F401
         fetch_authors,
         fetch_event_clusters,
@@ -50,6 +58,11 @@ def _render_html(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _default_report_dir() -> Path:
+    configured = os.getenv("FINAGENT_REPORT_DIR") or os.getenv("FINAGENT_REPORTS_DIR")
+    return Path(configured).expanduser() if configured else Path.home() / ".finagent" / "reports"
+
+
 def _pipeline_python() -> str:
     configured = os.environ.get("FINAGENT_PYTHON_BIN", "").strip()
     if configured:
@@ -69,8 +82,6 @@ def _sync_environment() -> dict[str, str]:
     paths = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
-        "/Users/yanggenxing/.nvm/versions/node/v24.15.0/bin",
-        "/Users/yanggenxing/.nvm/versions/node/v23.6.0/bin",
         *env.get("PATH", "").split(":"),
     ]
     env["PATH"] = ":".join(dict.fromkeys(path for path in paths if path))
@@ -82,9 +93,9 @@ def _sync_environment() -> dict[str, str]:
 class DashboardApp:
     def __init__(self, db_path: Path | str, report_dir: Path | str | None = None) -> None:
         self.db_path = Path(db_path)
-        self.report_dir = (
-            Path(report_dir) if report_dir is not None else self.db_path.parent.parent / "reports"
-        )
+        configured_report_dir = os.getenv("FINAGENT_REPORT_DIR") or os.getenv("FINAGENT_REPORTS_DIR")
+        default_report_dir = Path(configured_report_dir).expanduser() if configured_report_dir else self.db_path.parent / "reports"
+        self.report_dir = Path(report_dir) if report_dir is not None else default_report_dir
         tmpl_dir = Path(__file__).resolve().parent / "templates"
         self.index_html = (tmpl_dir / "index.html").read_text(encoding="utf-8")
         self.static_dir = Path(__file__).resolve().parent / "static"
@@ -575,7 +586,7 @@ class DashboardApp:
 
 
 def _default_db_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "scripts" / "v3" / "data" / "finagent_monitor_v3.db"
+    return Path(os.getenv("FINAGENT_DB_PATH", str(Path.home() / ".finagent" / "finagent_monitor_v3.db"))).expanduser()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -583,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db-path", type=Path, default=_default_db_path())
-    parser.add_argument("--reports-dir", type=Path, default=None)
+    parser.add_argument("--reports-dir", type=Path, default=_default_report_dir())
     args = parser.parse_args(argv)
 
     app = DashboardApp(db_path=args.db_path, report_dir=args.reports_dir)

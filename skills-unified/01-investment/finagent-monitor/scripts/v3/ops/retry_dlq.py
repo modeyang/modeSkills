@@ -129,7 +129,7 @@ def retry_one(repo: Repository, row: dict, *, dry_run: bool = False) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Retry DLQ entries")
-    parser.add_argument("--db", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "finagent_monitor_v3.db")
+    parser.add_argument("--db", type=Path, default=PipelineConfig.from_env().db_path)
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()

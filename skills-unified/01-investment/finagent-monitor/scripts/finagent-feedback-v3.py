@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -11,7 +12,13 @@ V3_DIR = ROOT_DIR / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.feedback.service import (
+from finagent_monitor_v3.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    DEFAULT_DATA_DIR,
+    DEFAULT_DB_PATH,
+    DEFAULT_FEEDBACK_WEIGHTS_PATH,
+    ensure_private_data_dir,
+)
+from finagent_monitor_v3.feedback.service import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     add_feedback,
     build_feedback_weights,
     load_feedback_weights,
@@ -19,8 +26,10 @@ from finagent_monitor_v3.feedback.service import (
     summarize_feedback,
 )
 
-DEFAULT_DB = Path(__file__).resolve().parent / "v3" / "data" / "finagent_monitor_v3.db"
-DEFAULT_WEIGHTS = Path(__file__).resolve().parent / "v3" / "data" / "feedback_weights.json"
+DEFAULT_DB = Path(os.getenv("FINAGENT_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
+DEFAULT_WEIGHTS = Path(
+    os.getenv("FINAGENT_FEEDBACK_WEIGHTS_PATH", str(DEFAULT_FEEDBACK_WEIGHTS_PATH))
+).expanduser()
 
 
 def _print_summary(summary: list[dict[str, int | float]]) -> None:
@@ -124,6 +133,8 @@ def main() -> int:
         _print_summary(stats)
     elif args.command == "weights":
         weights = build_feedback_weights(args.db_path, args.days)
+        if DEFAULT_DATA_DIR in args.output.resolve().parents:
+            ensure_private_data_dir()
         save_feedback_weights(weights, args.output)
         print(f"Saved feedback weights to {args.output}")
         _print_weight_summary(weights)

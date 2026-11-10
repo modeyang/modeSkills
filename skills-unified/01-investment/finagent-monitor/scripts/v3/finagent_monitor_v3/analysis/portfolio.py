@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-_DEFAULT_PORTFOLIO_PATH = (
-    Path(__file__).resolve().parents[2] / "data" / "portfolio.sample.json"
-)
+from ..config import DEFAULT_PORTFOLIO_PATH
+
+_DEFAULT_PORTFOLIO_PATH = DEFAULT_PORTFOLIO_PATH
 
 A_SHARE_CODEC = re.compile(r"\b\d{6}\b")
 US_TICKER_CODEC = re.compile(r"\b[A-Z]{2,5}\b")

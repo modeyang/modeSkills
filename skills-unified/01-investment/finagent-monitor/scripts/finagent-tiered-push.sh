@@ -3,13 +3,17 @@
 # 三层分发架构：
 #   主推送 (≥80分): #Finagent-feed
 #   快讯层 (60-80分): #investrag
-#   全量归档 (≥50分): /tmp/finagent_tiered_pool.txt → 日报输入
+#   全量归档 (≥50分): ~/.finagent/exports/tiered_pool.txt → 日报输入
 #
 # 复用 finagent-feed-push.sh 的状态文件（共享 cursor，避免重复推送）
 # 内嵌 while true 循环，由 launchd 托管
 
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
-STATE_FILE="/tmp/finagent_feed_last_seen.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+DB="$FINAGENT_DB_PATH"
+STATE_FILE="$FINAGENT_STATE_DIR/feed_last_seen.txt"
+TIERED_LOG="$FINAGENT_LOG_DIR/finagent_tiered.log"
+mkdir -p "$FINAGENT_STATE_DIR" "$FINAGENT_LOG_DIR" "$FINAGENT_EXPORT_DIR"
 
 # 主推送阈值（高信息密度，强持仓映射）
 MAIN_THRESHOLD=80
@@ -20,7 +24,7 @@ POOL_THRESHOLD=50
 
 FLASH_TARGET="#Finagent-feed"
 MAIN_TARGET="#Finagent-feed"
-POOL_FILE="/tmp/finagent_tiered_pool.txt"
+POOL_FILE="$FINAGENT_EXPORT_DIR/tiered_pool.txt"
 INTERVAL=600  # 10 minutes
 
 # === 硬污染词（复用 feed-push 的 6 类体系）===
@@ -95,7 +99,7 @@ while true; do
     " 2>/dev/null)
 
     if [ -z "$RESULTS" ]; then
-        echo "$(date '+%Y-%m-%d %H:%M:%S') - no new signals, sleeping..." >> /tmp/finagent_tiered.log
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - no new signals, sleeping..." >> "$TIERED_LOG"
         sleep $INTERVAL
         continue
     fi
@@ -206,7 +210,7 @@ EOF
 
     # Update cursor
     echo "$MAX_ID" > "$STATE_FILE"
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - main:$MAIN_COUNT flash:$FLASH_COUNT" >> /tmp/finagent_tiered.log
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - main:$MAIN_COUNT flash:$FLASH_COUNT" >> "$TIERED_LOG"
 
     sleep $INTERVAL
 done

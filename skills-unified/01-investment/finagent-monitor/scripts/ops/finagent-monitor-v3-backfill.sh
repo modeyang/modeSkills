@@ -8,10 +8,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$ROOT_DIR/scripts/finagent-runtime-paths.sh"
 RUNNER="$ROOT_DIR/scripts/finagent-monitor-v3.py"
-PYTHON_BIN="/opt/homebrew/bin/python3.11"
-DB_PATH="$ROOT_DIR/scripts/v3/data/finagent_monitor_v3.db"
-LOG_DIR="$ROOT_DIR/logs"
+PYTHON_BIN="${FINAGENT_PYTHON_BIN:-/opt/homebrew/bin/python3.11}"
+DB_PATH="$FINAGENT_DB_PATH"
+LOG_DIR="$FINAGENT_LOG_DIR"
 LOG_FILE="$LOG_DIR/finagent-monitor-v3-backfill.log"
 MAX_PER_AUTHOR="${1:-150}"
 

@@ -3,8 +3,8 @@
 # 每天 07:00 生成投资日报并推送到 #investrag
 # Usage: ./finagent-daily-report.sh [--dry-run]
 
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
 REPORT_SCRIPT="$SCRIPT_DIR/finagent_daily_report.py"
 TARGET="#investrag"
 THRESHOLD=60

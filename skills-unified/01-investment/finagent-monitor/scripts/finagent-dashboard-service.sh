@@ -2,11 +2,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LABEL="com.nexalpha.finagent-monitor.dashboard"
 PLIST_SOURCE="$ROOT_DIR/references/${LABEL}.plist"
 PLIST_TARGET="$HOME/Library/LaunchAgents/${LABEL}.plist"
-LOG_DIR="$ROOT_DIR/logs"
+LOG_DIR="$FINAGENT_LOG_DIR"
 DOMAIN="gui/$(id -u)"
 
 mkdir -p "$LOG_DIR"
@@ -28,7 +29,9 @@ install_service() {
   local tmp_plist
   tmp_plist="$(mktemp "${PLIST_TARGET}.XXXXXX")"
   trap 'rm -f "$tmp_plist"' RETURN
-  cp "$PLIST_SOURCE" "$tmp_plist"
+  local node_bin
+  node_bin="$(dirname "$(command -v node || printf '%s' /opt/homebrew/bin/node)")"
+  sed -e "s|@SKILL_DIR@|$ROOT_DIR|g" -e "s|@DATA_DIR@|$FINAGENT_DATA_DIR|g" -e "s|@NODE_BIN@|$node_bin|g" "$PLIST_SOURCE" > "$tmp_plist"
   plutil -lint "$tmp_plist" >/dev/null
   mv "$tmp_plist" "$PLIST_TARGET"
   trap - RETURN

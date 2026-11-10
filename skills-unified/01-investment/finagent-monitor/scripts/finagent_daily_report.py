@@ -3,30 +3,54 @@
 FinAgent 每日投资日报
 每天 07:00 自动生成最近 24 小时高质量信号，映射持仓题材，推送到 #investrag
 
-持仓：
-  协创数据/铜冠铜箔/德福科技/天通股份/帝科股份/福晶科技/菲利华/
-  沃格光电/鼎泰高科/泰晶科技/东阳光
+持仓从 $HOME/.finagent/portfolio.json（或 FINAGENT_PORTFOLIO_PATH）读取；
+未提供私有持仓文件时只按题材归类。
 题材：
   光通信/CPO、半导体材料、铜箔、存储模组、石英/光学晶体
 """
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-DB = Path.home() / "agent_knb" / "skills" / "finagent-monitor" / "scripts" / "v3" / "data" / "finagent_monitor_v3.db"
-DB = DB.resolve()
+DB = Path(os.getenv("FINAGENT_DB_PATH", str(Path.home() / ".finagent" / "finagent_monitor_v3.db"))).expanduser()
+POOL_FILE = Path(
+    os.getenv(
+        "FINAGENT_TIERED_POOL_FILE",
+        str(Path.home() / ".finagent" / "exports" / "tiered_pool.txt"),
+    )
+).expanduser()
+PORTFOLIO_PATH = Path(
+    os.getenv("FINAGENT_PORTFOLIO_PATH", str(Path.home() / ".finagent" / "portfolio.json"))
+).expanduser()
 
-POOL_FILE = Path("/tmp/finagent_tiered_pool.txt")
 
-PORTFOLIO_TICKERS = [
-    "协创数据", "铜冠铜箔", "德福科技", "天通股份", "帝科股份",
-    "福晶科技", "菲利华", "沃格光电", "鼎泰高科", "泰晶科技", "东阳光",
-]
-PORTFOLIO_TICKERS_LOWER = [t.lower() for t in PORTFOLIO_TICKERS]
+def _load_portfolio_tickers() -> list[str]:
+    try:
+        portfolio = json.loads(PORTFOLIO_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    tickers: set[str] = set()
+    for position in portfolio.get("positions") or []:
+        if not isinstance(position, dict):
+            continue
+        for key in ("name", "ticker"):
+            value = str(position.get(key) or "").strip()
+            if value:
+                tickers.add(value)
+        for alias in position.get("aliases") or []:
+            value = str(alias or "").strip()
+            if value:
+                tickers.add(value)
+    return sorted(tickers)
+
+
+PORTFOLIO_TICKERS = _load_portfolio_tickers()
+PORTFOLIO_TICKERS_LOWER = [ticker.lower() for ticker in PORTFOLIO_TICKERS]
 
 SECTOR_TAGS = {
     "光通信/CPO": ["光通信", "cpo", "光模块", "光器件", "光纤", "光缆", "optical", " transceiver"],
@@ -46,7 +70,7 @@ def get_signals_from_pool(limit: int = 300) -> list[dict]:
     signals = []
     seen_ids = set()
     try:
-        with open(POOL_FILE, "r", encoding="utf-8") as f:
+        with open(POOL_FILE, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -73,8 +97,8 @@ def get_signals_from_pool(limit: int = 300) -> list[dict]:
                 })
                 if len(signals) >= limit:
                     break
-    except Exception:
-        pass
+    except OSError:
+        return []
     return signals
 
 
@@ -112,7 +136,7 @@ def get_signal_relevance(text: str, categories: list[str]) -> float:
     """计算信号与持仓题材的相关度"""
     text_lower = text.lower()
     score = 0.0
-    for sector, keywords in SECTOR_TAGS.items():
+    for keywords in SECTOR_TAGS.values():
         for kw in keywords:
             if kw.lower() in text_lower:
                 score += 0.25
@@ -138,7 +162,7 @@ def build_report(signals: list[dict], pool_signals: list[dict] | None = None) ->
     if not signals and not pool_signals:
         return "## 📊 投资日报\n\n过去24小时暂无高质量信号入库，请检查数据管道。"
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
     # 三层信号合并（主推+快讯层+全量池）
     all_signals = (signals or []) + (pool_signals or [])
@@ -164,7 +188,7 @@ def build_report(signals: list[dict], pool_signals: list[dict] | None = None) ->
 
     # 构建 Markdown
     lines = [
-        f"## 📊 投资日报（过去24小时）",
+        "## 📊 投资日报（过去24小时）",
         "",
         f"**生成时间**: {now}",
         f"**信号总量**: {total} 条（主推送≥80分: {main_count} | 快讯层/全量池: {pool_count}）",
@@ -177,7 +201,6 @@ def build_report(signals: list[dict], pool_signals: list[dict] | None = None) ->
         lines.append("")
         for s in top_opportunities:
             cats = json.loads(s.get("categories_json", "[]") or "[]")
-            sectors_hit = classify_sector(s["text"])
             rel = get_signal_relevance(s["text"], cats)
             emoji = "🟢" if s["sentiment"] == "bullish" else "🔴" if s["sentiment"] == "bearish" else "⚪"
             text_preview = s["text"][:120].replace("\n", " ") + ("..." if len(s["text"]) > 120 else "")

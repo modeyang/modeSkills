@@ -1,7 +1,7 @@
 # task.md
 
 ## 项目范围（固定）
-- [x] 本任务的需求 spec 与 AGENTS.md 约束均以当前目录为准：`/Users/yanggenxing/agent_knb/skills/finagent-monitor`
+- [x] 本任务的需求 spec 与 AGENTS.md 约束均以当前技能目录为准：`skills-unified/01-investment/finagent-monitor`
 - [x] 本目录视为独立执行单元（即使不是独立 Git 项目）
 
 ## 历史任务清单（根据现有文档归档）

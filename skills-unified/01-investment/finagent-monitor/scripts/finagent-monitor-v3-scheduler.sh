@@ -2,10 +2,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RUNNER="$SCRIPT_DIR/finagent-monitor-v3.py"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-LOG_DIR="$ROOT_DIR/logs"
+LOG_DIR="$FINAGENT_LOG_DIR"
 LOG_FILE="$LOG_DIR/finagent-monitor-v3-scheduler.log"
 
 mkdir -p "$LOG_DIR"
@@ -42,10 +43,10 @@ RETRY_SLEEP_SEC="${FINAGENT_RETRY_SLEEP_SEC:-20}"
 # List-only wrapper is optional. Prefer real bird for search/user/thread.
 # Keep wrapper only when FINAGENT_USE_LIST_WRAPPER=1
 if [[ "${FINAGENT_USE_LIST_WRAPPER:-0}" == "1" ]]; then
-  export FINAGENT_BIRD_BIN="${FINAGENT_BIRD_BIN:-/Users/yanggenxing/.local/bin/finagent-bird-wrapper.sh}"
+  export FINAGENT_BIRD_BIN="${FINAGENT_BIRD_BIN:-$HOME/.local/bin/finagent-bird-wrapper.sh}"
 fi
-# opencli on PATH (x-timeline / bird fallback). Prefer active nvm node.
-export PATH="${PATH}:/Users/yanggenxing/.nvm/versions/node/v24.15.0/bin:/Users/yanggenxing/.nvm/versions/node/v23.6.0/bin:/opt/homebrew/bin:/usr/local/bin"
+# opencli on PATH (x-timeline / bird fallback); the launchd template injects Node's bin directory.
+export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 
 run_once() {
   local run_mode="$1"

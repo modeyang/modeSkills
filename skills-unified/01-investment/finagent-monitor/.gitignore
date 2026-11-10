@@ -6,5 +6,16 @@ __pycache__/
 *.db-shm
 *.db-wal
 *.research.lock
-logs/
+/logs/
+/reports/
+/exports/
+/archives/
+/state/
 scripts/v3/reports/
+scripts/v3/data/archives/
+scripts/v3/data/exports/
+**/feedback_weights.json
+**/pipeline_events.jsonl
+.DS_Store
+!/scripts/v3/finagent_monitor_v3/output/
+!/scripts/v3/finagent_monitor_v3/output/**

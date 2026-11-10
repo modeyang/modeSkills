@@ -310,7 +310,7 @@ Current feed filters map to:
 - API: `/api/reports`, `/api/report/<filename>`
 - Query functions: `fetch_reports()`, `fetch_report_content()`
 - Primary sources:
-  - report files under `scripts/v3/reports/`
+  - report files under `$HOME/.finagent/reports/`
   - filename parsing for `mode`, `date`, `time`
   - file content read for full report body
 
@@ -350,7 +350,7 @@ The right panel is intentionally rendered as 4 stages:
 |---|---|---|---|
 | Feed list | `/api/feed` | `fetch_feed_rows()` | `raw_events` + left joins to `normalized_posts`, `content_enrichments`, `fact_signals` + report directory scan |
 | Author dropdown | `/api/authors` | `fetch_authors()` | distinct recent authors from `raw_events` |
-| Report list | `/api/reports` | `fetch_reports()` | generated markdown files in `scripts/v3/reports/` |
+| Report list | `/api/reports` | `fetch_reports()` | generated markdown files in `$HOME/.finagent/reports/` |
 | Report content | `/api/report/<filename>` | `fetch_report_content()` | selected markdown report file |
 | Trace detail | `/api/trace/<raw_event_id>` | `fetch_trace_detail()` | `raw_events` + `normalized_posts` + `content_enrichments` + latest `fact_signals` + `events` + report directory scan |
 
@@ -359,8 +359,9 @@ The right panel is intentionally rendered as 4 stages:
 - CLI entry: `scripts/finagent-monitor-v3.py`
 - Package root: `scripts/v3/finagent_monitor_v3/`
 - Dashboard: `dashboard/app.py`
-- SQLite DB default: `scripts/v3/data/finagent_monitor_v3.db`
-- Reports default: `scripts/v3/reports/`
+- SQLite DB default: `$HOME/.finagent/finagent_monitor_v3.db`
+- Reports default: `$HOME/.finagent/reports/`
+- Feedback weights default: `$HOME/.finagent/feedback_weights.json`
 
 ## Current Status
 

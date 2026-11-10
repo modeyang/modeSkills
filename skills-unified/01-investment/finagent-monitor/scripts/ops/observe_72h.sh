@@ -2,13 +2,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT_DIR/scripts/finagent-runtime-paths.sh"
 cd "$ROOT_DIR"
 
 DURATION_HOURS=72
 INTERVAL_MINUTES=60
-DB_PATH="${FINAGENT_DB_PATH:-$ROOT_DIR/scripts/v3/data/finagent_monitor_v3.db}"
-REPORTS_DIR="${FINAGENT_REPORTS_DIR:-$ROOT_DIR/scripts/v3/reports}"
-OBS_LOG_DIR="${FINAGENT_OBS_LOG_DIR:-$ROOT_DIR/logs/observation}"
+DB_PATH="$FINAGENT_DB_PATH"
+REPORTS_DIR="$FINAGENT_REPORT_DIR"
+OBS_LOG_DIR="${FINAGENT_OBS_LOG_DIR:-$FINAGENT_LOG_DIR/observation}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

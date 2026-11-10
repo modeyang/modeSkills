@@ -109,7 +109,7 @@ FINAGENT_ENABLE_ENTITY_EXTRACTION=true \
 python3 scripts/finagent-monitor-v3.py --sources x-list --mode intraday
 ```
 
-The OpenAI-compatible client reads `scripts/.env` keys `LLM_API_KEY`,
+The OpenAI-compatible client reads `$HOME/.finagent/.env` keys `LLM_API_KEY`,
 `LLM_BASE_URL`, and `LLM_MODEL`; process environment variables override the file.
 
 This stage reuses `signal_entities` / `entity_extraction_state`, is bounded by
@@ -163,8 +163,8 @@ Feedback CLI:
 ```bash
 python3 scripts/finagent-feedback-v3.py add --signal-id 123 --label useful --note "manual confirmation"
 python3 scripts/finagent-feedback-v3.py summary --days 14
-python3 scripts/finagent-feedback-v3.py weights --days 30 --output scripts/v3/data/feedback_weights.json
-python3 scripts/finagent-feedback-v3.py show-weights --path scripts/v3/data/feedback_weights.json
+python3 scripts/finagent-feedback-v3.py weights --days 30
+python3 scripts/finagent-feedback-v3.py show-weights --path "$HOME/.finagent/feedback_weights.json"
 ```
 
 ## Ops
@@ -199,15 +199,12 @@ bash scripts/finagent-monitor-v3-healthcheck.sh
 Acceptance report (phase-4A/4B/4C/5/6 metrics):
 
 ```bash
-python3 scripts/v3/ops/acceptance_report.py \
-  --db-path scripts/v3/data/finagent_monitor_v3.db \
-  --reports-dir scripts/v3/reports \
-  --window-hours 72
+python3 scripts/v3/ops/acceptance_report.py --window-hours 72
 ```
 
 Outputs:
-- `scripts/v3/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.md`
-- `scripts/v3/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.json`
+- `$HOME/.finagent/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.md`
+- `$HOME/.finagent/reports/acceptance/acceptance-YYYYMMDD-HHMMSS.json`
 
 LaunchAgent template:
 
@@ -219,11 +216,16 @@ Switch launchd to v3 (disable v2, enable v3):
 bash scripts/ops/switch_to_v3_launchd.sh
 ```
 
-Legacy v1/v2 launchd files and rollback helpers were archived on 2026-03-29:
+Legacy v1/v2 launchd files and rollback helpers remain in the source repo's archive and were not copied into this source-only package. New data-retention archives go to `$HOME/.finagent/archives/`.
 
-```text
-archives/legacy/20260329-v1-v2-cleanup/
+Fact-store retention keeps the last 60 days by source-post `created_at`. The default is dry-run; `--apply` exports and verifies affected rows before the transactional delete and `VACUUM`:
+
+```bash
+python3 scripts/ops/archive_old_posts.py
+python3 scripts/ops/archive_old_posts.py --apply
 ```
+
+Old raw-event IDs are removed from the dedupe key; rescanning the same expired window can reinsert those posts. Dead-letter rows are archived and retained with their raw-event reference cleared. The archive is stored under `$HOME/.finagent/archives/`.
 
 Retention cleanup (logs/reports + DB vacuum):
 
@@ -258,7 +260,7 @@ python3 -m unittest discover -s scripts/v3/tests -p "test_*.py"
 Run the local content dashboard (queries are read-only; feedback and blogger sync are explicit actions):
 
 ```bash
-# from agent_knb repo root
+# from the modeSkills repository root
 python3 dashboard/app.py
 ```
 

@@ -7,8 +7,11 @@
 #   - URL validation: skips rows where post_id is not numeric
 #   - uses score >= not > for proper threshold handling
 
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
-STATE_FILE="/tmp/finagent_feed_last_seen.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+DB="$FINAGENT_DB_PATH"
+STATE_FILE="$FINAGENT_STATE_DIR/feed_last_seen.txt"
+mkdir -p "$FINAGENT_STATE_DIR"
 TARGET="#Finagent-feed"
 THRESHOLD=60
 INTERVAL=600  # 10 minutes

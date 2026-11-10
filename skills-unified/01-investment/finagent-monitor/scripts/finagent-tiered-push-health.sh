@@ -7,9 +7,14 @@
 #   3. 最近 24h 信号入库量是否正常（DB check）
 # 异常时发通知到 #Finagent-feed，正常时静默
 
-LOG_FILE="/tmp/finagent_tiered.log"
-LOG_PREFIX="/Users/yanggenxing/agent_knb/skills/finagent-monitor/logs"
-DB="/Users/yanggenxing/agent_knb/skills/finagent-monitor/scripts/v3/data/finagent_monitor_v3.db"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+LOG_FILE="$FINAGENT_LOG_DIR/finagent_tiered.log"
+DB="$FINAGENT_DB_PATH"
+SLOCK="${FINAGENT_SLOCK_BIN:-$(command -v slock || true)}"
+if [ -z "$SLOCK" ]; then
+    SLOCK="$(ls -t "$HOME"/.slock/cli-transport/*/*/slock 2>/dev/null | head -1)"
+fi
 
 ALERT_CHANNEL="#Finagent-feed"
 PLIST_NAME="com.nexalpha.finagent-tiered-push.plist"
@@ -93,8 +98,8 @@ ${alert_msg}
 _由 finagent-tiered-push-health.sh 每 30 分钟检查自动触发_
 EOF
     # Also write to error log
-    echo "${NOW} - HEALTH CHECK FAIL: ${alert_msg}" >> "${LOG_PREFIX}/finagent-tiered-push-health-error.log"
+    printf '%s\n' "${NOW} - HEALTH CHECK FAIL: ${alert_msg}" >> "$FINAGENT_LOG_DIR/finagent-tiered-push-health-error.log"
 else
     # Silent — just log healthy status
-    echo "${NOW} - HEALTH OK | signals(24h):${signal_count} | plist:ok" >> "${LOG_PREFIX}/finagent-tiered-push-health.log"
+    printf '%s\n' "${NOW} - HEALTH OK | signals(24h):${signal_count} | plist:ok" >> "$FINAGENT_LOG_DIR/finagent-tiered-push-health.log"
 fi

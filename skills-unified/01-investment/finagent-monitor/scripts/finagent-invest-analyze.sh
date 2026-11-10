@@ -2,7 +2,8 @@
 # Existing schedule; research intake and explicit final-summary push only.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOG_DIR="${SCRIPT_DIR}/../logs"
+source "$SCRIPT_DIR/finagent-runtime-paths.sh"
+LOG_DIR="$FINAGENT_LOG_DIR"
 mkdir -p "$LOG_DIR"
 LOG_FILE="${LOG_DIR}/invest-analyzer.log"
 LOOKBACK_HOURS="${FINAGENT_INVEST_LOOKBACK:-4}"
