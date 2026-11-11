@@ -7,6 +7,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -18,12 +19,14 @@ from typing import Any
 SKILL = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 TRADING_DAY = FIXTURES / 'trading_day'
+WATCHLIST_METRICS = FIXTURES / 'watchlist_metrics'
 CODES = ['600519.SH', '000001.SZ', '300750.SZ', '601318.SH']
 SEND_MESSAGE_ID = 'om_t6_test_message'
 
 sys.path.insert(0, str(SKILL / 'scripts'))
 datasource: Any = importlib.import_module('datasource')
 engine = importlib.import_module('auction_engine')
+holdings: Any = importlib.import_module('holdings')
 render = importlib.import_module('render')
 deliver = importlib.import_module('deliver')
 
@@ -83,7 +86,7 @@ def sample_result():
 def arguments(**overrides):
     base = {'today': True, 'codes': [','.join(CODES)], 'codes_file': None,
             'out_dir': None, 'fixture': str(TRADING_DAY), 'json': False,
-            'no_deliver': False, 'deliver': False}
+            'deliver': False}
     base.update(overrides)
     return engine.argparse.Namespace(**base)
 
@@ -254,6 +257,27 @@ class DeliveryTest(unittest.TestCase):
         changed['quotes'][0]['auction_price'] = 1446
         self.assertNotEqual(key_of(changed), key_of(first))
 
+    def test_idempotency_key_ignores_the_run_clock_and_timing(self):
+        """A later run of the same day must map to the same key, not re-send."""
+        first = sample_result()
+        second = sample_result()
+        second['run_started_at'] = '2026-11-11T14:33:00+08:00'
+        second['timing'] = {'elapsed_ms': 4321, 'budget_ms': 1500, 'budget_status': 'over'}
+        self.assertEqual(key_of(first), key_of(second))
+
+    def test_disabled_record_has_the_seven_documented_keys(self):
+        record = deliver.disabled_record()
+        self.assertEqual(sorted(record), sorted(render.DELIVERY_KEYS))
+        self.assertEqual(record['status'], 'disabled')
+        self.assertIsNone(record['reason'])
+        self.assertIsNone(record['idempotency_key'])
+        self.assertIsNone(record['artifact_digest'])
+        self.assertFalse(record['verified'])
+        payload = sample_result()
+        payload['delivery'] = record
+        payload['timing'] = {'elapsed_ms': 12, 'budget_ms': 1500, 'budget_status': 'ok'}
+        self.assertEqual(render.validate_auction(payload), [])
+
 
 class EngineDeliveryTest(unittest.TestCase):
     def setUp(self):
@@ -275,13 +299,34 @@ class EngineDeliveryTest(unittest.TestCase):
         self.assertEqual(payload['delivery']['status'], 'disabled')
         self.assertFalse(self.receipts.exists())
 
-    def test_no_deliver_wins_over_deliver(self):
+    def test_deliver_is_the_only_switch(self):
+        with self.assertRaises(SystemExit) as caught:
+            engine.main(['--today', '--no-deliver'])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_invalid_result_is_never_sent(self):
+        """Gates and contract validation run before delivery, so nothing reaches Feishu."""
+        original = holdings.analyze
+        holdings.analyze = lambda *args, **kwargs: {'source': 'watchlist',
+                                                    'coverage': 'complete'}
+        previous = os.environ.get('INVESTRAG_ROOT')
+        os.environ['INVESTRAG_ROOT'] = str(WATCHLIST_METRICS)
         fake = FakeLark()
-        status, output = run_engine(
-            arguments(out_dir=str(self.root / 'out'), deliver=True, no_deliver=True),
-            fake, self.receipts)
-        self.assertEqual(status, 0, output)
-        self.assertEqual(fake.calls, [])
+        out = self.root / 'out'
+        try:
+            status, output = run_engine(arguments(out_dir=str(out), deliver=True, codes=None),
+                                        fake, self.receipts)
+        finally:
+            holdings.analyze = original
+            if previous is None:
+                os.environ.pop('INVESTRAG_ROOT', None)
+            else:
+                os.environ['INVESTRAG_ROOT'] = previous
+        self.assertEqual(status, engine.EXIT_CONTRACT, output)
+        self.assertEqual(json.loads(output)['code'], 'contract-invalid')
+        self.assertEqual(fake.calls, [], 'an invalid report must not be sent')
+        self.assertFalse(out.exists(), 'a refused run must not create the output directory')
+        self.assertFalse(self.receipts.exists())
 
     def test_engine_sends_once_then_skips_the_same_key(self):
         fake = FakeLark()

@@ -14,9 +14,15 @@ VOLUME_RATIO_LABELS = ('>=2', '1-2', '0.5-1', '<0.5')
 PCT_BUCKETS = ('limit_up_price_open', 'high_open', 'flat_open', 'low_open')
 UNCLASSIFIED = 'unclassified'
 BENCHMARK_FIELDS = ('thscode', 'ticker', 'name', 'auction_pct', 'tags')
+# Prior-day ladder tiers, high to low; `seven_over` is 7+ boards.
+LADDER_TIERS = ('seven_over', 'six_board', 'five_board', 'four_board', 'three_board',
+                'two_board')
+LADDER_FIELDS = ('thscode', 'name', 'board_num', 'seal_nextday')
 THRESHOLD_NOTE = ('涨停价开盘按 auction_pct >= 9.9 近似（未区分 ST/科创/创业/北交所涨跌幅限制）；'
                   '开平与量比分档均为描述性阈值，未校准、未回测，仅作人工核验线索')
 BENCHMARK_NOTE = '前一日竞价基准，仅作对照；不参与分档阈值，也不作为当日强度结论'
+LADDER_NOTE = ('前一日涨停梯队，仅作对照；连板高度取梯队内最高 board_num，延续率为 '
+               'seal_nextday 为 true 的占比（首板/连板延续的近似代理），未校准、未回测')
 
 
 def _number(value):
@@ -179,6 +185,47 @@ def benchmark_context(raw, requested_date):
     if context['date'] != requested_date:
         gaps.append(f'竞价基准日期不一致: 请求 {requested_date}，返回 {context["date"]}（仅作对照）')
     return context, gaps
+
+
+def ladder_baseline(raw, requested_date):
+    """Prior-day 连板高度/梯队计数/延续率. Absent or unobserved data is a gap, never zero."""
+    days = [day for day in (raw or {}).get('items') or [] if isinstance(day, dict)]
+    day = next((entry for entry in days if entry.get('date') == requested_date), None)
+    if day is None:
+        return None, [f'连板梯队缺口: special limit-up-ladder 未返回 {requested_date}，'
+                      f'未编造连板高度']
+    boards = day.get('boards')
+    if not isinstance(boards, dict):
+        boards = {}
+    tiers = {}
+    entries = []
+    for tier in LADDER_TIERS:
+        members = [dict({field: item.get(field) for field in LADDER_FIELDS}, tier=tier)
+                   for item in boards.get(tier) or [] if isinstance(item, dict)]
+        tiers[tier] = len(members)
+        entries.extend(members)
+    heights = [entry['board_num'] for entry in entries if _number(entry.get('board_num'))]
+    # seal_nextday is null for the current date; only observed booleans can be counted.
+    observed = [entry['seal_nextday'] for entry in entries
+                if isinstance(entry.get('seal_nextday'), bool)]
+    sealed = sum(1 for value in observed if value)
+    gaps = []
+    if not entries:
+        gaps.append(f'连板梯队缺口: {requested_date} 梯队为空，连板高度留空')
+    if not observed and entries:
+        gaps.append(f'连板梯队缺口: {requested_date} 的 seal_nextday 全为 null，延续率留空')
+    baseline = {
+        'role': 'context_only',
+        'date': day.get('date'),
+        'max_board_num': max(heights) if heights else None,
+        'tier_counts': tiers,
+        'entry_count': len(entries),
+        'continuation': {'observed': len(observed), 'sealed': sealed,
+                         'rate': _ratio(sealed, len(observed))},
+        'calibration': 'none',
+        'note': LADDER_NOTE,
+    }
+    return baseline, gaps
 
 
 def _fmt(value):

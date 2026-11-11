@@ -6,6 +6,9 @@ from pathlib import Path
 
 SHANGHAI = dt.timezone(dt.timedelta(hours=8))
 CLI = 'hithink-finance'
+# Bounds every upstream read so a hung CLI cannot hold the run past its 10s flow
+# budget; 5s is already over the 1.5s engine budget and is reported as over-budget.
+TIMEOUT = 5
 
 # Auction-stage fields the engine may see. Anything else in the upstream item,
 # notably last_price/open_price from the continuous session, is dropped here.
@@ -15,6 +18,27 @@ AUCTION_FIELDS = (
     'auction_yesterday_ratio_pct', 'auction_volume_ratio', 'pre_close_price',
     'float_market_cap',
 )
+# Ladder entries carry no prices; only these fields are meaningful to the baseline.
+LADDER_FIELDS = ('thscode', 'ticker', 'name', 'board_num', 'seal_nextday', 'sign_level')
+
+
+def sanitize_ladder(envelope):
+    """special limit-up-ladder -> {items: [{date, boards{tier: [{...}]}}]}.
+
+    The upstream quote-like fields (price, change) are dropped like the snapshot's,
+    because the prior-day baseline is only about board height and sealing.
+    """
+    days = []
+    for day in (envelope.get('data') or {}).get('item') or []:
+        boards = day.get('boards') if isinstance(day.get('boards'), dict) else {}
+        days.append({
+            'date': day.get('date'),
+            'boards': {tier: [{field: entry[field] for field in LADDER_FIELDS
+                               if field in entry}
+                              for entry in entries or [] if isinstance(entry, dict)]
+                       for tier, entries in boards.items() if isinstance(tier, str)},
+        })
+    return {'items': days}
 
 
 class SourceError(Exception):
@@ -46,7 +70,14 @@ class HithinkSource:
         self.binary = binary
 
     def _call(self, args):
-        result = subprocess.run([self.binary, *args], text=True, capture_output=True)
+        try:
+            result = subprocess.run([self.binary, *args], text=True, capture_output=True,
+                                    timeout=TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise SourceError(f'hithink-finance {args[0]}: 超过 {TIMEOUT}s 未返回，'
+                              f'按上游不可用处理') from exc
+        except OSError as exc:
+            raise SourceError(f'hithink-finance {args[0]}: 无法执行：{exc}') from exc
         # Failures are written to stderr, successes to stdout.
         for stream in (result.stdout, result.stderr):
             try:
@@ -83,6 +114,9 @@ class HithinkSource:
             args.extend(['--date', date])
         return self._call(args).get('data') or {}
 
+    def limit_up_ladder(self):
+        return sanitize_ladder(self._call(['special', 'limit-up-ladder', '--format', 'json']))
+
 
 class FixtureSource:
     """Replays recorded responses; never touches the network."""
@@ -115,3 +149,7 @@ class FixtureSource:
 
     def auction_benchmark(self, date=None):
         return self._load('auction-benchmark.json').get('data') or {}
+
+    def limit_up_ladder(self):
+        # No recorded ladder is a gap, not a zero baseline.
+        return sanitize_ladder(self._load('limit-up-ladder.json'))

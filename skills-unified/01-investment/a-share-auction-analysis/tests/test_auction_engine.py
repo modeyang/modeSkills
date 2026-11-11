@@ -41,14 +41,16 @@ def keys_of(value):
 
 
 class TracerBulletTest(unittest.TestCase):
-    def test_offline_run_writes_both_artifacts_within_two_seconds(self):
+    def test_offline_run_writes_both_artifacts_within_the_engine_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / 'out'
             result, elapsed = run_engine(
                 '--today', '--codes', ','.join(CODES),
                 '--fixture', str(FIXTURES / 'trading_day'), '--out-dir', str(out))
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertLess(elapsed, 2.0)
+            self.assertLess(elapsed, 1.5, 'engine CLI budget is 1.5s')
+            self.assertTrue(result.stdout.startswith('✅'), result.stdout)
+            self.assertEqual(result.stderr, '')
 
             payload = json.loads((out / 'auction.json').read_text())
             text = (out / 'auction.md').read_text()
@@ -69,6 +71,12 @@ class TracerBulletTest(unittest.TestCase):
             self.assertEqual(len(payload['quotes']), len(CODES))
             self.assertEqual(payload['quotes'][0]['auction_price'], 1445)
             self.assertEqual(payload['quotes'][0]['name'], '贵州茅台')
+
+            timing = payload['timing']
+            self.assertEqual(timing['budget_ms'], engine.BUDGET_MS)
+            self.assertEqual(timing['budget_status'], 'ok')
+            self.assertIsInstance(timing['elapsed_ms'], int)
+            self.assertLess(timing['elapsed_ms'], engine.BUDGET_MS)
 
             self.assertIn(RECORDED_DAY, text)
             self.assertIn('600519', text)
@@ -149,6 +157,33 @@ class TracerBulletTest(unittest.TestCase):
 
 
 class SourceBoundaryTest(unittest.TestCase):
+    def test_upstream_timeout_is_a_source_error_not_a_hang(self):
+        original = datasource.subprocess.run
+
+        def fake_run(*args, **kwargs):
+            self.assertIn('timeout', kwargs, 'a subprocess must always be bounded')
+            raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+
+        datasource.subprocess.run = fake_run
+        try:
+            with self.assertRaises(datasource.SourceError) as caught:
+                datasource.HithinkSource().auction_final(['600519'])
+        finally:
+            datasource.subprocess.run = original
+        self.assertIn('未返回', str(caught.exception))
+
+    def test_failure_envelope_stays_machine_readable_with_a_human_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'out'
+            out.mkdir()
+            (out / 'auction.json').write_text('{"kept": true}')
+            result, _ = run_engine(
+                '--today', '--codes', ','.join(CODES),
+                '--fixture', str(FIXTURES / 'trading_day'), '--out-dir', str(out))
+        self.assertEqual(result.returncode, 5)
+        self.assertEqual(json.loads(result.stdout)['code'], 'artifact-exists')
+        self.assertTrue(result.stderr.startswith('❌'), result.stderr)
+
     def test_cli_validation_error_on_stderr_is_an_input_error(self):
         envelope = {'ok': False, 'error': {'code': 'CLI_BAD_ARGUMENT', 'category': 'validation',
                                            'message': 'thscodes must be comma-separated'}}
@@ -178,7 +213,7 @@ class SourceBoundaryTest(unittest.TestCase):
 
         args = engine.argparse.Namespace(today=True, codes=['600519'], codes_file=None,
                                          out_dir=tempfile.mkdtemp(), fixture=None,
-                                         json=False, no_deliver=False)
+                                         json=False, deliver=False)
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             status = engine.run(args, BadInputSource())

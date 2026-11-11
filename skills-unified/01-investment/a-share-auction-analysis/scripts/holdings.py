@@ -60,7 +60,7 @@ def _dedupe(entries):
     return list(merged.values())
 
 
-def from_portfolio_sync(target, assembled=None):
+def from_portfolio_sync(target):
     """portfolio_collector.py snapshots --date D, JSON stdout only."""
     if not COLLECTOR.is_file():
         raise HoldingsError(f'portfolio-sync 未安装: {COLLECTOR}')
@@ -101,7 +101,7 @@ def from_portfolio_sync(target, assembled=None):
     return entries, evidence
 
 
-def from_latest_holdings(target, assembled=None):
+def from_latest_holdings(target):
     """<INVESTRAG_ROOT>/01_sources/research/daily/latest_holdings.json, masked on read."""
     path = universe.root() / DAILY / 'latest_holdings.json'
     try:
@@ -148,12 +148,12 @@ def read(target, assembled=None, allow_subprocess=True):
     readers = [('portfolio-sync', from_portfolio_sync),
                ('latest_holdings', from_latest_holdings)]
     if assembled is not None:
-        readers.append(('watchlist', from_watchlist))
+        readers.append(('watchlist', lambda target: from_watchlist(target, assembled)))
     for kind, reader in readers:
         if kind == 'portfolio-sync' and not allow_subprocess:
             continue
         try:
-            entries, evidence = reader(target, assembled)
+            entries, evidence = reader(target)
         except HoldingsError as exc:
             gaps.append(f'持仓腿 {kind} 不可用: {exc}')
             continue

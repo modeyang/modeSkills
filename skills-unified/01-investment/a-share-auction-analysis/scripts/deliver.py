@@ -31,7 +31,6 @@ import render
 SKILL_DIR = Path(__file__).resolve().parents[1]
 # The only copy of the target group id in this skill; everything else references this.
 GROUP_ID = 'oc_2dacf1e9a6b5e7d0263847d25123e27a'
-GROUP_ID_PATTERN = re.compile(r'^oc_[0-9a-f]{32}$')
 CLI = 'lark-cli'
 RECEIPT_DIR = SKILL_DIR / 'user-data' / 'auction-delivery'
 RECEIPT_FILE = 'receipts.jsonl'
@@ -59,8 +58,9 @@ class DeliveryError(Exception):
 # ------------------------------------------------------------------- idempotency
 
 def artifact_digest(result):
-    """Digest of the report itself, ignoring the delivery bookkeeping block."""
-    payload = {key: value for key, value in result.items() if key != 'delivery'}
+    """Digest of the report itself, ignoring per-run bookkeeping (delivery, timing, clock)."""
+    payload = {key: value for key, value in result.items()
+               if key not in ('delivery', 'timing', 'run_started_at')}
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
@@ -236,6 +236,7 @@ def deliver(result, receipt_dir=None, runner=None):
 
 
 def disabled_record():
-    """The recorded outcome when delivery was not requested."""
+    """The recorded outcome when delivery was not requested; same seven keys as a send."""
     return {'status': 'disabled', 'reason': None, 'detail': None,
-            'contract_version': render.CONTRACT_VERSION}
+            'idempotency_key': None, 'artifact_digest': None,
+            'contract_version': render.CONTRACT_VERSION, 'verified': False}

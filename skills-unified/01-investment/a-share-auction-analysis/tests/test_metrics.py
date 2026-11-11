@@ -23,6 +23,7 @@ sys.path.insert(0, str(SKILL / 'scripts'))
 datasource = importlib.import_module('datasource')
 engine = importlib.import_module('auction_engine')
 metrics = importlib.import_module('metrics')
+render = importlib.import_module('render')
 universe = importlib.import_module('universe')
 
 
@@ -296,7 +297,63 @@ class PriorTradingDayTest(unittest.TestCase):
         self.assertIsNone(engine.prior_trading_day({'20261111'}, engine.dt.date(2026, 11, 11)))
 
 
-class UniverseGroupingTest(unittest.TestCase):
+class LadderBaselineTest(unittest.TestCase):
+    def raw(self):
+        """The recorded special limit-up-ladder response, in datasource's sanitized shape."""
+        envelope = json.loads((METRICS_DAY / 'limit-up-ladder.json').read_text())
+        return datasource.sanitize_ladder(envelope)
+
+    def test_prior_day_height_tiers_and_continuation_rate(self):
+        baseline, gaps = metrics.ladder_baseline(self.raw(), PRIOR_DAY)
+        self.assertEqual(gaps, [])
+        self.assertEqual(baseline['role'], 'context_only')
+        self.assertEqual(baseline['calibration'], 'none')
+        self.assertEqual(baseline['date'], PRIOR_DAY)
+        self.assertEqual(baseline['max_board_num'], 7)
+        self.assertEqual(baseline['tier_counts'], {'seven_over': 1, 'six_board': 0,
+                                                   'five_board': 0, 'four_board': 0,
+                                                   'three_board': 4, 'two_board': 15})
+        self.assertEqual(baseline['entry_count'], 20)
+        self.assertEqual(baseline['continuation'], {'observed': 20, 'sealed': 7, 'rate': 0.35})
+        self.assertIn('近似代理', baseline['note'])
+
+    def test_the_current_day_null_seals_are_never_counted_as_zero(self):
+        """The newest ladder day has seal_nextday=null; asking for it must yield a gap, not 0."""
+        baseline, gaps = metrics.ladder_baseline(
+            self.raw(), TARGET_DAY)
+        self.assertIsNone(baseline['continuation']['rate'])
+        self.assertEqual(baseline['continuation']['observed'], 0)
+        self.assertEqual(len(gaps), 1)
+        self.assertIn('seal_nextday', gaps[0])
+
+    def test_missing_day_or_empty_ladder_is_a_gap_not_a_zero(self):
+        baseline, gaps = metrics.ladder_baseline(self.raw(), '2026-01-05')
+        self.assertIsNone(baseline)
+        self.assertIn('连板梯队缺口', gaps[0])
+
+        empty, gaps = metrics.ladder_baseline(
+            {'items': [{'date': PRIOR_DAY, 'boards': {}}]}, PRIOR_DAY)
+        self.assertIsNone(empty['max_board_num'])
+        self.assertEqual(empty['entry_count'], 0)
+        self.assertIn('梯队为空', gaps[0])
+
+    def test_ladder_entries_follow_the_documented_shape(self):
+        baseline, _ = metrics.ladder_baseline(self.raw(), PRIOR_DAY)
+        for tier in metrics.LADDER_TIERS:
+            self.assertIn(tier, baseline['tier_counts'])
+        self.assertEqual(sum(baseline['tier_counts'].values()), baseline['entry_count'])
+
+    def test_sanitizer_keeps_only_ladder_fields(self):
+        envelope = json.loads((METRICS_DAY / 'limit-up-ladder.json').read_text())
+        envelope['data']['item'][0]['boards']['two_board'][0]['last_price'] = 12.0
+        day = datasource.sanitize_ladder(envelope)['items'][0]
+        entry = day['boards']['two_board'][0]
+        self.assertNotIn('last_price', entry)
+        self.assertIn('board_num', entry)
+        self.assertTrue(set(entry) <= set(datasource.LADDER_FIELDS))
+
+
+class EarlierDayRuleTest(unittest.TestCase):
     def test_watchlist_direction_and_roles_are_exposed_as_a_grouping_input(self):
         assembled = universe.from_watchlist(TARGET_DAY, base=WATCHLIST_METRICS)
         grouping = assembled['grouping']
@@ -374,6 +431,22 @@ class EngineMetricsTest(unittest.TestCase):
             self.assertEqual(benchmark['item_count'], 6)
             self.assertIn('仅作对照', benchmark['note'])
             self.assertNotIn('竞价基准缺口', ' '.join(payload['gaps']))
+
+            ladder = benchmark['ladder']
+            self.assertEqual(ladder['role'], 'context_only')
+            self.assertEqual(ladder['calibration'], 'none')
+            self.assertEqual(ladder['date'], PRIOR_DAY)
+            self.assertEqual(ladder['max_board_num'], 7)
+            self.assertEqual(ladder['tier_counts']['two_board'], 15)
+            self.assertEqual(ladder['continuation']['rate'], 0.35)
+            # The baseline is rendered in the 前一日基准 section and in the Feishu body.
+            markdown = render.render_markdown(payload)
+            message = render.render_message(payload)
+            self.assertIn('连板高度：7 板', markdown)
+            self.assertIn('连板高度 7 板', message)
+            for text in (markdown, message):
+                self.assertIn('0.35', text)
+                self.assertNotIn('未取得前一日梯队', text)
 
             self.assertEqual([(row['kind'], row['thscode']) for row in payload['recheck_anchors']],
                              [('limit_up_price_open', '600715.SH'),
@@ -457,7 +530,7 @@ class EngineMetricsTest(unittest.TestCase):
             args = engine.argparse.Namespace(
                 today=True, codes=['601595.SH'], codes_file=None,
                 out_dir=str(Path(directory) / 'out'), fixture=str(METRICS_DAY),
-                json=False, no_deliver=False)
+                json=False, deliver=False)
             self.assertEqual(engine.run(args, source), 0)
         self.assertEqual(calls, [PRIOR_DAY])
 
