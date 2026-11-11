@@ -5,6 +5,7 @@ agent-contract-architect CLI: L4 级面向 Agent 机器契约的审计、生成�
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -77,13 +78,16 @@ def _safe_write_text(file_path: str, text: str) -> bool:
 
 def scaffold_contract(name: str, output_dir: str, intent: str = "") -> list[str]:
     """生成四大支柱 L3 机器契约骨架工件"""
+    slug = name.strip().lower().replace(" ", "-").replace("_", "-")
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+        print("[ERROR] 无效的名称", file=sys.stderr)
+        return []
     try:
         os.makedirs(output_dir, exist_ok=True)
     except OSError as err:
         print(f"[ERROR] 创建输出目录失败: {err}", file=sys.stderr)
         return []
 
-    slug = name.strip().lower().replace(" ", "-").replace("_", "-")
     intent_desc = intent if intent else f"执行 {slug} 相关领域任务的标准能力接口"
     created_files = []
 
@@ -172,34 +176,24 @@ def scaffold_contract(name: str, output_dir: str, intent: str = "") -> list[str]
 
     # 4. 机器验证探针脚本
     probe_path = os.path.join(output_dir, f"{slug}_probe.py")
-    probe_code = f'''#!/usr/bin/env python3
+    # Embed the same standalone validation and verification logic in the probe.
+    import inspect
+    probe_code = "#!/usr/bin/env python3\nimport json\nimport sys\nfrom typing import Any\n\n"
+    probe_code += inspect.getsource(_safe_load_json) + "\n" + inspect.getsource(_eval_map) + "\n" + inspect.getsource(verify_evals)
+    probe_code += """
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        print('[PROBE_ERROR] expected baseline and current paths', file=sys.stderr)
+        sys.exit(1)
+    result = verify_evals(sys.argv[1], sys.argv[2])
+    if result.get('error'):
+        print('[PROBE_ERROR] invalid input: ' + result['error'], file=sys.stderr)
+    elif not result['passed']:
+        print('[FAILED] Task Flip: ' + str(result['regression_flips']), file=sys.stderr)
+    else:
+        print('[PASSED] no Task Flip')
+    sys.exit(result['exit_code'])
 """
-{slug} 自动化验证探针：对比基线评测，执行零回归与 Task Flip 拦截。
-"""
-import json
-import sys
-
-def main():
-    if len(sys.argv) < 3:
-        print("Usage: python3 {slug}_probe.py <baseline_eval.json> <current_eval.json>")
-        sys.exit(1)
-    try:
-        with open(sys.argv[1], encoding='utf-8') as f1, open(sys.argv[2], encoding='utf-8') as f2:
-            base = {{c["case_id"]: c.get("passed", False) for c in json.load(f1)}}
-            curr = {{c["case_id"]: c.get("passed", False) for c in json.load(f2)}}
-    except Exception as e:
-        print(f"[PROBE_ERROR] 读取评测文件失败: {{e}}", file=sys.stderr)
-        sys.exit(1)
-    flips = [cid for cid, p in base.items() if p and not curr.get(cid, False)]
-    if flips:
-        print(f"[FAILED] 检测到翻转恶化用例: {{flips}}", file=sys.stderr)
-        sys.exit(1)
-    print(f"[PASSED] 验证通过，未发生翻转回归。")
-    sys.exit(0)
-
-if __name__ == "__main__":
-    main()
-'''
     if _safe_write_text(probe_path, probe_code):
         created_files.append(probe_path)
 
@@ -210,43 +204,31 @@ def _safe_load_json(file_path: str) -> Any:
     try:
         with open(file_path, encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, json.JSONDecodeError) as err:
+    except (OSError, UnicodeError, json.JSONDecodeError) as err:
         print(f"[ERROR] 读取 JSON 文件 {file_path} 失败: {err}", file=sys.stderr)
         return None
 
+def _eval_map(items: Any) -> dict[str, bool]:
+    if not isinstance(items, (list, dict)) or not items:
+        raise ValueError("expected a non-empty list or dict")
+    result = {}
+    entries = ((item.get("case_id", item.get("id")), item) if isinstance(item, dict) else (None, item) for item in items) if isinstance(items, list) else items.items()
+    for cid, value in entries:
+        if not isinstance(cid, str) or not cid.strip() or cid in result:
+            raise ValueError("missing, invalid or duplicate case ID")
+        passed = value.get("passed") if isinstance(value, dict) else value
+        if type(passed) is not bool:
+            raise ValueError("passed must be boolean")
+        result[cid] = passed
+    return result
+
 def verify_evals(baseline_path: str, current_path: str) -> dict[str, Any]:
-    """对比基线与当前评测结果，检测翻转恶化 (Task Flips)"""
-    base_raw = _safe_load_json(baseline_path)
-    curr_raw = _safe_load_json(current_path)
-
-    if base_raw is None or curr_raw is None:
-        return {
-            "passed": False,
-            "error": "无法读取评测数据文件",
-            "regression_flips": [],
-            "new_passes": [],
-            "baseline_summary": "0/0",
-            "current_summary": "0/0",
-            "exit_code": 1
-        }
-
-    def to_map(items):
-        res = {}
-        if isinstance(items, list):
-            for it in items:
-                cid = it.get("case_id") or it.get("id")
-                if cid:
-                    res[str(cid)] = bool(it.get("passed", False))
-        elif isinstance(items, dict):
-            for k, v in items.items():
-                if isinstance(v, dict):
-                    res[str(k)] = bool(v.get("passed", False))
-                else:
-                    res[str(k)] = bool(v)
-        return res
-
-    base_map = to_map(base_raw)
-    curr_map = to_map(curr_raw)
+    """Compare validated evaluation results for Task Flips."""
+    try:
+        base_map = _eval_map(_safe_load_json(baseline_path))
+        curr_map = _eval_map(_safe_load_json(current_path))
+    except ValueError as err:
+        return {"passed": False, "error": str(err), "regression_flips": [], "new_passes": [], "baseline_summary": "0/0", "current_summary": "0/0", "exit_code": 1}
 
     flips = [cid for cid, p in base_map.items() if p and not curr_map.get(cid, False)]
     new_passes = [cid for cid, p in curr_map.items() if p and not base_map.get(cid, False)]
@@ -282,7 +264,7 @@ def main():
     # scaffold 命令
     p_scaffold = subparsers.add_parser("scaffold", help="为 Agent 能力生成四大支柱 L3 机器契约骨架工件")
     p_scaffold.add_argument("--name", "-n", required=True, help="能力或技能英文标识（slug）")
-    p_scaffold.add_argument("--output-dir", "-o", default="./contracts", help="契约输出目录")
+    p_scaffold.add_argument("--output-dir", "-o", required=True, help="契约输出目录")
     p_scaffold.add_argument("--intent", help="该能力的简短意图描述（≤150 Token）")
 
     # verify 命令
@@ -327,7 +309,10 @@ def main():
         result = verify_evals(args.baseline, args.current)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if not result["passed"]:
-            print(f"\n[ERROR] 检测到 {len(result['regression_flips'])} 个翻转恶化用例，CI 熔断阻断！", file=sys.stderr)
+            if result.get("error"):
+                print(f"[ERROR] 无效评测输入: {result['error']}", file=sys.stderr)
+            else:
+                print(f"\n[ERROR] 检测到 {len(result['regression_flips'])} 个翻转恶化用例，CI 熔断阻断！", file=sys.stderr)
             sys.exit(1)
         else:
             print("\n[SUCCESS] 契约探针核验全量通过，无回归翻转！")

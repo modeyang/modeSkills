@@ -1,5 +1,5 @@
 {
-  "hash": "9f174859e7e3cddd629557b8424f45f2866fd412ab9553d5dab5f81f9fada8d3",
+  "hash": "4f3192b95435cb251aa8418b34fb1cf31733318294acfeb6e8d117113a385c9b",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,8 +36,8 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "603d09e4795f79a088e19ee53c85bf0df0797df4be020988db73157502a9c95f",
-      "selected_count": 6,
+      "hash": "8efe27a0f582d90a204b8e77adef529c67caa6be38294ffec95832456f220f36",
+      "selected_count": 7,
       "skills": [
         {
           "active_core": true,
@@ -98,9 +98,19 @@
           "path": "skills-unified/01-investment/portfolio-sync",
           "token_estimate": 167,
           "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
+          "id": "mode/agent-contract-architect",
+          "install_name": "agent-contract-architect",
+          "path": "skills-unified/03-agent-framework/agent-contract-architect",
+          "token_estimate": 334,
+          "tree_sha256": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0"
         }
       ],
-      "total_tokens": 4698
+      "total_tokens": 5032
     },
     "project/modeskills": {
       "hash": "f6006c9a6d8df51b8c23c1f205a87e2d3855ed159735a919171363e6c6b429b4",
@@ -170,6 +180,6 @@
       "total_tokens": 6003
     }
   },
-  "registry_hash": "55f48547ac58a13a03da5dbf17a5be30a438447c8c0ec319d108bf68f928f896",
+  "registry_hash": "c0c8ced0992d118f4cd8f89ae2886b23ba4104bc0e7a3ad4794e4fd04c8d63cc",
   "version": 1
 }

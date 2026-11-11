@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,11 +41,17 @@ class AgentContractArchitectRegistrationTests(unittest.TestCase):
         self.assertTrue((SKILL_DIR / 'scripts/contract_tool.py').is_file())
 
     def test_profiles_and_lock_consistency(self):
-        for path in (ROOT / 'control-plane/profiles').rglob('*.json'):
-            self.assertNotIn(SKILL_ID, path.read_text(encoding='utf-8'), str(path))
-        lock = json.loads((ROOT / 'control-plane/skills.lock.json').read_text())
-        for profile in lock['profiles'].values():
-            self.assertNotIn(SKILL_ID, [skill['id'] for skill in profile['skills']])
+        global_profile = json.loads((ROOT / 'control-plane/profiles/agents/global.json').read_text())
+        self.assertIn(SKILL_ID, global_profile['include_skills'])
+        project = (ROOT / 'control-plane/profiles/projects/modeskills.json').read_text()
+        self.assertNotIn(SKILL_ID, project)
+        resolved = json.loads(subprocess.check_output([sys.executable, 'scripts/skill_harness.py', 'profile', 'resolve', 'agent/global'], cwd=ROOT))
+        self.assertLess(resolved['total_tokens'], 8000)
+        self.assertIn(SKILL_ID, [skill['id'] for skill in resolved['skills']])
+        plan = json.JSONDecoder().raw_decode(subprocess.check_output([sys.executable, 'deploy_skills.py'], cwd=ROOT, text=True))[0]
+        action = next(item for item in plan['actions'] if item['skill_id'] == SKILL_ID)
+        self.assertTrue((Path(action['source']) / 'SKILL.md').is_file())
+        self.assertTrue((Path(action['source']) / 'scripts/contract_tool.py').is_file())
         with tempfile.TemporaryDirectory() as directory:
             context = build_context(ROOT, state_dir=Path(directory) / 'state')
             validation = validate_registry(context)

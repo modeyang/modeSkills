@@ -138,6 +138,28 @@ class TestCLI(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                               capture_output=True, text=True)
 
+    def test_reject_unsafe_scaffolds_and_invalid_evals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("../escape", "a/b", "a\\b", "..", "bad!", ""):
+                out = root / "output"
+                result = self.run_cli("scaffold", "--name", name, "-o", out)
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertFalse(out.exists())
+            self.assertNotEqual(self.run_cli("scaffold", "--name", "x").returncode, 0)
+            self.assertEqual(self.run_cli("scaffold", "--name", "x", "-o", root / "output").returncode, 0)
+            probe = root / "output/x_probe.py"
+            base, current = root / "base", root / "current"
+            base.write_text('{"a": true}')
+            for data in ('[]', '{}', 'null', '42', '[{}]', '[{"id":"a","passed":1}]', '[{"id":"a","passed":true},{"id":"a","passed":false}]', '{"a":{}}', '{bad'):
+                current.write_text(data)
+                for cmd in ([sys.executable, str(SCRIPT), "verify", "-b", str(base), "-c", str(current)], [sys.executable, str(probe), str(base), str(current)]):
+                    result = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, (data, result.stdout, result.stderr))
+                    self.assertIn("ERROR", result.stderr)
+            current.write_text('[{"case_id":"a","passed":true}]')
+            self.assertEqual(subprocess.run([sys.executable, str(probe), str(base), str(current)]).returncode, 0)
+
     def test_cli_audit_and_scaffold(self):
         audit = self.run_cli("audit", "--context-degraded")
         self.assertEqual(audit.returncode, 0)

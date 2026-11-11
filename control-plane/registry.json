@@ -343,7 +343,7 @@
         "evaluation"
       ],
       "risk_level": "low",
-      "metadata_hash": "sha256:f68dd3b5282970dd2bd6e0d35ccb204d2797f960d524006cb7465d035a6b7ea8",
+      "metadata_hash": "sha256:d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
       "source": {
         "path": "skills-unified/03-agent-framework/agent-contract-architect",
         "type": "local"
