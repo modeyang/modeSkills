@@ -19,3 +19,8 @@
 
 - Open draft PR #82 against `main` with `Closes #80`; the issue will close when the PR is merged.
 - Delivered paths: `CHANGELOG.md`, `CHANGELOGS.md`.
+
+### Complete review and mark PR #82 ready
+
+- Independent review found no concrete issues; 3 CI checks passed and PR #82 was marked ready for review.
+- Delivered paths: `CHANGELOG.md`, `CHANGELOGS.md`.

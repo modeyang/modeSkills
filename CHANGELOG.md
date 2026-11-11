@@ -9,7 +9,7 @@
 - **需求**：避免未传 `--output-dir` 的调用把逐字稿写回 Git 工作区；历史条目中 `user-data/agent-archive` 受忽略规则保护的说明按原文保留，但不再代表当前默认值。
 - **实现**：CLI 默认输出根改为仓库外 `~/.agent-dailogues`，日期目录直接落在其下 `YYYY-MM-DD/`；`ArchiveWriter` 现有 `expanduser()` 负责展开 `~`，显式 `--output-dir` 仍优先。SKILL.md 与 README.md 说明用户级根、日期布局和换机器时自行准备目录，不将归档指向 Git 工作区。治理仅刷新 `control-plane/skills.lock.json`；`registry validate`/`lock check` 未要求改动 `control-plane/registry.json`，故保持原样。
 - **验证**：`registry validate` 0 error / 0 warning；`lock update --write` 后 `lock check` `ok: true`、0 diff；`tests/skill_harness` unittest 38 项 OK；agent-archive 离线合成 pytest 34 passed。源码树用临时 `HOME` 的 `--dry-run` 验证默认 `~/.agent-dailogues/YYYY-MM-DD/` 与显式覆盖路径且无写入；不带 `--output-dir` 对 2026-11-09、2026-11-10 私有归档仅做 `--verify-checksums --json`，均返回 `verified: true`，未读取或展示归档内容。`profile resolve project/modeskills` 为 5710/8000 tokens（5 个技能）。
-- **限制**：当前 harness CLI 不提供 `profile show`，已用 AGENTS.md/CI 的 `profile resolve` 检查预算；本机 08:20 调度命令两处显式传 `--output-dir`，因此其成功输出不能证明未传参时的新默认值；`~/.agents/skills/agent-archive` 仍指向含旧默认值的 checkout，本次未切换全局链接，需在 PR 合入和部署后更新；`~/.agent-dailogues` 仍含私有脱敏派生副本，不纳入任何 Git 工作区或远端。[PR #82](https://github.com/modeyang/modeSkills/pull/82) 已针对 `main` 打开并包含 `Closes #80`，待代码复核后转为 ready，合入时关闭 issue。
+- **限制**：当前 harness CLI 不提供 `profile show`，已用 AGENTS.md/CI 的 `profile resolve` 检查预算；本机 08:20 调度命令两处显式传 `--output-dir`，因此其成功输出不能证明未传参时的新默认值；`~/.agents/skills/agent-archive` 仍指向含旧默认值的 checkout，本次未切换全局链接，需在 PR 合入和部署后更新；`~/.agent-dailogues` 仍含私有脱敏派生副本，不纳入任何 Git 工作区或远端。[PR #82](https://github.com/modeyang/modeSkills/pull/82) 已针对 `main` 打开、通过独立代码复核并标记 ready for review，包含 `Closes #80`；当前 3 项 CI 检查通过，PR 合入时关闭 issue。
 
 
 ### setup-glab-env — 初始化任务变更日志
