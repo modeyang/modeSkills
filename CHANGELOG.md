@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### project-flow — 控制面登记（[Issue #104](https://github.com/modeyang/modeSkills/issues/104)，[规格 #94](https://github.com/modeyang/modeSkills/issues/94)）
+
+- **需求与实现**：将迁移后的 `project-flow` 登记为 `03-agent-framework` 的 first-party、on-demand 技能，生成目录哈希与锁文件；不加入任何 profile。CI 监听技能目录并执行结构检查和单元测试，新增登记及 profile 排除测试。
+- **验证**：registry validate 0 errors、0 warnings；lock check 0 diff；project/modeskills profile 解析成功，选中 6 个技能、6003 tokens，不含 project-flow；技能结构检查与 6 项单元测试通过；harness 44 项测试通过。默认 deploy plan 0 冲突；另用临时、只含 project-flow 的 profile 做定向部署 dry-run，结果 0 冲突、目标为 `~/.agents/skills/project-flow`，未写入目标。
+- **限制**：未执行部署；TechAlpha 兼容迁移由 #105 处理。全量 project/modeskills 部署计划仍有两个既有 unmanaged-symlink 冲突；定向 dry-run 只验证该技能路径，且计划会列出其他未选中技能的移除动作，因此不能直接 apply。
+
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
 - **需求与实现**：纳入 repo-wide retrospective closed-loop 项目文档（README、架构、路线图、数据契约），并在 `AGENTS.md` 建立 handoff 索引；保留 FinAgent Monitor 迁移计划作为历史计划文档。迁移计划中的本机绝对路径已替换为 `$HOME`，不发布用户名与机器目录。
