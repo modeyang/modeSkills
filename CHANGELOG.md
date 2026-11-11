@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-auction-analysis — T1 端到端骨架（[Issue #85](https://github.com/modeyang/modeSkills/issues/85)）
+
+- **需求与实现**：新建技能目录 `skills-unified/01-investment/a-share-auction-analysis/`，提供单命令 `--today --codes <list|file>` 的垂直路径：`market calendar` 交易日门 → `market auction-snapshot --stage final` → 写入目标日目录的 `auction.json` / `auction.md`（默认 `user-data/<日期>/`）。`scripts/datasource.py` 是唯一外呼边界，`HithinkSource` 与 `FixtureSource` 实现同一协议，并在边界按白名单裁剪字段、丢弃 `last_price`/`open_price` 等连续竞价字段；`scripts/auction_engine.py` 负责门禁、结果字典（`schema_version`/`target_date`/`as_of`/`stage`/`data_status`/`degraded`/`request`/`universe`/`quotes`/`gaps` 等契约键）与产物落盘。退出码沿用架构契约：2 非交易日、3 输入不可用、4 上游不可用、5 产物已存在。
+- **验证**：`python3 -m unittest discover -s tests -v` 10 项通过（离线 fixture、无网络），含端到端时延断言（< 2 秒）、结果零 `last_price` 断言、非交易日不落盘、已存在产物不覆盖；真实交易日 2026-11-11 实跑一次成功生成 4 只标的产物且标记 `degraded`（运行晚于 09:30），产物写入临时目录未入库。
+- **限制**：本切片只做显式代码清单，`--codes` 需传 `600519.SH` 形式 thscode，代码归一/股票池/持仓合并（T2/T3）、衍生指标（T4）、产物渲染契约与污染门（T5）、Feishu 送达（T6）、`SKILL.md`/`OUTPUT_CONTRACT.md`/registry（T5/T7）均未包含；离线模式下目标日记为录制快照时间，`--today` 在 fixture 中回放录制日而非墙钟日。
+
 ### 工具链 — 统一任务变更记录到根 `CHANGELOG.md`
 
 - **需求与实现**：仓库根 `AGENTS.md`、`docs/agents/skill-lifecycle.md` 已规定项目级记录写入 `CHANGELOG.md`，但 `git-task-sync` 与 `setup-glab-env` 额外引入 `CHANGELOGS.md`，造成同一次变更重复记录。两项技能统一改为只用根 `CHANGELOG.md`：`git-task-sync` 要求在「未发布」段追加需求、实现、验证、限制及 Issue/PR 链接并纳入精确 manifest；`setup-glab-env` 初始化根 `CHANGELOG.md`，已有文件保留，符号链接和非普通文件路径继续拒绝；`control-plane/registry.json` 中的技能描述同步修正。迁移规则：若旧 `CHANGELOGS.md` 内容已全部包含在 `CHANGELOG.md`，可删除旧文件；否则先合并独有内容，再删除。本次已将仓库旧 `CHANGELOGS.md` 的 4 条交付路径记录并入本段并删除旧文件。

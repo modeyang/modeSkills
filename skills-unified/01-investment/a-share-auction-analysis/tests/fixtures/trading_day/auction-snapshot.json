@@ -1,0 +1,72 @@
+{
+  "ok": true,
+  "command": "market.auction-snapshot",
+  "data": {
+    "item": [
+      {
+        "thscode": "600519.SH",
+        "ticker": "600519",
+        "name": "贵州茅台",
+        "auction_price": 1445,
+        "auction_pct": 0.417,
+        "auction_volume": 239,
+        "auction_amount": 34535500,
+        "auction_unmatched": 8,
+        "auction_turnover_pct": 0.0019,
+        "auction_yesterday_ratio_pct": 1.0374,
+        "auction_volume_ratio": 1.1716,
+        "pre_close_price": 1439,
+        "float_market_cap": 1763902641459.03
+      },
+      {
+        "thscode": "000001.SZ",
+        "ticker": "000001",
+        "name": "平安银行",
+        "auction_price": 11.83,
+        "auction_pct": -0.253,
+        "auction_volume": 1767,
+        "auction_amount": 2090361,
+        "auction_unmatched": 105,
+        "auction_turnover_pct": 0.0009,
+        "auction_yesterday_ratio_pct": 0.2359,
+        "auction_volume_ratio": 0.2605,
+        "pre_close_price": 11.86,
+        "float_market_cap": 228987082893.80002
+      },
+      {
+        "thscode": "300750.SZ",
+        "ticker": "300750",
+        "name": "宁德时代",
+        "auction_price": 246.96,
+        "auction_pct": -1.1962,
+        "auction_volume": 2900,
+        "auction_amount": 71618400,
+        "auction_unmatched": -0.31,
+        "auction_turnover_pct": 0.0068,
+        "auction_yesterday_ratio_pct": 0.9015,
+        "auction_volume_ratio": 0.4879,
+        "pre_close_price": 249.95,
+        "float_market_cap": 1056931279779.8099
+      },
+      {
+        "thscode": "601318.SH",
+        "ticker": "601318",
+        "name": "中国平安",
+        "auction_price": 54.1,
+        "auction_pct": 0,
+        "auction_volume": 2237.84,
+        "auction_amount": 12106714.4,
+        "auction_unmatched": 388.16,
+        "auction_turnover_pct": 0.0021,
+        "auction_yesterday_ratio_pct": 0.5237,
+        "auction_volume_ratio": 0.7591,
+        "pre_close_price": 54.1,
+        "float_market_cap": 574470907322.87
+      }
+    ],
+    "timestamp": 1794369372135,
+    "auction_phase": "closed",
+    "data_status": "final",
+    "total": 4
+  }
+}
