@@ -8,6 +8,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/03-agent-framework/project-flow/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "skills-unified/02-content-extraction/xiaoyuzhou-podcast/**"
       - "tests/**"
@@ -19,6 +20,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/03-agent-framework/project-flow/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "skills-unified/02-content-extraction/xiaoyuzhou-podcast/**"
       - "tests/**"
@@ -72,6 +74,12 @@ jobs:
         run: |
           cd skills-unified/02-content-extraction/xiaoyuzhou-podcast
           python -m unittest discover -s tests -v
+
+      - name: Run project-flow package tests
+        working-directory: skills-unified/03-agent-framework/project-flow
+        run: |
+          sh tests/check_structure.sh
+          python -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Validate registry
         run: |

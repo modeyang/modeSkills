@@ -336,7 +336,7 @@
         "display_name": "xiaoyuzhou-podcast",
         "skill_name": "xiaoyuzhou-podcast"
       },
-      "metadata_hash": "sha256:5a74aa27e9ebe33f92b96723b199243d464006a1db77daf4547004142ba5fd03",
+      "metadata_hash": "sha256:82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042",
       "source": {
         "path": "skills-unified/02-content-extraction/xiaoyuzhou-podcast/SKILL.md",
         "type": "local"
@@ -464,6 +464,28 @@
       "version": "1.0.0",
       "description": "按显式文件清单安全提交和推送任务产物，并在新任务提交前维护 CHANGELOG.md。",
       "tags": ["git", "sync", "manifest", "safe-staging", "delivery", "agent-workflow"],
+      "risk_level": "medium"
+    },
+    {
+      "id": "mode/project-flow",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "project-flow",
+        "skill_name": "project-flow"
+      },
+      "metadata_hash": "sha256:50412fcde18d7ee7bf54d2338e2d84f1b29b6dea76b9a9b3520269f85ee28d00",
+      "source": {
+        "path": "skills-unified/03-agent-framework/project-flow",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.1.0",
+      "description": "User-invoked project lifecycle coordinator with explicit planning, bounded task execution, and independent verification.",
+      "license": "MIT",
+      "tags": ["project", "planning", "state", "multi-agent", "workflow"],
       "risk_level": "medium"
     }
   ],

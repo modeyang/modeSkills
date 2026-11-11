@@ -1,5 +1,5 @@
 {
-  "hash": "5dc2b15abcc8d3ddf41dbbd45a12ee71511cb6df393c5b3cc34e1c3078bcbb93",
+  "hash": "6e96389dd7b35bf62329ced2ec9247cc7989f9787e0271fe3ff99d9e45b0792a",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "603d09e4795f79a088e19ee53c85bf0df0797df4be020988db73157502a9c95f",
+      "hash": "c24c2c6e96aa519238432e092e1efbe1a482a6dff9998d81a40d234e30a0368a",
       "selected_count": 6,
       "skills": [
         {
@@ -62,12 +62,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06",
+          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
           "id": "mode/agent-archive",
           "install_name": "agent-archive",
           "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 512,
-          "tree_sha256": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06"
+          "token_estimate": 527,
+          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
         },
         {
           "active_core": false,
@@ -100,10 +100,10 @@
           "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
         }
       ],
-      "total_tokens": 4698
+      "total_tokens": 4713
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "e8b3c91f90adbab3179d59c3032f120b891aa271df4fa8bdffd9743f7f77479c",
+      "hash": "4b8a02f78c4cf196defb99537d9e69fc64a70b2bc1019d40961b384edeea29f1",
       "selected_count": 7,
       "skills": [
         {
@@ -129,12 +129,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06",
+          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
           "id": "mode/agent-archive",
           "install_name": "agent-archive",
           "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 512,
-          "tree_sha256": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06"
+          "token_estimate": 527,
+          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
         },
         {
           "active_core": false,
@@ -177,7 +177,7 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 5240
+      "total_tokens": 5255
     },
     "project/modeskills": {
       "hash": "f6006c9a6d8df51b8c23c1f205a87e2d3855ed159735a919171363e6c6b429b4",
@@ -247,6 +247,6 @@
       "total_tokens": 6003
     }
   },
-  "registry_hash": "125a920d04c59578b4a062b53631e69a996e1be31c7f00979bf4161704c4173c",
+  "registry_hash": "071a5c429a9c2f272a2a5b8f5307b6d3c5f33604dbc8c306380b776b919bf70e",
   "version": 1
 }
