@@ -10,13 +10,14 @@ from pathlib import Path
 import datasource
 import holdings
 import metrics
+import render
 import universe
 
-SCHEMA_VERSION = 1
+# T5 owns the contract version and both artifact texts. `render_markdown` stays an
+# engine-level name because T6 and the T3 privacy tests read the message text here.
+SCHEMA_VERSION = render.SCHEMA_VERSION
+render_markdown = render.render_markdown
 SKILL_DIR = Path(__file__).resolve().parents[1]
-SHANGHAI = datasource.SHANGHAI
-AUCTION_CLOSE = dt.time(9, 30)
-DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
 
 EXIT_OK = 0
 EXIT_NOT_TRADING_DAY = 2
@@ -86,7 +87,7 @@ def fetch_snapshot_and_benchmark(source, codes, calendar, today):
 
 def build_result(today, snapshot, codes, request, assembled=None, holdings_note=None,
                  benchmark=None, benchmark_gaps=()):
-    as_of = dt.datetime.fromtimestamp(snapshot['timestamp'] / 1000, SHANGHAI)
+    as_of = render.as_of_from_snapshot(snapshot)
     quotes: list[dict] = [dict(quote, derived=metrics.derive(quote))
                           for quote in snapshot['items']]
     seen: set = {quote.get('thscode') for quote in quotes}
@@ -115,7 +116,7 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
         'as_of': as_of.isoformat(),
         'stage': 'final',
         'data_status': snapshot['data_status'],
-        'degraded': as_of.time() > AUCTION_CLOSE,
+        'degraded': render.is_degraded(as_of),
         'request': request,
         'universe': entries,
         'universe_source': source,
@@ -129,43 +130,13 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
     }
 
 
-def render_markdown(result):
-    lines = [
-        f"# A 股集合竞价快照 {result['target_date']}",
-        '',
-        f"- 目标交易日：{result['target_date']}",
-        f"- 快照时间（as_of）：{result['as_of']}",
-        f"- 阶段 / 状态：{result['stage']} / {result['data_status']}",
-        f"- 请求：{result['request']['command']} --stage {result['request']['stage']}"
-        f"（{len(result['request']['codes'])} 个标的，{result['request']['source']}）",
-    ]
-    if result['degraded']:
-        lines.append('- 降级：本次运行晚于 09:30，为事后回放，不代表 09:25 竞价时点报告')
-    if result['gaps']:
-        lines.append('- 缺口：' + '；'.join(result['gaps']))
-    lines += [
-        '',
-        '| 代码 | 名称 | 竞价价格 | 竞价涨跌幅% | 竞价量 | 竞价额 | 未匹配量 |',
-        '| --- | --- | --- | --- | --- | --- | --- |',
-    ]
-    for quote in result['quotes']:
-        lines.append('| {} | {} | {} | {} | {} | {} | {} |'.format(
-            quote.get('thscode'), quote.get('name'), quote.get('auction_price'),
-            quote.get('auction_pct'), quote.get('auction_volume'),
-            quote.get('auction_amount'), quote.get('auction_unmatched')))
-    lines += ['', f'数据源：同花顺集合竞价 final 快照；{DISCLAIMER}。', '']
-    return '\n'.join(lines)
-
-
-def write_artifacts(out_dir, result):
-    out_dir.mkdir(parents=True, exist_ok=True)
-    targets = {
-        out_dir / 'auction.json': json.dumps(result, ensure_ascii=False, indent=2) + '\n',
-        out_dir / 'auction.md': render_markdown(result),
-    }
+def write_artifacts(out_dir, artifacts):
+    """Exclusive create of pre-rendered {name: text}; a partial write is rolled back."""
     created = []
+    out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        for path, text in targets.items():
+        for name, text in artifacts.items():
+            path = out_dir / name
             with open(path, 'x', encoding='utf-8') as handle:
                 created.append(path)
                 handle.write(text)
@@ -173,7 +144,7 @@ def write_artifacts(out_dir, result):
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    return list(targets)
+    return [out_dir / name for name in artifacts]
 
 
 def run(args, source=None):
@@ -221,13 +192,15 @@ def run(args, source=None):
     except datasource.SourceError as exc:
         return failure('upstream-unavailable', str(exc), EXIT_UPSTREAM)
 
-    as_of = dt.datetime.fromtimestamp((snapshot['timestamp'] or 0) / 1000, SHANGHAI)
-    if (snapshot['data_status'] != 'final' or not snapshot['items']
-            or as_of.date() != today):
+    try:
+        as_of = render.gate_timing(snapshot, today)
+    except render.ContractError as exc:
+        return failure(exc.code, exc.message, EXIT_CONTRACT)
+    if not snapshot['items']:
         return failure(
             'upstream-unavailable',
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
-            f"items={len(snapshot['items'])}, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
+            f"items=0, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
 
     # Only a watchlist-derived universe carries holdings linkage; --codes runs never
     # reach a private reader. --fixture is offline, so the subprocess reader is skipped.
@@ -236,8 +209,12 @@ def run(args, source=None):
             if assembled is not None else {})
     result = build_result(today, snapshot, codes, request, assembled, note,
                           benchmark, benchmark_gaps)
+    # Gates run before the output directory exists: a violating run writes nothing.
     try:
-        written = write_artifacts(out_dir, result)
+        texts = render.artifacts(result)
+        written = write_artifacts(out_dir, texts)
+    except render.ContractError as exc:
+        return failure(exc.code, exc.message, EXIT_CONTRACT)
     except FileExistsError:
         return failure('artifact-exists', f'{out_dir} 已被并发写入，拒绝覆盖', EXIT_CONTRACT)
 
