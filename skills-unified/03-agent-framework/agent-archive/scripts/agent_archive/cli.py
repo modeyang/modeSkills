@@ -22,7 +22,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--date', help='Local date YYYY-MM-DD; defaults to today')
     parser.add_argument('--timezone', default='Asia/Shanghai')
-    parser.add_argument('--output-dir', default='user-data/agent-archive')
+    parser.add_argument('--output-dir', default='~/.agent-dailogues')
     parser.add_argument('--memhub-db', help='MemHub SQLite database (optional)')
     parser.add_argument('--native-root', action='append', type=_native_root_argument,
                         metavar='SOURCE=PATH', help='Override one approved native root')

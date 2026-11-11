@@ -4,6 +4,14 @@
 
 ## 未发布
 
+### agent-archive — 默认归档输出根外迁 ([Issue #80](https://github.com/modeyang/modeSkills/issues/80))
+
+- **需求**：避免未传 `--output-dir` 的调用把逐字稿写回 Git 工作区；历史条目中 `user-data/agent-archive` 受忽略规则保护的说明按原文保留，但不再代表当前默认值。
+- **实现**：CLI 默认输出根改为仓库外 `~/.agent-dailogues`，日期目录直接落在其下 `YYYY-MM-DD/`；`ArchiveWriter` 现有 `expanduser()` 负责展开 `~`，显式 `--output-dir` 仍优先。SKILL.md 与 README.md 说明用户级根、日期布局和换机器时自行准备目录，不将归档指向 Git 工作区。治理仅刷新 `control-plane/skills.lock.json`；`registry validate`/`lock check` 未要求改动 `control-plane/registry.json`，故保持原样。
+- **验证**：`registry validate` 0 error / 0 warning；`lock update --write` 后 `lock check` `ok: true`、0 diff；`tests/skill_harness` unittest 38 项 OK；agent-archive 离线合成 pytest 34 passed。源码树用临时 `HOME` 的 `--dry-run` 验证默认 `~/.agent-dailogues/YYYY-MM-DD/` 与显式覆盖路径且无写入；不带 `--output-dir` 对 2026-11-09、2026-11-10 私有归档仅做 `--verify-checksums --json`，均返回 `verified: true`，未读取或展示归档内容。`profile resolve project/modeskills` 为 5710/8000 tokens（5 个技能）。
+- **限制**：当前 harness CLI 不提供 `profile show`，已用 AGENTS.md/CI 的 `profile resolve` 检查预算；本机 08:20 调度命令两处显式传 `--output-dir`，因此其成功输出不能证明未传参时的新默认值；`~/.agent-dailogues` 仍含私有脱敏派生副本，不纳入任何 Git 工作区或远端。按任务要求仅本地提交，未推送、未开 PR，故 PR 标签与 `Closes #80` 的 PR 闭环未执行。
+
+
 ### setup-glab-env — 初始化任务变更日志
 
 - **需求与实现**：项目初始化新增根目录 `CHANGELOGS.md`；已有文件保留，符号链接及非普通文件路径会在远端标签写入前拒绝。生成的 GitLab 工作流模板要求 `/skill:git-task-sync` 为正常任务提交追加摘要并纳入显式清单。
