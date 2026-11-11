@@ -1,5 +1,5 @@
 {
-  "hash": "9f174859e7e3cddd629557b8424f45f2866fd412ab9553d5dab5f81f9fada8d3",
+  "hash": "5c8abab93bfbc3f82309b9cfb81f5eb5033bb230c8f6f0184d96e72115185bec",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "603d09e4795f79a088e19ee53c85bf0df0797df4be020988db73157502a9c95f",
+      "hash": "c24c2c6e96aa519238432e092e1efbe1a482a6dff9998d81a40d234e30a0368a",
       "selected_count": 6,
       "skills": [
         {
@@ -62,12 +62,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06",
+          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
           "id": "mode/agent-archive",
           "install_name": "agent-archive",
           "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 512,
-          "tree_sha256": "b2b7d27ba7abb9d26027b267fe9f662d79ec8aa8c1534937d534f6a165b7fe06"
+          "token_estimate": 527,
+          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
         },
         {
           "active_core": false,
@@ -100,7 +100,7 @@
           "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
         }
       ],
-      "total_tokens": 4698
+      "total_tokens": 4713
     },
     "project/modeskills": {
       "hash": "f6006c9a6d8df51b8c23c1f205a87e2d3855ed159735a919171363e6c6b429b4",
@@ -170,6 +170,6 @@
       "total_tokens": 6003
     }
   },
-  "registry_hash": "2877c47b315ceb8be9965f5db2ff8f6a8f573c94fb65adcd5691105ef99eb7e3",
+  "registry_hash": "4e1f761792f04a9c46516df3a786ecc3aca917454dbc3b91e5b04adcc039c96a",
   "version": 1
 }
