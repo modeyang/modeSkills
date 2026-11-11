@@ -24,7 +24,7 @@ import datasource
 
 SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
-CONTRACT_VERSION = '1.0'
+CONTRACT_VERSION = '1.1'
 SCHEMA_VERSION = 1
 DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
 SOURCE_NOTE = '同花顺集合竞价 final 快照（market.auction-snapshot --stage final）'
@@ -44,12 +44,21 @@ TIMING_CLOCK = re.compile(r'09:26(?!:)')
 JUDGEMENT_CLAIMS = ('超预期', '不及预期', '低于预期', '符合预期', '看多', '看空',
                     '建议买入', '建议卖出', '目标价', '大概率', '必涨', '必跌')
 
-REQUIRED_KEYS = ('schema_version', 'target_date', 'as_of', 'stage', 'data_status',
-                 'degraded', 'request', 'universe', 'universe_source', 'quotes',
-                 'sector_groups', 'sentiment', 'benchmark', 'recheck_anchors',
-                 'holdings_note', 'gaps')
+REQUIRED_KEYS = ('schema_version', 'target_date', 'as_of', 'run_started_at', 'stage',
+                 'data_status', 'degraded', 'request', 'universe', 'universe_source',
+                 'quotes', 'sector_groups', 'sentiment', 'benchmark', 'recheck_anchors',
+                 'holdings_note', 'gaps', 'timing', 'delivery')
 HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
                  'missing_quotes', 'gaps')
+TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status')
+BUDGET_STATUSES = ('ok', 'over')
+DELIVERY_KEYS = ('status', 'reason', 'detail', 'idempotency_key', 'artifact_digest',
+                 'contract_version', 'verified')
+DELIVERY_STATUSES = ('disabled', 'sent', 'skipped', 'failed')
+# Exactly the codes deliver.py emits; the contract lists the same set.
+DELIVERY_REASONS = ('already-delivered', 'send-failed', 'send-unverified', 'verify-failed',
+                    'list-unverifiable', 'privacy-refused', 'message-too-long',
+                    'receipt-unwritten', 'cli-unavailable')
 SENTIMENT_BUCKETS = ('limit_up_price_open', 'high_open', 'flat_open', 'low_open')
 VOLUME_BUCKETS = ('>=2', '1-2', '0.5-1', '<0.5', 'missing')
 DERIVED_NUMBERS = ('unmatched_share', 'turnover_pct', 'amount_to_float_cap_pct')
@@ -82,9 +91,20 @@ def as_of_from_snapshot(snapshot):
     return dt.datetime.fromtimestamp(timestamp / 1000, SHANGHAI)
 
 
-def is_degraded(as_of):
-    """A snapshot taken after 09:30 is a replay, not a pre-open report."""
-    return as_of.time() > AUCTION_CLOSE
+def is_degraded(as_of, run_started_at=None):
+    """A replay, not a pre-open report: the snapshot or the run itself is past 09:30."""
+    if as_of.time() > AUCTION_CLOSE:
+        return True
+    return run_started_at is not None and run_started_at.time() > AUCTION_CLOSE
+
+
+def degraded_cause(as_of, run_started_at=None):
+    """'snapshot', 'run' or None: why (and whether) this report is a replay."""
+    if as_of.time() > AUCTION_CLOSE:
+        return 'snapshot'
+    if run_started_at is not None and run_started_at.time() > AUCTION_CLOSE:
+        return 'run'
+    return None
 
 
 def gate_timing(snapshot, target_date):
@@ -171,6 +191,11 @@ def _is_as_of(value):
         return dt.datetime.fromisoformat(value).tzinfo is not None
     except ValueError:
         return False
+
+
+def _is_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        char in '0123456789abcdef' for char in value)
 
 
 def _validate_request(request, errors):
@@ -302,6 +327,99 @@ def _validate_benchmark(benchmark, errors):
             errors.append(f'benchmark.{key} 必须是数组')
     if not _is_text(benchmark.get('note')):
         errors.append('benchmark.note 必须是非空字符串')
+    if 'ladder' not in benchmark:
+        errors.append('benchmark 缺少 ladder（无数据时为 null）')
+    else:
+        _validate_ladder(benchmark.get('ladder'), errors)
+
+
+def _validate_ladder(ladder, errors):
+    if ladder is None:
+        return
+    if not isinstance(ladder, dict):
+        errors.append('benchmark.ladder 必须是对象或 null')
+        return
+    if ladder.get('role') != 'context_only':
+        errors.append("benchmark.ladder.role 必须是 'context_only'")
+    if not isinstance(ladder.get('date'), str):
+        errors.append('benchmark.ladder.date 必须是字符串')
+    if ladder.get('max_board_num') is not None and not _is_int(ladder.get('max_board_num')):
+        errors.append('benchmark.ladder.max_board_num 必须是整数或 null')
+    tiers = ladder.get('tier_counts')
+    if not isinstance(tiers, dict) or not all(_is_int(count) for count in tiers.values()):
+        errors.append('benchmark.ladder.tier_counts 必须是 {梯队: 整数}')
+    if not _is_int(ladder.get('entry_count')):
+        errors.append('benchmark.ladder.entry_count 必须是整数')
+    continuation = ladder.get('continuation')
+    if not isinstance(continuation, dict):
+        errors.append('benchmark.ladder.continuation 必须是对象')
+    else:
+        for key in ('observed', 'sealed'):
+            if not _is_int(continuation.get(key)):
+                errors.append(f'benchmark.ladder.continuation.{key} 必须是整数')
+        rate = continuation.get('rate')
+        if rate is not None and not _is_number(rate):
+            errors.append('benchmark.ladder.continuation.rate 必须是数值或 null')
+    if ladder.get('calibration') != 'none':
+        errors.append("benchmark.ladder.calibration 必须是 'none'（不得声称已校准）")
+    if not _is_text(ladder.get('note')):
+        errors.append('benchmark.ladder.note 必须是非空字符串')
+
+
+def _validate_timing(timing, errors):
+    if not isinstance(timing, dict):
+        errors.append('timing 必须是对象')
+        return
+    unknown = sorted(set(timing) - set(TIMING_KEYS))
+    if unknown:
+        errors.append(f'timing 出现契约外键 {unknown}')
+    for key in ('elapsed_ms', 'budget_ms'):
+        if not _is_int(timing.get(key)) or timing[key] < 0:
+            errors.append(f'timing.{key} 必须是非负整数')
+    status = timing.get('budget_status')
+    if status not in BUDGET_STATUSES:
+        errors.append('timing.budget_status 必须是 ' + '/'.join(BUDGET_STATUSES))
+    elif _is_int(timing.get('elapsed_ms')) and _is_int(timing.get('budget_ms')):
+        expected = 'over' if timing['elapsed_ms'] > timing['budget_ms'] else 'ok'
+        if status != expected:
+            errors.append(f"timing.budget_status 必须是 '{expected}'（按 elapsed_ms 与 budget_ms 推导）")
+
+
+def _validate_delivery(record, errors):
+    if not isinstance(record, dict):
+        errors.append('delivery 必须是对象（未投递时为 disabled 记录）')
+        return
+    missing = [key for key in DELIVERY_KEYS if key not in record]
+    if missing:
+        errors.append(f'delivery 缺少键 {missing}')
+    unknown = sorted(set(record) - set(DELIVERY_KEYS))
+    if unknown:
+        errors.append(f'delivery 出现契约外键 {unknown}')
+    status = record.get('status')
+    if status not in DELIVERY_STATUSES:
+        errors.append('delivery.status 必须是 ' + '/'.join(DELIVERY_STATUSES))
+    reason = record.get('reason')
+    if status in ('skipped', 'failed'):
+        if reason not in DELIVERY_REASONS:
+            errors.append('delivery.reason 必须是已记录的失败/跳过原因')
+    elif reason is not None:
+        errors.append('delivery.reason 只在 skipped/failed 时出现')
+    detail = record.get('detail')
+    if detail is not None and not isinstance(detail, str):
+        errors.append('delivery.detail 必须是字符串或 null')
+    for key in ('idempotency_key', 'artifact_digest'):
+        value = record.get(key)
+        if value is not None and not _is_digest(value):
+            errors.append(f'delivery.{key} 必须是 sha256 十六进制或 null')
+    if record.get('contract_version') != CONTRACT_VERSION:
+        errors.append(f'delivery.contract_version 必须是 {CONTRACT_VERSION}')
+    verified = record.get('verified')
+    if not isinstance(verified, bool):
+        errors.append('delivery.verified 必须是布尔值')
+    elif status == 'sent' and not verified:
+        errors.append("delivery.status='sent' 时 verified 必须为 true（发送后已回读）")
+    elif status != 'sent' and verified:
+        errors.append('delivery.verified 只在本条消息已送达时为 true')
 
 
 def _validate_anchors(anchors, errors):
@@ -364,10 +482,16 @@ def validate_auction(payload):
         if _is_date(target) and as_of.date().isoformat() != target:
             errors.append('as_of 的日期必须等于 target_date（as_of 由快照 timestamp 推导）')
     degraded = payload.get('degraded')
+    started_text = payload.get('run_started_at')
+    started = None
+    if not isinstance(started_text, str) or not _is_as_of(started_text):
+        errors.append('run_started_at 必须是带时区的 ISO8601 字符串')
+    else:
+        started = dt.datetime.fromisoformat(started_text)
     if not isinstance(degraded, bool):
         errors.append('degraded 必须是布尔值')
-    elif as_of is not None and degraded != is_degraded(as_of):
-        errors.append('degraded 必须等于 as_of 晚于 09:30')
+    elif as_of is not None and degraded != is_degraded(as_of, started):
+        errors.append('degraded 必须等于「as_of 或 run_started_at 晚于 09:30」')
     if payload.get('stage') != 'final':
         errors.append("stage 必须是 'final'")
     if payload.get('data_status') != 'final':
@@ -382,6 +506,8 @@ def validate_auction(payload):
     _validate_benchmark(payload.get('benchmark'), errors)
     _validate_anchors(payload.get('recheck_anchors'), errors)
     _validate_holdings(payload.get('holdings_note'), errors)
+    _validate_timing(payload.get('timing'), errors)
+    _validate_delivery(payload.get('delivery'), errors)
     gaps = payload.get('gaps')
     if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
         errors.append('gaps 必须是字符串数组')
@@ -401,21 +527,35 @@ def _num(value):
     return 'N/A' if value is None else f'{value:g}'
 
 
+def _degraded_line(result):
+    if render_degraded_cause(result) == 'snapshot':
+        return ('时点标记：事后回放（degraded=true）——快照晚于 09:30，'
+                '产物是收盘后的回看，不作为竞价前推送')
+    if render_degraded_cause(result) == 'run':
+        return ('时点标记：事后回放（degraded=true）——本次运行晚于 09:30 启动，'
+                '产物是收盘后的回看，不作为竞价前推送')
+    return '时点标记：竞价 final（degraded=false）——快照不晚于 09:30，且运行早于 09:30'
+
+
+def render_degraded_cause(result):
+    started = result.get('run_started_at')
+    return degraded_cause(
+        dt.datetime.fromisoformat(result['as_of']),
+        dt.datetime.fromisoformat(started) if started else None)
+
+
 def _provenance(result):
     request = result['request']
     lines = [
         f"目标交易日：{result['target_date']}",
         f"快照时间（as_of）：{result['as_of']}（来自快照响应 timestamp，非本机时钟）",
+        f"运行开始：{result['run_started_at']}（Asia/Shanghai，参与回放判定）",
         f"阶段 / 数据状态：{result['stage']} / {result['data_status']}",
         f"请求：{request['command']} --stage {request['stage']}，"
         f"{len(request['codes'])} 个标的，来源 {request['source']}",
         f"契约版本：{CONTRACT_VERSION}（schema_version={SCHEMA_VERSION}）",
     ]
-    if result['degraded']:
-        lines.append('时点标记：事后回放（degraded=true）——快照晚于 09:30，'
-                     '产物是收盘后的回看，不作为竞价前推送')
-    else:
-        lines.append('时点标记：竞价 final（degraded=false）——快照不晚于 09:30')
+    lines.append(_degraded_line(result))
     return lines
 
 
@@ -478,6 +618,27 @@ def _section_sentiment(sentiment):
     return lines + ['']
 
 
+def _ladder_lines(ladder):
+    """Prior-day 连板高度 / 梯队计数 / 延续率, context only, gaps when absent."""
+    if not ladder:
+        return ['- 连板梯队：未取得前一日梯队（见缺口），不编造连板高度']
+    continuation = ladder.get('continuation') or {}
+    height = ladder.get('max_board_num')
+    tiers = '、'.join(f"{tier} {count}" for tier, count in ladder.get('tier_counts').items())
+    rate = continuation.get('rate')
+    observed = continuation.get('observed')
+    lines = [
+        f"- 连板高度：{'N/A' if height is None else str(height) + ' 板'}"
+        f"（{ladder.get('date')}，样本 {ladder.get('entry_count')} 只）",
+        f'- 梯队计数：{tiers}',
+        ('- 延续率：N/A（无已观测的 seal_nextday，见缺口）' if rate is None else
+         f"- 延续率：{continuation.get('sealed')}/{observed} = {rate:g}"
+         f"（seal_nextday 为 true 的占比，首板/连板延续的近似代理）"),
+        f"- 连板口径：calibration={ladder.get('calibration')}；{ladder.get('note')}",
+    ]
+    return lines
+
+
 def _section_benchmark(benchmark):
     lines = [f'## {SECTIONS[3]}', '']
     if not benchmark:
@@ -490,6 +651,7 @@ def _section_benchmark(benchmark):
         f'- 标签：{tags}',
         f"- 口径：{benchmark.get('note')}",
     ]
+    lines += _ladder_lines(benchmark.get('ladder'))
     return lines + ['']
 
 
@@ -574,6 +736,21 @@ def _message_quotes(quotes):
     return lines
 
 
+def _message_ladder(ladder):
+    """One plain-text line for the prior-day 连板 baseline; never a zero when absent."""
+    if not ladder:
+        return '连板梯队：未取得（见缺口）'
+    continuation = ladder.get('continuation') or {}
+    height = ladder.get('max_board_num')
+    rate = continuation.get('rate')
+    text = (f"连板高度 {'N/A' if height is None else str(height) + ' 板'}"
+            f"（{ladder.get('date')}）")
+    if rate is None:
+        return f'{text}，延续率 N/A（仅作对照）'
+    return (f"{text}，延续 {continuation.get('sealed')}/{continuation.get('observed')}"
+            f" = {rate:g}（仅作对照）")
+
+
 def _message_holdings(note):
     lines = [MESSAGE_SECTIONS[5]]
     if not note:
@@ -617,6 +794,8 @@ def render_message(result):
     lines.append(MESSAGE_SECTIONS[3])
     lines.append(f"{benchmark.get('date')}，{benchmark.get('item_count')} 条（仅作对照）"
                  if benchmark else '未取得（见缺口）')
+    if benchmark:
+        lines.append(_message_ladder(benchmark.get('ladder')))
     lines.append('')
     lines.append(MESSAGE_SECTIONS[4])
     if result['recheck_anchors']:

@@ -1,0 +1,325 @@
+{
+  "ok": true,
+  "command": "special.limit-up-ladder",
+  "data": {
+    "item": [
+      {
+        "date": "2026-11-11",
+        "boards": {
+          "two_board": [
+            {
+              "thscode": "002425.SZ",
+              "ticker": "002425",
+              "name": "凯撒文化",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "605255.SH",
+              "ticker": "605255",
+              "name": "天普股份",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002160.SZ",
+              "ticker": "002160",
+              "name": "常铝股份",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603536.SH",
+              "ticker": "603536",
+              "name": "惠发食品",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002313.SZ",
+              "ticker": "002313",
+              "name": "日海智能",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002861.SZ",
+              "ticker": "002861",
+              "name": "瀛通通讯",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "000678.SZ",
+              "ticker": "000678",
+              "name": "襄阳轴承",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002209.SZ",
+              "ticker": "002209",
+              "name": "达 意 隆",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603466.SH",
+              "ticker": "603466",
+              "name": "风语筑",
+              "board_num": 2,
+              "seal_nextday": null,
+              "sign_level": 0
+            }
+          ],
+          "three_board": [
+            {
+              "thscode": "603706.SH",
+              "ticker": "603706",
+              "name": "东方环宇",
+              "board_num": 3,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002623.SZ",
+              "ticker": "002623",
+              "name": "亚玛顿",
+              "board_num": 3,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002708.SZ",
+              "ticker": "002708",
+              "name": "光洋股份",
+              "board_num": 3,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "600715.SH",
+              "ticker": "600715",
+              "name": "文投控股",
+              "board_num": 3,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002931.SZ",
+              "ticker": "002931",
+              "name": "锋龙股份",
+              "board_num": 3,
+              "seal_nextday": null,
+              "sign_level": 0
+            }
+          ],
+          "four_board": [
+            {
+              "thscode": "600327.SH",
+              "ticker": "600327",
+              "name": "大东方",
+              "board_num": 4,
+              "seal_nextday": null,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603366.SH",
+              "ticker": "603366",
+              "name": "日出东方",
+              "board_num": 4,
+              "seal_nextday": null,
+              "sign_level": 0
+            }
+          ],
+          "five_board": [],
+          "six_board": [],
+          "seven_over": []
+        }
+      },
+      {
+        "date": "2026-11-10",
+        "boards": {
+          "two_board": [
+            {
+              "thscode": "603706.SH",
+              "ticker": "603706",
+              "name": "东方环宇",
+              "board_num": 2,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002623.SZ",
+              "ticker": "002623",
+              "name": "亚玛顿",
+              "board_num": 2,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002708.SZ",
+              "ticker": "002708",
+              "name": "光洋股份",
+              "board_num": 2,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "600715.SH",
+              "ticker": "600715",
+              "name": "文投控股",
+              "board_num": 2,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002931.SZ",
+              "ticker": "002931",
+              "name": "锋龙股份",
+              "board_num": 2,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "000530.SZ",
+              "ticker": "000530",
+              "name": "冰山冷热",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603121.SH",
+              "ticker": "603121",
+              "name": "华培动力",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "600892.SH",
+              "ticker": "600892",
+              "name": "大晟文化",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "600408.SH",
+              "ticker": "600408",
+              "name": "安泰集团",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "001226.SZ",
+              "ticker": "001226",
+              "name": "拓山重工",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603286.SH",
+              "ticker": "603286",
+              "name": "日盈电子",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002347.SZ",
+              "ticker": "002347",
+              "name": "泰尔股份",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603703.SH",
+              "ticker": "603703",
+              "name": "盛洋科技",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "001379.SZ",
+              "ticker": "001379",
+              "name": "腾达科技",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "600609.SH",
+              "ticker": "600609",
+              "name": "金杯汽车",
+              "board_num": 2,
+              "seal_nextday": false,
+              "sign_level": 0
+            }
+          ],
+          "three_board": [
+            {
+              "thscode": "600327.SH",
+              "ticker": "600327",
+              "name": "大东方",
+              "board_num": 3,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "603366.SH",
+              "ticker": "603366",
+              "name": "日出东方",
+              "board_num": 3,
+              "seal_nextday": true,
+              "sign_level": 0
+            },
+            {
+              "thscode": "002310.SZ",
+              "ticker": "002310",
+              "name": "东方新能",
+              "board_num": 3,
+              "seal_nextday": false,
+              "sign_level": 0
+            },
+            {
+              "thscode": "601188.SH",
+              "ticker": "601188",
+              "name": "龙江交通",
+              "board_num": 3,
+              "seal_nextday": false,
+              "sign_level": 0
+            }
+          ],
+          "four_board": [],
+          "five_board": [],
+          "six_board": [],
+          "seven_over": [
+            {
+              "thscode": "002578.SZ",
+              "ticker": "002578",
+              "name": "闽发铝业",
+              "board_num": 7,
+              "seal_nextday": false,
+              "sign_level": 0
+            }
+          ]
+        }
+      }
+    ],
+    "timestamp": 1794372363971
+  }
+}

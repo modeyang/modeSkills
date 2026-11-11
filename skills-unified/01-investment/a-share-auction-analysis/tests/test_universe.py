@@ -65,6 +65,24 @@ def run_engine(*args, root=None):
     return result, time.monotonic() - started
 
 
+class ResearchRootTest(unittest.TestCase):
+    def test_default_root_is_home_relative_not_a_machine_literal(self):
+        self.assertEqual(universe.DEFAULT_ROOT, Path.home() / 'INVESTRAG')
+        shipped = (SKILL / 'scripts/universe.py').read_text(encoding='utf-8')
+        self.assertNotIn('/Users/', shipped, 'no machine-specific absolute path may ship')
+
+    def test_env_override_wins(self):
+        previous = os.environ.get('INVESTRAG_ROOT')
+        os.environ['INVESTRAG_ROOT'] = '/tmp/other-root'
+        try:
+            self.assertEqual(universe.root(), Path('/tmp/other-root'))
+        finally:
+            if previous is None:
+                os.environ.pop('INVESTRAG_ROOT', None)
+            else:
+                os.environ['INVESTRAG_ROOT'] = previous
+
+
 class WatchlistAssemblyTest(unittest.TestCase):
     def test_four_purposes_merge_in_priority_order_keeping_all_source_roles(self):
         assembled = universe.from_watchlist(RECORDED_DAY, base=WATCHLIST)

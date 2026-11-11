@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-DEFAULT_ROOT = '/Users/yanggenxing/INVESTRAG'
+DEFAULT_ROOT = Path.home() / 'INVESTRAG'
 DAILY = Path('01_sources/research/daily')
 # Fixed priority: decides the final order, the source_roles order, and what a cap drops.
 PURPOSES = ('holdings', 'core_candidates', 'bellwether', 'risk')

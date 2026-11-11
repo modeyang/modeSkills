@@ -25,6 +25,7 @@ sys.path.insert(0, str(SKILL / 'scripts'))
 datasource: Any = importlib.import_module('datasource')
 engine: Any = importlib.import_module('auction_engine')
 holdings: Any = importlib.import_module('holdings')
+render: Any = importlib.import_module('render')
 universe: Any = importlib.import_module('universe')
 
 # Any of these appearing in an artifact means a private field reached the output.
@@ -311,8 +312,9 @@ class EnginePrivacyTest(unittest.TestCase):
         raw_json = (out / 'auction.json').read_text(encoding='utf-8')
         raw_md = (out / 'auction.md').read_text(encoding='utf-8')
         payload = json.loads(raw_json)
-        # The message text T6 will deliver is render_markdown(result).
-        message = engine.render_markdown(payload)
+        # What T6 delivers is render.render_message(result); both texts are scanned.
+        message = render.render_message(payload)
+        self.assertIn('集合竞价速报', message)
         self.assertEqual(list(payload['holdings_note']), NOTE_KEYS)
         self.assertEqual(payload['holdings_note']['coverage'], 'unknown')
         assert_no_private_data(self, payload, raw_json, raw_md, message)
@@ -327,7 +329,7 @@ class EnginePrivacyTest(unittest.TestCase):
                 with investrag_root(HOLDINGS):
                     args = engine.argparse.Namespace(
                         today=True, codes=None, codes_file=None, out_dir=str(out),
-                        fixture=None, json=False, no_deliver=False)
+                        fixture=None, json=False, deliver=False)
                     status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
             finally:
                 holdings._run = original
@@ -382,7 +384,7 @@ class EnginePrivacyTest(unittest.TestCase):
                 args = engine.argparse.Namespace(
                     today=True, codes=['600519.SH'], codes_file=None,
                     out_dir=str(Path(directory) / 'out'), fixture=None,
-                    json=False, no_deliver=False)
+                    json=False, deliver=False)
                 status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
                 payload = json.loads(
                     (Path(directory) / 'out' / 'auction.json').read_text())

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 ENGINE = SKILL / 'scripts/auction_engine.py'
@@ -105,7 +106,9 @@ class ContractTest(unittest.TestCase):
     def test_emitted_artifact_satisfies_the_contract(self):
         self.assertEqual(render.validate_auction(self.payload), [])
         self.assertEqual(self.payload['schema_version'], render.SCHEMA_VERSION)
-        self.assertEqual(render.CONTRACT_VERSION, '1.0')
+        self.assertEqual(render.CONTRACT_VERSION, '1.1')
+        self.assertEqual(render.CONTRACT_VERSION.split('.')[0],
+                         str(self.payload['schema_version']))
 
     def test_validator_rejects_structural_violations(self):
         cases = (
@@ -115,8 +118,10 @@ class ContractTest(unittest.TestCase):
             (lambda row: row.__setitem__('degraded', 'true'), 'degraded'),
             (lambda row: row.__setitem__('as_of', '2026-11-11T09:26:00'), 'as_of'),
             (lambda row: row.__setitem__('as_of', '2026-11-10T09:26:00+08:00'), 'as_of'),
-            # degraded is derived from as_of, so a hand-written flag is a violation.
-            (lambda row: row.__setitem__('as_of', '2026-11-11T09:26:00+08:00'), 'degraded'),
+            # degraded is derived from as_of and run_started_at, so a hand-written flag is a violation.
+            (lambda row: row.__setitem__('degraded', not row['degraded']), 'degraded'),
+            (lambda row: row.__setitem__('degraded', False), 'degraded'),
+            (lambda row: row.__setitem__('run_started_at', '09:26'), 'run_started_at'),
             (lambda row: row.__setitem__('stage', 'preliminary'), 'stage'),
             (lambda row: row.__setitem__('data_status', 'preliminary'), 'data_status'),
             (lambda row: row['gaps'].append(7), 'gaps'),
@@ -160,6 +165,60 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 1)
         self.assertIn('gaps', failed.stderr)
 
+    def test_validator_rejects_a_malformed_delivery_block(self):
+        cases = (
+            (lambda row: row['delivery'].pop('verified'), 'verified'),
+            (lambda row: row['delivery'].__setitem__('status', 'delivered'), 'status'),
+            (lambda row: row['delivery'].__setitem__('reason', 'send-failed'), 'reason'),
+            (lambda row: row['delivery'].__setitem__('idempotency_key', 'nope'),
+             'idempotency_key'),
+            (lambda row: row['delivery'].__setitem__('contract_version', '1.0'),
+             'contract_version'),
+            (lambda row: row['delivery'].__setitem__('verified', True), 'verified'),
+            (lambda row: row['delivery'].__setitem__('status', 'sent'), 'verified'),
+            (lambda row: row['delivery'].__setitem__('extra', 1), 'delivery'),
+        )
+        for mutate, token in cases:
+            with self.subTest(token=token):
+                self.assertIn(token, self.violations(mutate))
+
+    def test_documented_delivery_reasons_match_the_emitted_codes(self):
+        contract = (SKILL / 'OUTPUT_CONTRACT.md').read_text(encoding='utf-8')
+        for reason in render.DELIVERY_REASONS:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, contract)
+        self.assertIn(render.CONTRACT_VERSION, contract)
+
+    def test_validator_rejects_a_malformed_timing_block(self):
+        cases = (
+            (lambda row: row['timing'].pop('budget_status'), 'budget_status'),
+            (lambda row: row['timing'].__setitem__('budget_status', 'fast'), 'budget_status'),
+            (lambda row: row['timing'].__setitem__('elapsed_ms', '12'), 'elapsed_ms'),
+            # elapsed over budget must be reported as over, not as met.
+            (lambda row: row['timing'].__setitem__('elapsed_ms', 5000), 'budget_status'),
+        )
+        for mutate, token in cases:
+            with self.subTest(token=token):
+                self.assertIn(token, self.violations(mutate))
+
+    def test_validator_rejects_a_malformed_ladder_baseline(self):
+        cases = (
+            (lambda row: row['benchmark'].pop('ladder'), 'ladder'),
+            (lambda row: row['benchmark']['ladder'].__setitem__('calibration', 'fitted'),
+             'calibration'),
+            (lambda row: row['benchmark']['ladder'].__setitem__('max_board_num', '7板'),
+             'max_board_num'),
+            (lambda row: row['benchmark']['ladder'].__setitem__('tier_counts', []),
+             'tier_counts'),
+            (lambda row: row['benchmark']['ladder']['continuation'].__setitem__(
+                'rate', '0.35'), 'rate'),
+            (lambda row: row['benchmark']['ladder'].__setitem__('entry_count', '20'),
+             'entry_count'),
+        )
+        for mutate, token in cases:
+            with self.subTest(token=token):
+                self.assertIn(token, self.violations(mutate))
+
     def test_engine_refuses_rather_than_writing_a_violating_artifact(self):
         original = holdings.analyze
         holdings.analyze = lambda *args, **kwargs: {'source': 'watchlist',
@@ -169,7 +228,7 @@ class ContractTest(unittest.TestCase):
                 out = Path(directory) / 'out'
                 args = engine.argparse.Namespace(
                     today=True, codes=None, codes_file=None, out_dir=str(out),
-                    fixture=str(TRADING_DAY), json=False, no_deliver=False)
+                    fixture=str(TRADING_DAY), json=False, deliver=False)
                 stdout = io.StringIO()
                 with investrag_root(WATCHLIST_METRICS), contextlib.redirect_stdout(stdout):
                     status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
@@ -183,18 +242,70 @@ class ContractTest(unittest.TestCase):
 
 
 class TimingGateTest(unittest.TestCase):
+    def replay(self, directory, started_at, fixture_ms=PRE_OPEN_MS):
+        """In-process run so the run clock is injectable instead of the wall clock."""
+        fixture = replay_fixture(directory, fixture_ms)
+        out = Path(directory) / 'out'
+        args = engine.argparse.Namespace(
+            today=True, codes=CODES, codes_file=None, out_dir=str(out),
+            fixture=str(fixture), json=False, deliver=False)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            status = engine.run(args, datasource.FixtureSource(fixture),
+                                started_at=started_at)
+        self.assertEqual(status, 0, stdout.getvalue())
+        return artifact(out)
+
     def test_as_of_comes_from_the_snapshot_not_the_clock(self):
         with tempfile.TemporaryDirectory() as directory:
-            fixture = replay_fixture(directory, PRE_OPEN_MS)
-            out = Path(directory) / 'out'
-            result = run_engine('--today', '--codes', ','.join(CODES),
-                                '--fixture', str(fixture), '--out-dir', str(out))
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            payload, markdown = artifact(out)
+            payload, markdown = self.replay(
+                directory, dt.datetime(2026, 11, 11, 9, 26, 3,
+                                       tzinfo=datasource.SHANGHAI))
         self.assertEqual(payload['as_of'], f'{RECORDED_DAY}T09:26:00+08:00')
+        self.assertEqual(payload['run_started_at'], f'{RECORDED_DAY}T09:26:03+08:00')
         self.assertFalse(payload['degraded'])
         self.assertIn('时点标记：竞价 final（degraded=false）', markdown)
         self.assertNotIn('事后回放', markdown)
+
+    def test_degraded_follows_the_run_start_as_well_as_the_snapshot(self):
+        """Ticket #89: 09:30 之后启动的运行标记 degraded, even over a 09:25 snapshot."""
+        late = dt.datetime(2026, 11, 11, 9, 33, tzinfo=datasource.SHANGHAI)
+        self.assertTrue(render.is_degraded(dt.datetime.fromisoformat(
+            f'{RECORDED_DAY}T09:25:00+08:00'), late))
+        self.assertFalse(render.is_degraded(dt.datetime.fromisoformat(
+            f'{RECORDED_DAY}T09:25:00+08:00'),
+            dt.datetime(2026, 11, 11, 9, 26, tzinfo=datasource.SHANGHAI)))
+        self.assertEqual(render.degraded_cause(
+            dt.datetime.fromisoformat(f'{RECORDED_DAY}T09:25:00+08:00'), late), 'run')
+
+        with tempfile.TemporaryDirectory() as directory:
+            payload, markdown = self.replay(directory, late)
+        self.assertEqual(payload['as_of'], f'{RECORDED_DAY}T09:26:00+08:00')
+        self.assertTrue(payload['degraded'], 'a late run is a replay even with a 09:25 stamp')
+        message = render.render_message(payload)
+        for text in (markdown, message):
+            self.assertIn('本次运行晚于 09:30 启动', text)
+            self.assertIn('事后回放', text)
+            for phrase in ('实时', '盘中', '即时'):
+                self.assertNotIn(phrase, text)
+            self.assertNotIn('09:26 实时', text)
+
+        # A hand-written flag that ignores the run clock is a contract violation.
+        payload['degraded'] = False
+        self.assertIn('degraded', ' '.join(render.validate_auction(payload)))
+
+    def test_over_budget_is_reported_not_hidden(self):
+        with mock.patch.object(engine, 'BUDGET_MS', 0):
+            with tempfile.TemporaryDirectory() as directory:
+                payload, markdown = self.replay(
+                    directory, dt.datetime(2026, 11, 11, 9, 26, 3,
+                                           tzinfo=datasource.SHANGHAI))
+        self.assertEqual(payload['timing']['budget_status'], 'over')
+        self.assertEqual(payload['timing']['budget_ms'], 0)
+        self.assertGreaterEqual(payload['timing']['elapsed_ms'], 0)
+        self.assertTrue([gap for gap in payload['gaps'] if gap.startswith('时延超预算')])
+        self.assertIn('时延超预算', markdown)
+        self.assertEqual(render.validate_auction(payload), [])
 
     def test_snapshot_timestamp_on_another_day_is_refused(self):
         with self.assertRaises(render.ContractError) as caught:
@@ -210,7 +321,7 @@ class TimingGateTest(unittest.TestCase):
             out = Path(directory) / 'out'
             args = engine.argparse.Namespace(
                 today=True, codes=['600519.SH'], codes_file=None, out_dir=str(out),
-                fixture=str(TRADING_DAY), json=False, no_deliver=False)
+                fixture=str(TRADING_DAY), json=False, deliver=False)
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 status = engine.run(args, SkewedDaySource(TRADING_DAY))
@@ -290,7 +401,7 @@ class TimingGateTest(unittest.TestCase):
             out = Path(directory) / 'out'
             args = engine.argparse.Namespace(
                 today=True, codes=None, codes_file=None, out_dir=str(out),
-                fixture=str(TRADING_DAY), json=False, no_deliver=False)
+                fixture=str(TRADING_DAY), json=False, deliver=False)
             stdout = io.StringIO()
             with investrag_root(WATCHLIST_METRICS), contextlib.redirect_stdout(stdout):
                 status = engine.run(args, LeakySource(TRADING_DAY))

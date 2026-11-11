@@ -5,6 +5,8 @@ import concurrent.futures
 import datetime as dt
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import datasource
@@ -14,11 +16,11 @@ import metrics
 import render
 import universe
 
-# T5 owns the contract version and both artifact texts. `render_markdown` stays an
-# engine-level name because T6 and the T3 privacy tests read the message text here.
 SCHEMA_VERSION = render.SCHEMA_VERSION
-render_markdown = render.render_markdown
 SKILL_DIR = Path(__file__).resolve().parents[1]
+# Engine data-stage budget (spec: <=1.5s); Feishu delivery is network I/O inside the
+# 10s flow budget, so it is not counted here and is marked separately in `delivery`.
+BUDGET_MS = 1500
 
 EXIT_OK = 0
 EXIT_NOT_TRADING_DAY = 2
@@ -29,8 +31,17 @@ EXIT_DELIVERY = 6
 
 
 def failure(code, message, status):
+    # The JSON envelope on stdout stays machine-readable; the human marker goes to stderr.
+    print(f'❌ {code}: {message}', file=sys.stderr)
     print(json.dumps({'ok': False, 'code': code, 'message': message}, ensure_ascii=False))
     return status
+
+
+def budget(started):
+    """Engine data-stage wall time, honestly marked over budget instead of rounded down."""
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    return {'elapsed_ms': elapsed_ms, 'budget_ms': BUDGET_MS,
+            'budget_status': 'over' if elapsed_ms > BUDGET_MS else 'ok'}
 
 
 def parse_codes(values):
@@ -64,9 +75,8 @@ def prior_trading_day(calendar, today):
     return dt.date(int(latest[:4]), int(latest[4:6]), int(latest[6:]))
 
 
-def load_benchmark(source, calendar, today):
+def load_benchmark(source, prior):
     """Prior-day auction benchmark as context; failure is a gap, never an invented baseline."""
-    prior = prior_trading_day(calendar, today)
     if prior is None:
         return None, ['竞价基准缺口: market calendar 无早于目标日的交易日，未提供前一日基准']
     try:
@@ -79,17 +89,53 @@ def load_benchmark(source, calendar, today):
     return context, gaps
 
 
-def fetch_snapshot_and_benchmark(source, codes, calendar, today):
+def load_ladder(source):
+    """Raw ladder window; a failure is a gap, never a zero baseline."""
+    try:
+        return source.limit_up_ladder(), []
+    except datasource.SourceError as exc:
+        return None, [f'连板梯队缺口: {exc}（未编造连板高度）']
+
+
+def prior_ladder(prior, raw, gaps):
+    """Prior-day 连板高度/梯队/延续率 from the already-fetched window; absent data is a gap."""
+    if prior is None:
+        return None, list(gaps) + ['连板梯队缺口: market calendar 无早于目标日的交易日，'
+                                                      '未提供前一日连板基准']
+    if raw is None:
+        return None, list(gaps)
+    baseline, baseline_gaps = metrics.ladder_baseline(raw, prior.isoformat())
+    return baseline, list(gaps) + baseline_gaps
+
+
+def background(function, *args):
+    """Start an independent upstream read in a daemon thread so it overlaps the gate."""
+    future = concurrent.futures.Future()
+
+    def worker():
+        try:
+            future.set_result(function(*args))
+        except BaseException as exc:  # re-raised in the caller's thread
+            future.set_exception(exc)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return future
+
+
+def fetch_inputs(source, codes, calendar, today):
     """Two independent reads; run them together to stay inside the 1.5s CLI budget."""
+    prior = prior_trading_day(calendar, today)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         snapshot = pool.submit(source.auction_final, codes)
-        benchmark = pool.submit(load_benchmark, source, calendar, today)
-        return snapshot.result(), benchmark.result()
+        benchmark = pool.submit(load_benchmark, source, prior)
+        return snapshot.result(), benchmark.result(), prior
 
 
 def build_result(today, snapshot, codes, request, assembled=None, holdings_note=None,
-                 benchmark=None, benchmark_gaps=()):
+                 benchmark=None, benchmark_gaps=(), run_started_at=None):
+    """`run_started_at` defaults to `as_of` for replays (fixtures/tests) that have no run clock."""
     as_of = render.as_of_from_snapshot(snapshot)
+    run_started_at = run_started_at or as_of
     quotes: list[dict] = [dict(quote, derived=metrics.derive(quote))
                           for quote in snapshot['items']]
     seen: set = {quote.get('thscode') for quote in quotes}
@@ -116,9 +162,10 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
         'schema_version': SCHEMA_VERSION,
         'target_date': today.isoformat(),
         'as_of': as_of.isoformat(),
+        'run_started_at': run_started_at.isoformat(),
         'stage': 'final',
         'data_status': snapshot['data_status'],
-        'degraded': render.is_degraded(as_of),
+        'degraded': render.is_degraded(as_of, run_started_at),
         'request': request,
         'universe': entries,
         'universe_source': source,
@@ -149,8 +196,10 @@ def write_artifacts(out_dir, artifacts):
     return [out_dir / name for name in artifacts]
 
 
-def run(args, source=None, runner=None, receipt_dir=None):
-    """`runner`/`receipt_dir` are the delivery seams: tests inject a fake lark-cli."""
+def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
+    """`runner`/`receipt_dir` are the delivery seams; `started_at` is the run-clock seam."""
+    started = time.monotonic()
+    started_at = started_at or dt.datetime.now(datasource.SHANGHAI)
     if source is None:
         source = (datasource.FixtureSource(args.fixture) if args.fixture
                   else datasource.HithinkSource())
@@ -158,6 +207,9 @@ def run(args, source=None, runner=None, receipt_dir=None):
                'source': 'fixture' if args.fixture else 'hithink-finance'}
 
     today = source.today()
+    # The ladder window needs no gate input, so it is read alongside the trading-day gate;
+    # that overlap is what keeps the three upstream reads inside the 1.5s budget.
+    ladder_read = background(load_ladder, source)
     try:
         calendar = source.trading_calendar()
     except datasource.SourceError as exc:
@@ -188,12 +240,23 @@ def run(args, source=None, runner=None, receipt_dir=None):
                        f"{out_dir} 已存在 {'、'.join(existing)}，拒绝覆盖", EXIT_CONTRACT)
 
     try:
-        snapshot, (benchmark, benchmark_gaps) = fetch_snapshot_and_benchmark(
+        snapshot, (benchmark, benchmark_gaps), prior = fetch_inputs(
             source, codes, calendar, today)
     except datasource.InputError as exc:
         return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
     except datasource.SourceError as exc:
         return failure('upstream-unavailable', str(exc), EXIT_UPSTREAM)
+    ladder, ladder_gaps = prior_ladder(prior, *ladder_read.result())
+
+    if benchmark is not None and ladder is not None:
+        # Extends the existing context block instead of inventing a parallel one.
+        benchmark['ladder'] = ladder
+        ladder_gaps = []
+    elif benchmark is not None:
+        benchmark['ladder'] = None
+    elif ladder is not None:
+        ladder_gaps = ['连板梯队对照未合并：前一日竞价基准不可用（见上条缺口）']
+    benchmark_gaps = list(benchmark_gaps) + list(ladder_gaps)
 
     try:
         as_of = render.gate_timing(snapshot, today)
@@ -211,15 +274,26 @@ def run(args, source=None, runner=None, receipt_dir=None):
                              allow_subprocess=not args.fixture)
             if assembled is not None else {})
     result = build_result(today, snapshot, codes, request, assembled, note,
-                          benchmark, benchmark_gaps)
-    do_deliver = bool(getattr(args, 'deliver', False)) and not args.no_deliver
-    # Delivery runs before the artifacts are written so the outcome is recorded in them.
-    result['delivery'] = (deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
-                          if do_deliver else deliver.disabled_record())
-    # Gates run before the output directory exists: a violating run writes nothing.
+                          benchmark, benchmark_gaps, run_started_at=started_at)
+    result['delivery'] = deliver.disabled_record()
+    result['timing'] = budget(started)
+    if result['timing']['budget_status'] == 'over':
+        print(f"ℹ️ 引擎耗时 {result['timing']['elapsed_ms']}ms 超过 "
+              f"{BUDGET_MS}ms 预算，已在产物 timing/gaps 中如实标注", file=sys.stderr)
+        result['gaps'].append(
+            f"时延超预算: 引擎数据阶段耗时 {result['timing']['elapsed_ms']}ms 超过 "
+            f"{BUDGET_MS}ms 预算（如实记录，未重试，也不声称在窗口内完成）")
+
+    # Gates and contract validation run before any send: an invalid report is never pushed.
     try:
-        texts = render.artifacts(result)
-        written = write_artifacts(out_dir, texts)
+        render.artifacts(result)
+    except render.ContractError as exc:
+        return failure(exc.code, exc.message, EXIT_CONTRACT)
+    if args.deliver:
+        result['delivery'] = deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
+    # The artifact is written after delivery so the outcome is recorded in it.
+    try:
+        written = write_artifacts(out_dir, render.artifacts(result))
     except render.ContractError as exc:
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     except FileExistsError:
@@ -236,11 +310,12 @@ def run(args, source=None, runner=None, receipt_dir=None):
                                                'target_date': result['target_date'],
                                                'degraded': result['degraded'],
                                                'delivery': result['delivery']['status'],
+                                               'timing': result['timing'],
                                                'artifacts': [str(path) for path in written],
                                                'quotes': len(result['quotes'])}},
                          ensure_ascii=False))
     else:
-        print(f"{result['target_date']} 竞价快照 {len(result['quotes'])} 只 "
+        print(f"✅ {result['target_date']} 竞价快照 {len(result['quotes'])} 只 "
               f"-> {written[0]}、{written[1]}")
     return EXIT_OK
 
@@ -257,8 +332,6 @@ def main(argv=None):
     parser.add_argument('--deliver', action='store_true',
                         help='推送到投资飞书群（默认不推送；同日同产物同幂等键只发一次，'
                              '失败不自动重试，退出码 6）')
-    parser.add_argument('--no-deliver', action='store_true',
-                        help='跳过推送（默认行为，保留兼容；与 --deliver 同时出现时以跳过为准）')
     return run(parser.parse_args(argv))
 
 
