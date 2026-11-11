@@ -1,0 +1,41 @@
+{
+  "skill_name": "project-flow",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "$project-flow init report-export \"Report Export\"",
+      "expected": "Enter the logical planning gate, create named P/R/T IDs in a preview, wait for confirmation, then generate plan.md, progress.md, and verify.md and validate them.",
+      "route": "init"
+    },
+    {
+      "id": 2,
+      "prompt": "$project-flow add P-report-export \"Batch export\"",
+      "expected": "Resolve one project, allocate a named requirement and named tasks, preview the impact diff, wait for confirmation, preserve history, and validate after targeted updates.",
+      "route": "add"
+    },
+    {
+      "id": 3,
+      "prompt": "$project-flow run P-report-export T-004-export-api",
+      "expected": "Resolve the exact task, enforce dependency and write-scope gates, dispatch a bounded Worker and independent Verifier, and let only Coordinator update project state.",
+      "route": "run"
+    },
+    {
+      "id": 4,
+      "prompt": "$project-flow run",
+      "expected": "Fail closed because project and target are missing; show valid syntax and never select the latest active task implicitly.",
+      "route": "ambiguity"
+    },
+    {
+      "id": 5,
+      "prompt": "$project-flow status P-report-export",
+      "expected": "Return the intentionally project-wide status view without mutating files.",
+      "route": "status"
+    },
+    {
+      "id": 6,
+      "prompt": "$project-flow resume P-report-export R-002-batch-export",
+      "expected": "Resolve the named requirement, reconcile durable evidence with live repository state, and continue only the next valid action.",
+      "route": "resume"
+    }
+  ]
+}
