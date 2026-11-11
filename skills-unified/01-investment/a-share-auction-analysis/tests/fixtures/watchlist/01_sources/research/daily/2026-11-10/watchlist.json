@@ -14,9 +14,9 @@
     "use": "板块核心候选",
     "status": "partial",
     "items": [
-      {"id": "WL-1111-C01", "code": "600519.SH", "name": "贵州茅台", "role": "sentiment_leader", "overlap": []},
-      {"id": "WL-1111-C02", "code": "002931.SZ", "name": "锋龙股份", "role": "sentiment_leader", "overlap": []},
-      {"id": "WL-1111-C03", "code": "000001.SZ", "name": "平安银行", "role": "trend_core", "overlap": ["持仓"]}
+      {"id": "WL-1111-C01", "code": "600519.SH", "name": "贵州茅台", "direction": "白酒·食品饮料", "role": "sentiment_leader", "overlap": []},
+      {"id": "WL-1111-C02", "code": "002931.SZ", "name": "锋龙股份", "direction": "机器人·通用设备", "role": "sentiment_leader", "overlap": []},
+      {"id": "WL-1111-C03", "code": "000001.SZ", "name": "平安银行", "direction": "银行", "role": "trend_core", "overlap": ["持仓"]}
     ]
   },
   "bellwether": {

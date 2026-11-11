@@ -1,0 +1,70 @@
+{
+  "ok": true,
+  "command": "market.auction-benchmark",
+  "data": {
+    "date": "2026-11-10",
+    "date_ms": 1794240000000,
+    "item": [
+      {
+        "thscode": "603366.SH",
+        "ticker": "603366",
+        "name": "日出东方",
+        "auction_pct": 10.0101,
+        "tags": [
+          "厨卫电器Ⅲ",
+          "PPP概念"
+        ]
+      },
+      {
+        "thscode": "000530.SZ",
+        "ticker": "000530",
+        "name": "冰山冷热",
+        "auction_pct": 10.0313,
+        "tags": [
+          "制冷空调设备",
+          "无人零售"
+        ]
+      },
+      {
+        "thscode": "002639.SZ",
+        "ticker": "002639",
+        "name": "雪人集团",
+        "auction_pct": 2.1944,
+        "tags": [
+          "制冷空调设备",
+          "冰雪产业"
+        ]
+      },
+      {
+        "thscode": "002578.SZ",
+        "ticker": "002578",
+        "name": "闽发铝业",
+        "auction_pct": 4.7187,
+        "tags": [
+          "铝",
+          "国企改革"
+        ]
+      },
+      {
+        "thscode": "002310.SZ",
+        "ticker": "002310",
+        "name": "东方新能",
+        "auction_pct": 10.1961,
+        "tags": [
+          "新能源发电",
+          "绿色电力"
+        ]
+      },
+      {
+        "thscode": "600327.SH",
+        "ticker": "600327",
+        "name": "大东方",
+        "auction_pct": 9.2593,
+        "tags": [
+          "医院",
+          "预制菜"
+        ]
+      }
+    ]
+  }
+}

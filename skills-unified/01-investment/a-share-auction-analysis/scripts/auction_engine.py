@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A-share auction engine: trading-day gate -> final auction snapshot -> artifacts."""
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import sys
 from pathlib import Path
 
 import datasource
+import metrics
 import universe
 
 SCHEMA_VERSION = 1
@@ -47,21 +49,62 @@ def collect_codes(args):
     return list(dict.fromkeys(codes))
 
 
-def build_result(today, snapshot, codes, request, assembled=None):
+def prior_trading_day(calendar, today):
+    """Latest calendar day strictly before today -> date, or None. Malformed entries are skipped."""
+    earlier = [day for day in calendar
+               if isinstance(day, str) and len(day) == 8 and day.isdigit()
+               and day < today.strftime('%Y%m%d')]
+    if not earlier:
+        return None
+    latest = max(earlier)
+    return dt.date(int(latest[:4]), int(latest[4:6]), int(latest[6:]))
+
+
+def load_benchmark(source, calendar, today):
+    """Prior-day auction benchmark as context; failure is a gap, never an invented baseline."""
+    prior = prior_trading_day(calendar, today)
+    if prior is None:
+        return None, ['竞价基准缺口: market calendar 无早于目标日的交易日，未提供前一日基准']
+    try:
+        raw = source.auction_benchmark(prior.isoformat())
+    except datasource.SourceError as exc:
+        return None, [f'竞价基准缺口: {exc}（未编造前一日基准）']
+    context, gaps = metrics.benchmark_context(raw, prior.isoformat())
+    if not context['item_count']:
+        gaps.append(f'竞价基准缺口: {prior.isoformat()} 返回 0 条，未编造基准')
+    return context, gaps
+
+
+def fetch_snapshot_and_benchmark(source, codes, calendar, today):
+    """Two independent reads; run them together to stay inside the 1.5s CLI budget."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        snapshot = pool.submit(source.auction_final, codes)
+        benchmark = pool.submit(load_benchmark, source, calendar, today)
+        return snapshot.result(), benchmark.result()
+
+
+def build_result(today, snapshot, codes, request, assembled=None, benchmark=None,
+                 benchmark_gaps=()):
     as_of = dt.datetime.fromtimestamp(snapshot['timestamp'] / 1000, SHANGHAI)
-    quotes = snapshot['items']
-    seen = {quote.get('thscode') for quote in quotes}
+    quotes: list[dict] = [dict(quote, derived=metrics.derive(quote))
+                          for quote in snapshot['items']]
+    seen: set = {quote.get('thscode') for quote in quotes}
     missing = [f'{code} 未返回竞价数据' for code in codes if code not in seen]
+    entries: list[dict]
     if assembled is None:
         entries = [{'ticker': quote.get('ticker'), 'name': quote.get('name'),
                     'thscode': quote.get('thscode'), 'source_roles': ['explicit']}
                    for quote in quotes]
         source, gaps = {'kind': 'explicit'}, missing
+        grouping = {}
     else:
         names = {quote.get('thscode'): quote.get('name') for quote in quotes}
         entries = [dict(row, name=row['name'] or names.get(row['thscode']))
                    for row in assembled['universe']]
         source, gaps = assembled['source'], assembled['gaps'] + missing
+        grouping = assembled.get('grouping') or {}
+    sector_groups, sector_gaps = metrics.sector_groups(quotes, grouping)
+    risk_codes = {row['thscode'] for row in entries if 'risk' in row['source_roles']}
     return {
         'schema_version': SCHEMA_VERSION,
         'target_date': today.isoformat(),
@@ -73,10 +116,12 @@ def build_result(today, snapshot, codes, request, assembled=None):
         'universe': entries,
         'universe_source': source,
         'quotes': quotes,
-        'sector_groups': [],
-        'sentiment': {},
+        'sector_groups': sector_groups,
+        'sentiment': metrics.sentiment(quotes),
+        'benchmark': benchmark,
+        'recheck_anchors': metrics.recheck_anchors(quotes, risk_codes),
         'holdings_note': {},
-        'gaps': gaps,
+        'gaps': gaps + sector_gaps + list(benchmark_gaps),
     }
 
 
@@ -165,7 +210,8 @@ def run(args, source=None):
                        f"{out_dir} 已存在 {'、'.join(existing)}，拒绝覆盖", EXIT_CONTRACT)
 
     try:
-        snapshot = source.auction_final(codes)
+        snapshot, (benchmark, benchmark_gaps) = fetch_snapshot_and_benchmark(
+            source, codes, calendar, today)
     except datasource.InputError as exc:
         return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
     except datasource.SourceError as exc:
@@ -179,7 +225,8 @@ def run(args, source=None):
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
             f"items={len(snapshot['items'])}, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
 
-    result = build_result(today, snapshot, codes, request, assembled)
+    result = build_result(today, snapshot, codes, request, assembled,
+                          benchmark, benchmark_gaps)
     try:
         written = write_artifacts(out_dir, result)
     except FileExistsError:
