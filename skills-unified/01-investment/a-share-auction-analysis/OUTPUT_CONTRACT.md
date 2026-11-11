@@ -28,6 +28,7 @@
 | `recheck_anchors` | 数组 | 09:35 复核清单，模板串，属人工核验条件。 |
 | `holdings_note` | 对象 | 持仓联动，只落脱敏代码与竞价分布；未启用（显式 `--codes`）时为 `{}`。 |
 | `gaps` | 字符串数组 | **缺口清单**：本次运行缺什么、哪一步退化了。每条都是可读的一句话，不是错误码。没有任何缺口时为 `[]`，不要写成"一切正常"之类的结论。 |
+| `delivery` | 对象 | T6 投递结果，始终存在：`status`（`disabled`/`sent`/`skipped`/`failed`）、`reason`（`already-delivered`、`send-failed`、`verify-failed`、`list-unverifiable`、`privacy-refused`、`message-too-long`、`receipt-unwritten` 或 `null`）、`detail`、`idempotency_key`、`artifact_digest`、`contract_version`、`verified`。`disabled` 表示本次未请求投递（默认）。该键不参与幂等键计算。 |
 
 `quotes[]` 只允许竞价字段：`thscode, ticker, name, auction_price, auction_pct, auction_volume, auction_amount, auction_unmatched, auction_turnover_pct, auction_yesterday_ratio_pct, auction_volume_ratio, pre_close_price, float_market_cap`，加派生块 `derived = {pct_bucket, volume_ratio_bucket, unmatched_share, turnover_pct, amount_to_float_cap_pct}`。
 
@@ -106,6 +107,8 @@ A 股集合竞价速报 2026-11-11
 
 事后回放时，第 7 行替换为 `时点标记：事后回放（degraded=true）——快照晚于 09:30，产物是收盘后的回看，不作为竞价前推送`，正文其余部分不变；`09:26 实时` 类措辞同样不可能出现。
 
+T6 送达时，`scripts/deliver.py` 在正文末尾追加一行 `投递幂等键：<sha256>`（同一目标日 + 同一产物摘要 + 同一契约版本 → 同一键），用于发送前在服务端消息列表里查重；该行由 `deliver.py` 追加，`render.py` 不感知。发送前正文还要通过 `gate_wording()`、私有字段扫描与飞书 30 KB content 上限，任一不过即不发送并记 `delivery: failed`。
+
 ## 五、校验
 
 `render.validate_auction(payload)` 返回违约说明列表（空列表即通过），只用标准库，T7 的 CI 可直接调用；命令行等价形式：
@@ -125,3 +128,4 @@ python3 scripts/render.py --validate <out-dir>/auction.json
 | `3` | 输入/标的池不可用。 |
 | `4` | 上游不可用（快照为空、基准取不到等，缺口写进产物）。 |
 | `5` | 契约或时点门拒绝：`timing-unavailable`、`timing-mismatch`、`continuous-session-field`、`forbidden-wording`、`contract-invalid`、`artifact-exists`。此时不写任何产物。 |
+| `6` | 投递失败（T6，仅在 `--deliver` 时可能出现）：产物已写入并在 `delivery` 中标注 `failed` 与 `reason`，不自动重试。 |
