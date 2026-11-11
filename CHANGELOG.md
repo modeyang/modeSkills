@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### 小宇宙播客 — 控制面登记（[Issue #96](https://github.com/modeyang/modeSkills/issues/96)，[Ticket #98](https://github.com/modeyang/modeSkills/issues/98)、[#99](https://github.com/modeyang/modeSkills/issues/99)、[#100](https://github.com/modeyang/modeSkills/issues/100)、[#101](https://github.com/modeyang/modeSkills/issues/101)、[#102](https://github.com/modeyang/modeSkills/issues/102)）
+
+- **需求**：在包已存在的基础上，将 `mode/xiaoyuzhou-podcast` 登记为一方、按需加载、`02-content-extraction` 类别的低风险技能，不加入任何默认 profile。
+- **实现**：在 `control-plane/registry.json` 登记准确的包路径、简述和 podcast / Xiaoyuzhou / transcription 标签；`metadata_hash` 由 `tools/skill_harness/core.py::hash_skill_tree` 按仓库约定从技能树导出。运行 `lock update --write` 刷新 registry hash；profile 定义保持不变。
+- **验证**：`registry validate` 通过（0 errors、0 warnings）；`lock check` 通过（0 diff）；确认 `mode/xiaoyuzhou-podcast` 不在 `agent/global`、`agent/default`、`project/modeskills` 配置中。Ticket #101 的最终集成门仍待后续 tickets #102 及集成验收完成。
+- **限制**：仅控制面登记，不改包内技能文件；未运行最终集成验收，因此此条目不代表 #96 或 tickets #98–102 的整体验收完成。
+
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
 - **需求与实现**：纳入 repo-wide retrospective closed-loop 项目文档（README、架构、路线图、数据契约），并在 `AGENTS.md` 建立 handoff 索引；保留 FinAgent Monitor 迁移计划作为历史计划文档。迁移计划中的本机绝对路径已替换为 `$HOME`，不发布用户名与机器目录。
