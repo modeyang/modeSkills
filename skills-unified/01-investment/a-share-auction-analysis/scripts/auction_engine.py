@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import datasource
+import holdings
 import universe
 
 SCHEMA_VERSION = 1
@@ -47,7 +48,7 @@ def collect_codes(args):
     return list(dict.fromkeys(codes))
 
 
-def build_result(today, snapshot, codes, request, assembled=None):
+def build_result(today, snapshot, codes, request, assembled=None, holdings_note=None):
     as_of = dt.datetime.fromtimestamp(snapshot['timestamp'] / 1000, SHANGHAI)
     quotes = snapshot['items']
     seen = {quote.get('thscode') for quote in quotes}
@@ -62,6 +63,9 @@ def build_result(today, snapshot, codes, request, assembled=None):
         entries = [dict(row, name=row['name'] or names.get(row['thscode']))
                    for row in assembled['universe']]
         source, gaps = assembled['source'], assembled['gaps'] + missing
+    notes = holdings_note or {}
+    # A fallback that answered is not a report-level gap; reader failures stay in the note.
+    holdings_gaps = [] if notes.get('source') else (notes.get('gaps') or [])
     return {
         'schema_version': SCHEMA_VERSION,
         'target_date': today.isoformat(),
@@ -75,8 +79,8 @@ def build_result(today, snapshot, codes, request, assembled=None):
         'quotes': quotes,
         'sector_groups': [],
         'sentiment': {},
-        'holdings_note': {},
-        'gaps': gaps,
+        'holdings_note': notes,
+        'gaps': gaps + holdings_gaps,
     }
 
 
@@ -179,7 +183,12 @@ def run(args, source=None):
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
             f"items={len(snapshot['items'])}, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
 
-    result = build_result(today, snapshot, codes, request, assembled)
+    # Only a watchlist-derived universe carries holdings linkage; --codes runs never
+    # reach a private reader. --fixture is offline, so the subprocess reader is skipped.
+    note = (holdings.analyze(today.isoformat(), snapshot['items'], assembled,
+                             allow_subprocess=not args.fixture)
+            if assembled is not None else {})
+    result = build_result(today, snapshot, codes, request, assembled, note)
     try:
         written = write_artifacts(out_dir, result)
     except FileExistsError:
