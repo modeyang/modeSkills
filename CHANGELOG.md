@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### agent-contract-architect — T3 注册与治理（[Issue #95](https://github.com/modeyang/modeSkills/issues/95)、[#106](https://github.com/modeyang/modeSkills/issues/106)、[#107](https://github.com/modeyang/modeSkills/issues/107)、[#108](https://github.com/modeyang/modeSkills/issues/108)）
+
+- **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；不加入任何 profile。风险标为 low：技能主要提供本地审计和比较，scaffold 会按调用者指定路径生成文件。刷新锁文件并增加注册、frontmatter、引用和锁一致性测试。
+- **验证与限制**：聚焦 harness 测试 3 项、完整 harness 测试 46 项及技能自身离线测试 7 项通过；registry validate 无错误或警告，lock check 无差异，project/modeskills profile resolve 与部署 dry-run 成功。项目 profile 原有三个未注册项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick` 仍被丢弃；未实际部署或验证跨 harness 编排。
+
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
 - **需求与实现**：纳入 repo-wide retrospective closed-loop 项目文档（README、架构、路线图、数据契约），并在 `AGENTS.md` 建立 handoff 索引；保留 FinAgent Monitor 迁移计划作为历史计划文档。迁移计划中的本机绝对路径已替换为 `$HOME`，不发布用户名与机器目录。
