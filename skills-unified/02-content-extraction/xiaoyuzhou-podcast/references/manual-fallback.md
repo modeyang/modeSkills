@@ -1,0 +1,31 @@
+# Manual fallback: RSS and local transcription
+
+Use this path when no server transcript is available or the fast-path CLI cannot be used. It needs `curl` and Python 3; local transcription also needs `faster-whisper`, model download space, and enough time and disk for the audio.
+
+## Find and download an episode
+
+1. Search Apple Podcasts/iTunes for the show and verify the matching show name and RSS feed with the user. iTunes Search usually works without a proxy. If it has no matching feed, stop and ask for a known RSS URL or another source.
+2. Check with the user before downloading audio. Episodes commonly use 50–200 MB. The bundled helper's current behavior is:
+
+   ```bash
+   bash scripts/fetch_episode.sh "<podcast name>"
+   ```
+
+   It picks the first search result with a feed URL and downloads the latest RSS episode. Verify the selected show, episode title, date, duration, and audio URL in the output before continuing. The script writes intermediate files to fixed `/tmp` paths and later runs can replace them; see [README script notes](../README.md#script-notes). If that behavior is unsuitable, do not run the helper; retrieve the selected RSS item and audio with user-approved commands and paths.
+3. RSS or audio hosts may be blocked by the network. Use an already configured proxy only when the user/environment provides one. Follow redirects when fetching the feed or audio. If access remains blocked, stop and report it rather than repeatedly retrying.
+
+## Transcribe locally
+
+Before starting, tell the user that an 80-minute episode can take about 15–30 minutes on CPU. Do not begin without acceptance. Select the transcript output location with the user, then run:
+
+```bash
+python3 scripts/transcribe.py <audio-file> <user-selected-transcript-path> [tiny|small|medium|large]
+```
+
+The default model is `small`; `medium` can improve quality but takes longer. The script uses CPU/int8 and currently attempts to install `faster-whisper` when the import is missing. If software installation is not authorized, install it through the user's chosen environment workflow or stop; do not run the helper in that condition.
+
+Review the transcript for non-empty text, timestamps, and obvious omissions. Provide the transcript or requested summary at the user's selected location, or stdout. There is no wiki write or automatic ingestion; wiki-ingestor owns any later ingestion requested separately.
+
+## Hard stop
+
+After three failures in the same step, stop. Summarize each attempted method and its failure, state that human assistance is needed, and wait. Do not work around a blocked or missing transcript with unbounded retries.
