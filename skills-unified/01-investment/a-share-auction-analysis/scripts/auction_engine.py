@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import datasource
+import deliver
 import holdings
 import metrics
 import render
@@ -24,6 +25,7 @@ EXIT_NOT_TRADING_DAY = 2
 EXIT_UNIVERSE = 3
 EXIT_UPSTREAM = 4
 EXIT_CONTRACT = 5
+EXIT_DELIVERY = 6
 
 
 def failure(code, message, status):
@@ -147,7 +149,8 @@ def write_artifacts(out_dir, artifacts):
     return [out_dir / name for name in artifacts]
 
 
-def run(args, source=None):
+def run(args, source=None, runner=None, receipt_dir=None):
+    """`runner`/`receipt_dir` are the delivery seams: tests inject a fake lark-cli."""
     if source is None:
         source = (datasource.FixtureSource(args.fixture) if args.fixture
                   else datasource.HithinkSource())
@@ -209,6 +212,10 @@ def run(args, source=None):
             if assembled is not None else {})
     result = build_result(today, snapshot, codes, request, assembled, note,
                           benchmark, benchmark_gaps)
+    do_deliver = bool(getattr(args, 'deliver', False)) and not args.no_deliver
+    # Delivery runs before the artifacts are written so the outcome is recorded in them.
+    result['delivery'] = (deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
+                          if do_deliver else deliver.disabled_record())
     # Gates run before the output directory exists: a violating run writes nothing.
     try:
         texts = render.artifacts(result)
@@ -218,10 +225,17 @@ def run(args, source=None):
     except FileExistsError:
         return failure('artifact-exists', f'{out_dir} 已被并发写入，拒绝覆盖', EXIT_CONTRACT)
 
+    if result['delivery']['status'] == 'failed':
+        return failure('delivery-failed',
+                       f"投递失败（{result['delivery']['reason']}）："
+                       f"{result['delivery']['detail']}；产物已写入并标注 delivery，未重试",
+                       EXIT_DELIVERY)
+
     if args.json:
         print(json.dumps({'ok': True, 'data': {'title': '集合竞价快照',
                                                'target_date': result['target_date'],
                                                'degraded': result['degraded'],
+                                               'delivery': result['delivery']['status'],
                                                'artifacts': [str(path) for path in written],
                                                'quotes': len(result['quotes'])}},
                          ensure_ascii=False))
@@ -240,7 +254,11 @@ def main(argv=None):
     parser.add_argument('--out-dir', help='产物目录，默认 user-data/<日期>/')
     parser.add_argument('--fixture', help='离线模式：读取录制的响应目录')
     parser.add_argument('--json', action='store_true', help='同时向 stdout 输出结果信封')
-    parser.add_argument('--no-deliver', action='store_true', help='跳过推送（T1 无推送）')
+    parser.add_argument('--deliver', action='store_true',
+                        help='推送到投资飞书群（默认不推送；同日同产物同幂等键只发一次，'
+                             '失败不自动重试，退出码 6）')
+    parser.add_argument('--no-deliver', action='store_true',
+                        help='跳过推送（默认行为，保留兼容；与 --deliver 同时出现时以跳过为准）')
     return run(parser.parse_args(argv))
 
 
