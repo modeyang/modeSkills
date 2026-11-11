@@ -7,12 +7,12 @@
 ### project-flow — 独立复核修复（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)）
 
 - **需求与实现**：以验证日志中任务的最后一条记录决定是否允许 `done`；任务字段仅在其任务段内读取，避免后续章节补足缺失字段。保留 CLI 与其余行为。
-- **验证与限制**：回归测试先复现问题；结构检查与 9 项包单元测试通过。registry validate 通过；lock check 报 registry hash mismatch；harness 44 项中 3 项失败（两项 lock mismatch、一项 project-flow metadata hash 未更新）。按本次范围未修改 registry/lock，需后续同步。日志按文件顺序判定最新记录；记录须含可识别的任务 ID。
+- **验证**：回归测试先复现问题；结构检查与 9 项包单元测试通过；registry validate 0 errors / 0 warnings；更新 metadata hash 与 lock 后 lock check 0 diff；harness 44 项测试通过。日志按文件顺序判定最新记录；记录须含可识别的任务 ID。
 
 ### project-flow — 控制面登记（[Issue #104](https://github.com/modeyang/modeSkills/issues/104)，[规格 #94](https://github.com/modeyang/modeSkills/issues/94)）
 
 - **需求与实现**：将迁移后的 `project-flow` 登记为 `03-agent-framework` 的 first-party、on-demand 技能，生成目录哈希与锁文件；不加入任何 profile。CI 监听技能目录并执行结构检查和单元测试，新增登记及 profile 排除测试。
-- **验证**：registry validate 0 errors、0 warnings；lock check 0 diff；project/modeskills profile 解析成功，选中 6 个技能、6003 tokens，不含 project-flow；技能结构检查与 6 项单元测试通过；harness 44 项测试通过。默认 deploy plan 0 冲突；另用临时、只含 project-flow 的 profile 做定向部署 dry-run，结果 0 冲突、目标为 `~/.agents/skills/project-flow`，未写入目标。
+- **验证**：registry validate 0 errors、0 warnings；lock check 0 diff；project/modeskills profile 解析成功，选中 6 个技能、6003 tokens，不含 project-flow；技能结构检查与 9 项单元测试通过；harness 44 项测试通过。默认 deploy plan 0 冲突；另用临时、只含 project-flow 的 profile 做定向部署 dry-run，结果 0 冲突、目标为 `~/.agents/skills/project-flow`，未写入目标。
 - **限制**：未执行部署；TechAlpha 兼容迁移由 #105 处理。全量 project/modeskills 部署计划仍有两个既有 unmanaged-symlink 冲突；定向 dry-run 只验证该技能路径，且计划会列出其他未选中技能的移除动作，因此不能直接 apply。
 
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划

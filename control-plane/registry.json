@@ -449,7 +449,7 @@
         "display_name": "project-flow",
         "skill_name": "project-flow"
       },
-      "metadata_hash": "sha256:2ad5f087345ffe78969b2c98d2ababa81a2d132b6a518dd0532bbfa7fb1031c2",
+      "metadata_hash": "sha256:b7e090b1246eb3a9dd347508fb20815418cd044222823b7d4a518bf62eaa0e7e",
       "source": {
         "path": "skills-unified/03-agent-framework/project-flow",
         "type": "local"
