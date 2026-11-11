@@ -6,7 +6,7 @@
 
 ### 工具链 — 统一任务变更记录到根 `CHANGELOG.md`
 
-- **需求与实现**：仓库根 `AGENTS.md`、`docs/agents/skill-lifecycle.md` 已规定项目级记录写入 `CHANGELOG.md`，但 `git-task-sync` 与 `setup-glab-env` 额外引入 `CHANGELOGS.md`，造成同一次变更重复记录。两项技能统一改为只用根 `CHANGELOG.md`：`git-task-sync` 要求在「未发布」段追加需求、实现、验证、限制及 Issue/PR 链接并纳入精确 manifest；`setup-glab-env` 初始化根 `CHANGELOG.md`，已有文件保留，符号链接和非普通文件路径继续拒绝。迁移规则：若旧 `CHANGELOGS.md` 内容已全部包含在 `CHANGELOG.md`，可删除旧文件；否则先合并独有内容，再删除。本次已将仓库旧 `CHANGELOGS.md` 的 4 条交付路径记录并入本段并删除旧文件。
+- **需求与实现**：仓库根 `AGENTS.md`、`docs/agents/skill-lifecycle.md` 已规定项目级记录写入 `CHANGELOG.md`，但 `git-task-sync` 与 `setup-glab-env` 额外引入 `CHANGELOGS.md`，造成同一次变更重复记录。两项技能统一改为只用根 `CHANGELOG.md`：`git-task-sync` 要求在「未发布」段追加需求、实现、验证、限制及 Issue/PR 链接并纳入精确 manifest；`setup-glab-env` 初始化根 `CHANGELOG.md`，已有文件保留，符号链接和非普通文件路径继续拒绝；`control-plane/registry.json` 中的技能描述同步修正。迁移规则：若旧 `CHANGELOGS.md` 内容已全部包含在 `CHANGELOG.md`，可删除旧文件；否则先合并独有内容，再删除。本次已将仓库旧 `CHANGELOGS.md` 的 4 条交付路径记录并入本段并删除旧文件。
 - **验证**：setup-glab-env 11 项测试通过（含新增旧 `CHANGELOGS.md` 保留与不安全路径拒绝）；git-task-sync CLI 109 项测试通过；`tests/skill_harness` 38 项通过；`registry validate` 0 error / 0 warning；`lock update --write` 后 `lock check` `ok: true`、0 diff。
 - **交付**：[PR #84](https://github.com/modeyang/modeSkills/pull/84)。
 - **限制**：不自动改写其他仓库历史；外部项目若已经只有 `CHANGELOGS.md`，需按上述迁移规则处理后再使用新规则。

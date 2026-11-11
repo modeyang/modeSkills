@@ -410,7 +410,7 @@
       "status": "active",
       "trust": "first_party",
       "version": "1.0.0",
-      "description": "按显式文件清单安全提交和推送任务产物，并在新任务提交前维护 CHANGELOGS.md。",
+      "description": "按显式文件清单安全提交和推送任务产物，并在新任务提交前维护 CHANGELOG.md。",
       "tags": ["git", "sync", "manifest", "safe-staging", "delivery", "agent-workflow"],
       "risk_level": "medium"
     }
