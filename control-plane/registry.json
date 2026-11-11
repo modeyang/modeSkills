@@ -328,6 +328,32 @@
       "version": "0.0.0+local"
     },
     {
+      "id": "mode/xiaoyuzhou-podcast",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "02-content-extraction",
+        "display_name": "xiaoyuzhou-podcast",
+        "skill_name": "xiaoyuzhou-podcast"
+      },
+      "metadata_hash": "sha256:32246510d6a270fc97a909221b37a7b8f66e47f6517c5a2cdb87fde88005e770",
+      "source": {
+        "path": "skills-unified/02-content-extraction/xiaoyuzhou-podcast/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local",
+      "description": "获取小宇宙播客单集元数据与转写稿并按需总结：优先服务端转写，缺失时走 RSS 加本地转写兜底；不适用其他播客平台。",
+      "tags": [
+        "podcast",
+        "xiaoyuzhou",
+        "transcription",
+        "content-extraction"
+      ],
+      "risk_level": "low"
+    },
+    {
       "id": "mode/agent-archive",
       "kind": "skill",
       "load_policy": "on_demand",
