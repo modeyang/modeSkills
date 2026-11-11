@@ -8,6 +8,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/03-agent-framework/project-flow/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
@@ -18,6 +19,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/03-agent-framework/project-flow/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
@@ -62,6 +64,12 @@ jobs:
       - name: Run a-share-auction-analysis tests
         working-directory: skills-unified/01-investment/a-share-auction-analysis
         run: python -m unittest discover -s tests -v
+
+      - name: Run project-flow package tests
+        working-directory: skills-unified/03-agent-framework/project-flow
+        run: |
+          sh tests/check_structure.sh
+          python -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Validate registry
         run: |
