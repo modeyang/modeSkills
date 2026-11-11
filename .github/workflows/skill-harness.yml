@@ -8,6 +8,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
   pull_request:
@@ -17,6 +18,7 @@ on:
       - "tools/skill_harness/**"
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
+      - "skills-unified/01-investment/a-share-auction-analysis/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
 
@@ -56,6 +58,10 @@ jobs:
           else
             echo "No root tests/ directory present; skipping unittest discovery."
           fi
+
+      - name: Run a-share-auction-analysis tests
+        working-directory: skills-unified/01-investment/a-share-auction-analysis
+        run: python -m unittest discover -s tests -v
 
       - name: Validate registry
         run: |
