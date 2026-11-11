@@ -8,7 +8,20 @@
 
 - **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；加入 agent/global，保持按需加载，不加入项目 profile。scaffold 要求显式输出目录并校验安全名称，技能目录忽略 contracts；评测及生成探针拒绝无效输入并区分错误与翻转；补充 TechAlpha 版权及上游提交溯源，保留 Wiki 独立来源说明。刷新锁文件并增加注册、部署计划和行为测试。
 - **验证与限制**：聚焦 harness 测试 3 项、完整 harness 测试 46 项及技能自身离线测试 8 项通过；registry validate 无错误或警告，lock check 无差异，global profile 5032/8000 tokens，project/modeskills profile resolve 与部署 dry-run 成功。项目 profile 原有三个未注册项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick` 仍被丢弃；未实际部署或验证跨 harness 编排。
-- **并入 main 冲突解决**：与 #111 project-flow、#97 agent-archive 合并时保留双方 CHANGELOG 条目，`registry.json` 自动合并后两条登记共存，锁文件由当前源状态重建而非手工拼接。同时移除注册测试对未声明的 PyYAML 依赖，改用手写 frontmatter 解析（支持 `>` 折叠块），使套件在仅有标准库的 Python 3.9 下也可运行。合并后复验：完整 harness 47 项通过，技能测试 8 项、project-flow 10 项通过，registry validate 0 错误 0 警告，lock check 无差异，global profile 5047/8000 tokens，部署 dry-run 0 冲突且包含该技能。
+- **并入 main 冲突解决**：先后合入 #111 project-flow、#97 agent-archive 与 #109 xiaoyuzhou-podcast。CHANGELOG 保留双方条目；`registry.json` 按分类顺序保留三条新登记（播客在 `02-content-extraction` 组尾部，`agent-contract-architect` 在 `03-agent-framework` 组前）；锁文件每次从当前 registry 重建而非手工拼接。同时移除注册测试对未声明的 PyYAML 依赖，改用手写 frontmatter 解析（支持 `>` 折叠块），使套件在仅有标准库的 Python 3.9 下也可运行。最终复验：完整 harness 47 项通过，agent-contract-architect 8 项、project-flow 10 项、xiaoyuzhou-podcast 15 项通过；registry validate 0 错误 0 警告，lock check 无差异，global profile 5047/8000 tokens，`agent/xiaoyuzhou-podcast` profile 8 项解析成功，部署 dry-run 0 冲突且包含该技能。
+
+### 小宇宙播客 — 复核修复与显式 opt-in profile
+
+- **需求与实现**：指定 episode ID 时只接受 RSS `guid`、`link` 或 enclosure URL 可识别该 ID 的条目；未命中即失败，不回退到最新项。对 fetch 输出及中间文件预检并拒绝已存在路径；转录在加载模型前拒绝现存输出，并以独占创建防止竞态覆盖。补充离线匹配/无匹配、覆盖保护与转录竞态测试；CI path filter 和套件运行纳入本包。新增 `agent/xiaoyuzhou-podcast`，继承 `agent/global` 并显式包含该技能，所有默认 profile 不变。
+- **验证**：本包 unittest 15 项通过；根 harness unittest 43 项通过；`registry validate` 0 errors / 0 warnings；`lock check` 0 diff，保留 `agent/base`、`agent/default`、`agent/global`、`project/modeskills` 并新增 opt-in profile；`profile resolve agent/xiaoyuzhou-podcast` 选中 7 项；`deploy plan --target default --profile agent/xiaoyuzhou-podcast` 包含该技能、`conflict_count=0`；`git diff --check` 通过。CI YAML 解析校验通过。当前会话没有可调用的 LSP 诊断工具。仅执行 dry-run，不 apply。
+- **限制**：不访问真实网络或凭据，不改 TechAlpha 源仓库；不部署、不关闭 issue。
+
+### 小宇宙播客 — 控制面登记（[Issue #96](https://github.com/modeyang/modeSkills/issues/96)，[Ticket #98](https://github.com/modeyang/modeSkills/issues/98)、[#99](https://github.com/modeyang/modeSkills/issues/99)、[#100](https://github.com/modeyang/modeSkills/issues/100)、[#101](https://github.com/modeyang/modeSkills/issues/101)、[#102](https://github.com/modeyang/modeSkills/issues/102)）
+
+- **需求**：在包已存在的基础上，将 `mode/xiaoyuzhou-podcast` 登记为一方、按需加载、`02-content-extraction` 类别的低风险技能，不加入任何默认 profile。
+- **实现**：在 `control-plane/registry.json` 登记准确的包路径、简述和 podcast / Xiaoyuzhou / transcription 标签；`metadata_hash` 由 `tools/skill_harness/core.py::hash_skill_tree` 按仓库约定从技能树导出。运行 `lock update --write` 刷新 registry hash；profile 定义保持不变。
+- **验证**：Ticket #102 集成门通过：技能测试 `python3 -m unittest discover -s skills-unified/02-content-extraction/xiaoyuzhou-podcast/tests -v`（10 项）；根 harness 测试 `python3 -m unittest discover -s tests/skill_harness -p 'test_*.py' -v`（43 项）；`registry validate` 为 0 errors / 0 warnings；`lock update --write` 后 `lock check` 为 0 diff。`profile resolve project/modeskills` 通过，6 个技能共 6003/8000 tokens，未选择 `mode/xiaoyuzhou-podcast`；同样确认其不在 `agent/base`、`agent/default`、`agent/global` 中。`python3 deploy_skills.py` 仅生成 dry-run 计划（6 项，无冲突），未应用部署。`metadata_hash` 以 `hash_skill_tree()` 对最终技能树重算。
+- **限制**：`profile resolve project/modeskills` 仍报告既有缺失登记项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick`，本工单未修改；部署仅 dry-run，未执行 `--apply`；未访问真实网络或凭据，也未改源 TechAlpha 仓库。
 
 ### project-flow — 精确匹配验证日志标题（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)、[PR #111](https://github.com/modeyang/modeSkills/pull/111)）
 

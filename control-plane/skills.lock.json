@@ -1,5 +1,5 @@
 {
-  "hash": "d60e26cb838eccdbfade46b09f2b47439b9fb77da249cf4dd9992b429c48cc2d",
+  "hash": "f403f16034f3612b13a285ea7094533ae898460787d0287703120c33f47b7363",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -112,6 +112,93 @@
       ],
       "total_tokens": 5047
     },
+    "agent/xiaoyuzhou-podcast": {
+      "hash": "5915d04622b4fdcf7ae6cadd549030942485a944260a740c24c1a8e40c4c8628",
+      "selected_count": 8,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 45,
+          "tree_sha256": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
+          "id": "mode/setup-glab-env",
+          "install_name": "setup-glab-env",
+          "path": "skills-unified/06-utilities/setup-glab-env",
+          "token_estimate": 415,
+          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
+          "id": "mode/agent-archive",
+          "install_name": "agent-archive",
+          "path": "skills-unified/03-agent-framework/agent-archive",
+          "token_estimate": 527,
+          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b",
+          "id": "mode/git-task-sync",
+          "install_name": "git-task-sync",
+          "path": "skills-unified/06-utilities/git-task-sync",
+          "token_estimate": 2792,
+          "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
+          "id": "mode/invest-review",
+          "install_name": "invest-review",
+          "path": "skills-unified/01-investment/invest-review",
+          "token_estimate": 767,
+          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232",
+          "id": "mode/portfolio-sync",
+          "install_name": "portfolio-sync",
+          "path": "skills-unified/01-investment/portfolio-sync",
+          "token_estimate": 167,
+          "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
+          "id": "mode/agent-contract-architect",
+          "install_name": "agent-contract-architect",
+          "path": "skills-unified/03-agent-framework/agent-contract-architect",
+          "token_estimate": 334,
+          "tree_sha256": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042",
+          "id": "mode/xiaoyuzhou-podcast",
+          "install_name": "xiaoyuzhou-podcast",
+          "path": "skills-unified/02-content-extraction/xiaoyuzhou-podcast",
+          "token_estimate": 542,
+          "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
+        }
+      ],
+      "total_tokens": 5589
+    },
     "project/modeskills": {
       "hash": "f6006c9a6d8df51b8c23c1f205a87e2d3855ed159735a919171363e6c6b429b4",
       "selected_count": 6,
@@ -180,6 +267,6 @@
       "total_tokens": 6003
     }
   },
-  "registry_hash": "93bfb1b39420a29e7a97483cc0e8a9db7175e8454d2d4875620568b845aef4ee",
+  "registry_hash": "e2261bc00d1add7162e82338593ff2fb9dc24bdcc5a202efe1f777a39d546279",
   "version": 1
 }
