@@ -67,37 +67,58 @@ def find_watchlist(target_date, base=None):
     return None, None, gaps
 
 
-def _purpose_codes(data, purpose, gaps):
-    """[(raw_code, name)] of one purpose. Holdings exposes masked 6-digit ids only."""
+def _purpose_entries(data, purpose, gaps):
+    """[(raw_code, name, direction, role)] of one purpose. Holdings exposes masked 6-digit ids only."""
     block = data.get(purpose)
     if purpose == 'holdings':
         ids = block.get('deidentified_security_ids') if isinstance(block, dict) else None
         if not isinstance(ids, list):
             gaps.append('持仓腿缺失: watchlist 无 holdings.deidentified_security_ids')
             return []
-        return [(value, None) for value in ids]
+        return [(value, None, None, None) for value in ids]
     items = block.get('items') if isinstance(block, dict) else None
     if not isinstance(items, list):
         gaps.append(f'watchlist schema 冲突: 用途 {purpose} 缺少 items 列表')
         return []
-    pairs = []
+    rows = []
     for item in items:
         if not isinstance(item, dict) or 'code' not in item:
             gaps.append(f'watchlist schema 冲突: 用途 {purpose} 有条目缺少 code')
             continue
         name = item.get('name')
-        pairs.append((item['code'], name if isinstance(name, str) else None))
-    return pairs
+        direction = item.get('direction')
+        role = item.get('role')
+        rows.append((item['code'], name if isinstance(name, str) else None,
+                     direction if isinstance(direction, str) else None,
+                     role if isinstance(role, str) else None))
+    return rows
+
+
+def _record_grouping(grouping, thscode, direction, role, gaps):
+    """Direction/role lookup for T4 sector grouping; never guessed from names or quotes."""
+    direction = direction.strip() if direction else ''
+    if direction:
+        known = grouping['directions'].get(thscode)
+        if known is None:
+            grouping['directions'][thscode] = direction
+        elif known != direction:
+            gaps.append(f'方向冲突 {thscode}: {known} / {direction}（保留前者）')
+    role = role.strip() if role else ''
+    if role:
+        roles = grouping['roles'].setdefault(thscode, [])
+        if role not in roles:
+            roles.append(role)
 
 
 def assemble(data, gaps):
-    """watchlist data -> (capped entries, per-purpose declared counts, unique count)."""
+    """watchlist data -> (capped entries, per-purpose declared counts, unique count, grouping)."""
     entries = {}
     counts = {}
+    grouping = {'directions': {}, 'roles': {}}
     for purpose in PURPOSES:
-        pairs = _purpose_codes(data, purpose, gaps)
-        counts[purpose] = len(pairs)
-        for raw, name in pairs:
+        rows = _purpose_entries(data, purpose, gaps)
+        counts[purpose] = len(rows)
+        for raw, name, direction, role in rows:
             normalized = normalize(raw)
             if normalized is None:
                 gaps.append(f'代码无法归一: {raw!r} (用途 {purpose})')
@@ -109,11 +130,15 @@ def assemble(data, gaps):
                                             'thscode': thscode, 'source_roles': []}
             entry['name'] = entry['name'] or name
             entry['source_roles'].append(purpose)
+            _record_grouping(grouping, thscode, direction, role, gaps)
     ordered = list(entries.values())
     if len(ordered) > CAP:
         gaps.append(f'截断 {len(ordered) - CAP} 只（上限 {CAP} 只）：去重后 {len(ordered)} 只，'
                     f"按 {'→'.join(PURPOSES)} 优先序保留前 {CAP} 只")
-    return ordered[:CAP], counts, len(ordered)
+    kept = {entry['thscode'] for entry in ordered[:CAP]}
+    grouping = {kind: {code: value for code, value in mapping.items() if code in kept}
+                for kind, mapping in grouping.items()}
+    return ordered[:CAP], counts, len(ordered), grouping
 
 
 def from_watchlist(target_date, base=None):
@@ -121,10 +146,11 @@ def from_watchlist(target_date, base=None):
     path, data, gaps = find_watchlist(target_date, base)
     source = {'kind': 'watchlist', 'path': None, 'target_trade_date': None,
               'matched': False, 'counts': {}, 'unique': 0, 'kept': 0, 'truncated': 0}
+    empty = {'directions': {}, 'roles': {}}
     if path is None:
-        return {'universe': [], 'source': source, 'gaps': gaps}
-    entries, counts, unique = assemble(data, gaps)
+        return {'universe': [], 'source': source, 'gaps': gaps, 'grouping': empty}
+    entries, counts, unique, grouping = assemble(data, gaps)
     source.update({'path': str(path), 'matched': True, 'counts': counts, 'unique': unique,
                    'kept': len(entries), 'truncated': unique - len(entries),
                    'target_trade_date': (data or {}).get('target_trade_date')})
-    return {'universe': entries, 'source': source, 'gaps': gaps}
+    return {'universe': entries, 'source': source, 'gaps': gaps, 'grouping': grouping}

@@ -1,0 +1,102 @@
+{
+  "ok": true,
+  "command": "market.auction-snapshot",
+  "data": {
+    "item": [
+      {
+        "thscode": "601595.SH",
+        "ticker": "601595",
+        "name": "上海电影",
+        "auction_price": 12.1,
+        "auction_pct": 10.0,
+        "auction_volume": 5000,
+        "auction_amount": 60500000,
+        "auction_unmatched": 2000,
+        "auction_turnover_pct": 0.6,
+        "auction_yesterday_ratio_pct": 2.4,
+        "auction_volume_ratio": 2.5,
+        "pre_close_price": 11.0,
+        "float_market_cap": 8000000000
+      },
+      {
+        "thscode": "600715.SH",
+        "ticker": "600715",
+        "name": "文投控股",
+        "auction_price": 3.4,
+        "auction_pct": 10.04,
+        "auction_volume": 3200,
+        "auction_amount": 10880000,
+        "auction_unmatched": 900,
+        "auction_turnover_pct": 0.42,
+        "auction_yesterday_ratio_pct": 1.9,
+        "auction_volume_ratio": 1.8,
+        "pre_close_price": 3.09,
+        "float_market_cap": 2600000000
+      },
+      {
+        "thscode": "002343.SZ",
+        "ticker": "002343",
+        "name": "慈文传媒",
+        "auction_price": 8.6,
+        "auction_pct": 4.5,
+        "auction_volume": 1500,
+        "auction_amount": 12900000,
+        "auction_unmatched": -300,
+        "auction_turnover_pct": 0.31,
+        "auction_yesterday_ratio_pct": 1.1,
+        "auction_volume_ratio": 1.2,
+        "pre_close_price": 8.23,
+        "float_market_cap": 4200000000
+      },
+      {
+        "thscode": "002931.SZ",
+        "ticker": "002931",
+        "name": "锋龙股份",
+        "auction_price": 22.4,
+        "auction_pct": 10.01,
+        "auction_volume": 2100,
+        "auction_amount": 47040000,
+        "auction_unmatched": 1500,
+        "auction_turnover_pct": 1.15,
+        "auction_yesterday_ratio_pct": 3.0,
+        "auction_volume_ratio": 3.0,
+        "pre_close_price": 20.36,
+        "float_market_cap": 4100000000
+      },
+      {
+        "thscode": "002578.SZ",
+        "ticker": "002578",
+        "name": "闽发铝业",
+        "auction_price": 9.7,
+        "auction_pct": -3.2,
+        "auction_volume": 6400,
+        "auction_amount": 62080000,
+        "auction_unmatched": -2100,
+        "auction_turnover_pct": 2.1,
+        "auction_yesterday_ratio_pct": 0.8,
+        "auction_volume_ratio": 0.4,
+        "pre_close_price": 10.02,
+        "float_market_cap": 3000000000
+      },
+      {
+        "thscode": "601318.SH",
+        "ticker": "601318",
+        "name": "中国平安",
+        "auction_price": 54.1,
+        "auction_pct": 0,
+        "auction_volume": 2237.84,
+        "auction_amount": 12106714.4,
+        "auction_unmatched": 388.16,
+        "auction_turnover_pct": 0.0021,
+        "auction_yesterday_ratio_pct": 0.5237,
+        "auction_volume_ratio": 0.7591,
+        "pre_close_price": 54.1,
+        "float_market_cap": 574470907322.87
+      }
+    ],
+    "timestamp": 1794369372135,
+    "auction_phase": "closed",
+    "data_status": "final",
+    "total": 6
+  }
+}
