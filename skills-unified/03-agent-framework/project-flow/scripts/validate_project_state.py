@@ -94,6 +94,9 @@ def parse_tasks(plan_text: str) -> dict[str, TaskDefinition]:
     for index, match in enumerate(matches):
         task_id, name = match.groups()
         block_end = matches[index + 1].start() if index + 1 < len(matches) else len(plan_text)
+        next_section = re.search(r"^##\s+", plan_text[match.end() : block_end], re.MULTILINE)
+        if next_section:
+            block_end = match.end() + next_section.start()
         block = plan_text[match.end() : block_end]
         requirement = re.search(r"^- Requirement:\s*(R-\d{3}-[a-z0-9][a-z0-9-]*)\s*$", block, re.MULTILINE)
         verification = re.search(r"^- Verify:\s*(V-T-\d{3}-[a-z0-9][a-z0-9-]*)\s*$", block, re.MULTILINE)
@@ -150,6 +153,8 @@ def parse_accepted_tasks(verify_text: str) -> set[str]:
         task = re.search(r"^- Task:\s*(T-\d{3}-[a-z0-9][a-z0-9-]*)\s*$", record, re.MULTILINE)
         decision = re.search(r"^- Decision:\s*([a-z_]+)\s*$", record, re.MULTILINE)
         evidence = re.search(r"^- Evidence:\s*(.+?)\s*$", record, re.MULTILINE)
+        if task:
+            accepted.discard(task.group(1))
         if (
             task
             and decision

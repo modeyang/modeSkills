@@ -138,6 +138,30 @@ class ValidatorTests(unittest.TestCase):
             project = self.write_project(Path(tmp), progress=done_progress, verify=accepted_verify)
             self.assertEqual([], VALIDATOR.validate_project(project))
 
+    def test_latest_verification_is_authoritative(self) -> None:
+        done = PROGRESS.replace("| unassigned | pending | - |", "| Worker-A | done | commit abc123 |")
+        first = "\n## Verification Log\n\n### first\n- Task: T-001-export-api\n- Decision: accepted\n- Evidence: tests passed\n"
+        for fields in ("- Decision: changes_requested\n- Evidence: failed", "- Decision: blocked\n- Evidence: blocked", "- Decision: ???\n- Evidence: tests", "- Decision: accepted\n- Evidence: pending", "- Decision: accepted"):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                log = first + "\n### latest\n- Task: T-001-export-api\n" + fields + "\n"
+                project = self.write_project(Path(tmp), progress=done, verify=VERIFY + log)
+                self.assertTrue(any("must have an accepted record" in error for error in VALIDATOR.validate_project(project)))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = first + "\n### latest\n- Task: T-001-export-api\n- Decision: accepted\n- Evidence: new tests\n"
+            project = self.write_project(Path(tmp), progress=done, verify=VERIFY + log)
+            self.assertEqual([], VALIDATOR.validate_project(project))
+
+    def test_task_fields_cannot_come_from_later_sections(self) -> None:
+        for field in ("- Requirement: R-001-batch-export\n", "- Verify: V-T-001-export-api\n"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                plan = PLAN.replace(field, "") + "\n## Later section\n" + field
+                project = self.write_project(Path(tmp), plan=plan)
+                self.assertTrue(VALIDATOR.validate_project(project))
+
+    def test_task_fields_cannot_come_from_next_task(self) -> None:
+        plan = PLAN.replace("- Verify: V-T-001-export-api\n", "") + "\n### T-002-other — Other\n- Verify: V-T-001-export-api\n"
+        self.assertIsNone(VALIDATOR.parse_tasks(plan)["T-001-export-api"].verification_id)
+
     def test_project_id_mismatch_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             invalid_verify = VERIFY.replace("P-report-export", "P-other-project", 1)

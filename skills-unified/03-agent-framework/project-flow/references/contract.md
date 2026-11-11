@@ -103,7 +103,8 @@ Read only the templates needed for the current action.
 - A Worker owns exactly one named task and receives its full task packet, allowed files, exclusions, and verification method.
 - Independent tasks may run concurrently only when dependencies are satisfied and write scopes do not overlap.
 - An independent Verifier checks acceptance evidence. Worker self-review cannot mark a task `done`.
-- A task becomes `done` only after its verification section records `accepted` with non-empty evidence.
+- A task becomes `done` only when its latest record in the Verification Log is `accepted` with non-empty evidence; records are ordered by their position in the log.
+- Each task’s Requirement and Verify fields must occur in its own task section, before the next task heading or level-two heading.
 - If subagents are unavailable, preserve the same roles sequentially and clearly separate implementation from verification.
 - Optional external workflows such as Superpowers are never invoked automatically; use them only when the user explicitly requests them.
 
