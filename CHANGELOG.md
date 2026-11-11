@@ -4,7 +4,7 @@
 
 ## 未发布
 
-### agent-contract-architect — T3 注册与治理（[Issue #95](https://github.com/modeyang/modeSkills/issues/95)、[#106](https://github.com/modeyang/modeSkills/issues/106)、[#107](https://github.com/modeyang/modeSkills/issues/107)、[#108](https://github.com/modeyang/modeSkills/issues/108)）
+### agent-contract-architect — T3 注册与治理（[Issue #95](https://github.com/modeyang/modeSkills/issues/95)、[#106](https://github.com/modeyang/modeSkills/issues/106)、[#107](https://github.com/modeyang/modeSkills/issues/107)、[#108](https://github.com/modeyang/modeSkills/issues/108)、[PR #110](https://github.com/modeyang/modeSkills/pull/110)）
 
 - **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；加入 agent/global，保持按需加载，不加入项目 profile。scaffold 要求显式输出目录并校验安全名称，技能目录忽略 contracts；评测及生成探针拒绝无效输入并区分错误与翻转；补充 TechAlpha 版权及上游提交溯源，保留 Wiki 独立来源说明。刷新锁文件并增加注册、部署计划和行为测试。
 - **验证与限制**：聚焦 harness 测试 3 项、完整 harness 测试 46 项及技能自身离线测试 8 项通过；registry validate 无错误或警告，lock check 无差异，global profile 5032/8000 tokens，project/modeskills profile resolve 与部署 dry-run 成功。项目 profile 原有三个未注册项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick` 仍被丢弃；未实际部署或验证跨 harness 编排。
