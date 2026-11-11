@@ -9,6 +9,8 @@
 - **需求与实现**：支持 Grok Bot `send-message` 的嵌套 message 与富文本片段、保留 `event` 和 `user-attachment` 元数据；将 `~/.qoder/projects` 纳入默认原生根。同步更新 README、SKILL.md 和脱敏合成 fixture。
 - **验证**：`PYTHONPATH=. uv run pytest tests -q` 36 项通过。2026-11-08 本机真实数据 dry-run 记录 **63 条** Grok Bot 记录（基线 22），`unknown_entries` 从全库基线 669 降为 0；`unparseable_blobs` 14（旧基线 15），无时间戳记录 0。重跑只解析数据并打印聚合计数，没有写出归档文件或会话内容。默认 Qoder 根随本次命令及单测核实。
 - **限制**：14 个无法解析的 blob 仍作为缺口；本次不记录真实对话内容或本机源路径。
+- **PR 治理门修复**：检查发现 `main` 基线的 `control-plane/skills.lock.json` 已落后于当前 registry 与 `agent/global` profile；PR 未修改这两个源文件。按当前源状态重建锁文件，只同步 `control-plane/skills.lock.json`，并记录于本日志。
+- **追加验证与交付文件**：`registry validate` 0 errors / 0 warnings；`lock check` 0 diff；`profile resolve agent/global` 6 项、4713/8000 tokens 且无 dropped 项；skill-harness unittest 43 项通过。追加交付路径为 `control-plane/skills.lock.json`、`CHANGELOG.md`。
 
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
