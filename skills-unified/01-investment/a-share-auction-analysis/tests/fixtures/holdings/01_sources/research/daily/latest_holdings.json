@@ -1,0 +1,95 @@
+{
+  "date": "2026-11-11",
+  "phase": "close",
+  "generated_at": "2026-11-11T15:40:00+08:00",
+  "query_time": "2026-11-11T15:39:00+08:00",
+  "source": "tzzb-ledger",
+  "snapshot_date_confirmed": true,
+  "snapshot_scope": "all",
+  "snapshot_date_evidence": {
+    "account_updated_at_local": "2026-11-11",
+    "account_updated_at_raw": "SECRET-RAW-ACCOUNT-EVIDENCE",
+    "positions_count": 3,
+    "positions_query_date": "2026-11-11"
+  },
+  "raw_accounts": [
+    {
+      "account_id": "SECRET-ACCOUNT-9f3c",
+      "broker": "SECRET-BROKER",
+      "broker_type": "SECRET-BROKER-TYPE",
+      "merge": true,
+      "name": "SECRET-ACCOUNT-NAME",
+      "type": "SECRET-ACCOUNT-TYPE",
+      "updated_at": "2026-11-11T15:00:00+08:00"
+    }
+  ],
+  "active_account_summary_raw": {
+    "account_id": "SECRET-ACCOUNT-9f3c",
+    "account_name": "SECRET-ACCOUNT-NAME",
+    "account_type": "SECRET-ACCOUNT-TYPE",
+    "cash": 88888888.88,
+    "day_profit": -666666.66,
+    "day_rate": -0.0012,
+    "note": "SECRET-NOTE",
+    "position_count": 3,
+    "position_rate": 0.87,
+    "profit": 999999.99,
+    "profit_rate": 0.11,
+    "total_asset": 777777777.77,
+    "total_value": 666666666.66
+  },
+  "positions_raw": [
+    {
+      "account_id": "SECRET-ACCOUNT-9f3c",
+      "account_name": "SECRET-ACCOUNT-NAME",
+      "account_type": "SECRET-ACCOUNT-TYPE",
+      "code": "600519",
+      "cost": 111111.11,
+      "hold_profit": 555555.55,
+      "hold_rate": 0.021,
+      "market": "SECRET-MARKET",
+      "name": "贵州茅台",
+      "price": 2222.22,
+      "quantity": 98765432,
+      "value": 333333333.33
+    },
+    {
+      "account_id": "SECRET-ACCOUNT-9f3c",
+      "account_name": "SECRET-ACCOUNT-NAME",
+      "account_type": "SECRET-ACCOUNT-TYPE",
+      "code": "000001.SZ",
+      "cost": 121212.12,
+      "hold_profit": 555555.55,
+      "hold_rate": 0.019,
+      "market": "SECRET-MARKET",
+      "name": "平安银行",
+      "price": 3333.33,
+      "quantity": 87654321,
+      "value": 444444444.44
+    },
+    {
+      "account_id": "SECRET-ACCOUNT-9f3c",
+      "account_name": "SECRET-ACCOUNT-NAME",
+      "account_type": "SECRET-ACCOUNT-TYPE",
+      "code": "300007",
+      "cost": 131313.13,
+      "hold_profit": 555555.55,
+      "hold_rate": 0.017,
+      "market": "SECRET-MARKET",
+      "name": "汉威科技",
+      "price": 4444.44,
+      "quantity": 76543210,
+      "value": 555555555.55
+    }
+  ],
+  "derived_metrics": {
+    "SECRET-METRIC": 555555.55
+  },
+  "public_close_crosscheck": {
+    "SECRET-CROSSCHECK": "SECRET-CROSSCHECK-VALUE"
+  },
+  "portfolio_publication_check": {
+    "SECRET-PUBLICATION": "SECRET-PUBLICATION-VALUE"
+  },
+  "data_gaps": ["SECRET-GAP-TEXT"]
+}

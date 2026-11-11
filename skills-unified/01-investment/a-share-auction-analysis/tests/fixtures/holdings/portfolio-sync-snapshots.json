@@ -1,0 +1,55 @@
+{
+  "status": "observed",
+  "snapshots": [
+    {
+      "account": "SECRET-ACCOUNT-9f3c",
+      "account_id": "SECRET-ACCOUNT-9f3c",
+      "completeness": "complete",
+      "date": "2026-11-11",
+      "date_confirmed": true,
+      "fetched_at": "2026-11-11T09:22:00+08:00",
+      "positions": [
+        {
+          "code": "600519",
+          "name": "贵州茅台",
+          "quantity": 98765432,
+          "cost": 111111.11,
+          "market": "SECRET-MARKET",
+          "price": 2222.22,
+          "value": 333333333.33,
+          "account_id": "SECRET-ACCOUNT-9f3c"
+        },
+        {
+          "code": "000001.SZ",
+          "name": "平安银行",
+          "quantity": 87654321,
+          "cost": 121212.12,
+          "market": "SECRET-MARKET",
+          "price": 3333.33,
+          "value": 444444444.44,
+          "account_id": "SECRET-ACCOUNT-9f3c"
+        },
+        {
+          "code": "300007",
+          "name": "汉威科技",
+          "quantity": 76543210,
+          "cost": 131313.13,
+          "market": "SECRET-MARKET",
+          "price": 4444.44,
+          "value": 555555555.55,
+          "account_id": "SECRET-ACCOUNT-9f3c"
+        }
+      ],
+      "provenance": "observed",
+      "raw_payload": {
+        "broker": "SECRET-BROKER",
+        "liabilities": 444444.44,
+        "pnl": -555555.55
+      },
+      "source_atomicity": "unknown",
+      "source_consistency": "best_effort",
+      "source_time": "2026-11-11T09:15:00+08:00",
+      "verification_status": "observed"
+    }
+  ]
+}
