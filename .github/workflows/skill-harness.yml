@@ -60,7 +60,8 @@ jobs:
           if [ -d tests ]; then
             python -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
           else
-            echo "No root tests/ directory present; skipping discovery."
+            echo "No root tests/ directory present; skipping" \
+              "unittest discovery."
           fi
 
       - name: Run a-share-auction-analysis tests
