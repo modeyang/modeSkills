@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### 小宇宙播客 — 复核修复与显式 opt-in profile
+
+- **需求与实现**：指定 episode ID 时只接受 RSS `guid`、`link` 或 enclosure URL 可识别该 ID 的条目；未命中即失败，不回退到最新项。对 fetch 输出及中间文件预检并拒绝已存在路径；转录在加载模型前拒绝现存输出，并以独占创建防止竞态覆盖。补充离线匹配/无匹配、覆盖保护与转录竞态测试；CI path filter 和套件运行纳入本包。新增 `agent/xiaoyuzhou-podcast`，继承 `agent/global` 并显式包含该技能，所有默认 profile 不变。
+- **验证**：本包 unittest 15 项通过；根 harness unittest 43 项通过；`registry validate` 0 errors / 0 warnings；`lock check` 0 diff，保留 `agent/base`、`agent/default`、`agent/global`、`project/modeskills` 并新增 opt-in profile；`profile resolve agent/xiaoyuzhou-podcast` 选中 7 项；`deploy plan --target default --profile agent/xiaoyuzhou-podcast` 包含该技能、`conflict_count=0`；`git diff --check` 通过。CI YAML 解析校验通过。当前会话没有可调用的 LSP 诊断工具。仅执行 dry-run，不 apply。
+- **限制**：不访问真实网络或凭据，不改 TechAlpha 源仓库；不部署、不关闭 issue。
+
 ### 小宇宙播客 — 控制面登记（[Issue #96](https://github.com/modeyang/modeSkills/issues/96)，[Ticket #98](https://github.com/modeyang/modeSkills/issues/98)、[#99](https://github.com/modeyang/modeSkills/issues/99)、[#100](https://github.com/modeyang/modeSkills/issues/100)、[#101](https://github.com/modeyang/modeSkills/issues/101)、[#102](https://github.com/modeyang/modeSkills/issues/102)）
 
 - **需求**：在包已存在的基础上，将 `mode/xiaoyuzhou-podcast` 登记为一方、按需加载、`02-content-extraction` 类别的低风险技能，不加入任何默认 profile。

@@ -11,7 +11,14 @@ Use this path when no server transcript is available or the fast-path CLI cannot
    bash scripts/fetch_episode.sh "<podcast name>"
    ```
 
-   It picks the first search result with a valid HTTP(S) feed URL, validates the latest RSS item, and downloads its audio. Verify the selected show, episode title, date, duration, and audio URL in the output before continuing. Without `--output-dir`, the script writes intermediate and audio files to a unique temporary directory it prints at the end; pass `--output-dir DIR` to place them in a specific directory. If that behavior is unsuitable, do not run the helper; retrieve the selected RSS item and audio with user-approved commands and paths.
+   For a specific Xiaoyuzhou episode URL, extract the requested ID and pass it to the helper:
+
+   ```bash
+   EPISODE_ID=$(python3 scripts/fetch_xiaoyuzhou.py "<episode URL>")
+   bash scripts/fetch_episode.sh "<podcast name>" --episode-id "$EPISODE_ID"
+   ```
+
+   It picks the first search result with a valid HTTP(S) feed URL, then selects only an RSS item whose `guid`, `link`, or enclosure URL identifies the requested ID. If none matches, it fails without substituting the latest item. Use the no-ID command above only when no specific episode was requested; this preserves latest-episode behavior. The helper refuses to run if an expected output or intermediate file already exists in the output directory. Verify the selected show, episode title, date, duration, and audio URL in the output before continuing. Without `--output-dir`, the script writes intermediate and audio files to a unique temporary directory it prints at the end; pass `--output-dir DIR` to place them in a specific directory. If that behavior is unsuitable, do not run the helper; retrieve the selected RSS item and audio with user-approved commands and paths.
 3. RSS or audio hosts may be blocked by the network. Use an already configured proxy only when the user/environment provides one. Follow redirects when fetching the feed or audio. If access remains blocked, stop and report it rather than repeatedly retrying.
 
 ## Transcribe locally

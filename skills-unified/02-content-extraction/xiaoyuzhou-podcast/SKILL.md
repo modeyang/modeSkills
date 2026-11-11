@@ -16,7 +16,7 @@ Use for Xiaoyuzhou episode URLs, podcast lookup, transcription, or summaries. Fo
 ## Workflow
 
 1. Extract the episode ID from the URL's final path segment and fetch its metadata.
-2. Prefer the available Xiaoyuzhou server transcript. See [fast path](references/fast-path.md). If it is unavailable, use the [manual fallback](references/manual-fallback.md).
+2. Prefer the available Xiaoyuzhou server transcript. See [fast path](references/fast-path.md). If it is unavailable, use the [manual fallback](references/manual-fallback.md). For a specific episode URL, pass its extracted ID to the RSS helper; never substitute the latest item if that ID is absent.
 3. Before local transcription, tell the user it can take 15–30 minutes for an 80-minute episode on CPU. Continue only if requested or accepted.
 4. Summarize the transcript if requested. Deliver text to the user-selected location or stdout.
 5. If one step fails three times, stop. Report attempted approaches and causes, mark that human help is needed, and wait.

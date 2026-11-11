@@ -9,6 +9,7 @@ on:
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
+      - "skills-unified/02-content-extraction/xiaoyuzhou-podcast/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
   pull_request:
@@ -19,6 +20,7 @@ on:
       - "control-plane/**"
       - "skills-unified/03-agent-framework/skill-harness/**"
       - "skills-unified/01-investment/a-share-auction-analysis/**"
+      - "skills-unified/02-content-extraction/xiaoyuzhou-podcast/**"
       - "tests/**"
       - ".github/workflows/skill-harness.yml"
 
@@ -40,7 +42,8 @@ jobs:
           if [ -f scripts/skill_harness.py ]; then
             python -m py_compile scripts/skill_harness.py
           else
-            echo "scripts/skill_harness.py is not present in this branch yet; skipping compile."
+            echo "scripts/skill_harness.py is not present in this branch yet;"
+            echo "skipping compile."
           fi
 
       - name: Run compatibility dry-run
@@ -48,7 +51,8 @@ jobs:
           if [ -f scripts/skill_harness.py ]; then
             python deploy_skills.py
           else
-            echo "scripts/skill_harness.py is not present in this branch yet; skipping dry-run."
+            echo "scripts/skill_harness.py is not present in this branch yet;"
+            echo "skipping dry-run."
           fi
 
       - name: Run stdlib harness tests
@@ -56,19 +60,25 @@ jobs:
           if [ -d tests ]; then
             python -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
           else
-            echo "No root tests/ directory present; skipping unittest discovery."
+            echo "No root tests/ directory present; skipping discovery."
           fi
 
       - name: Run a-share-auction-analysis tests
         working-directory: skills-unified/01-investment/a-share-auction-analysis
         run: python -m unittest discover -s tests -v
 
+      - name: Run xiaoyuzhou-podcast tests
+        run: |
+          cd skills-unified/02-content-extraction/xiaoyuzhou-podcast
+          python -m unittest discover -s tests -v
+
       - name: Validate registry
         run: |
           if [ -f scripts/skill_harness.py ]; then
             python scripts/skill_harness.py registry validate
           else
-            echo "scripts/skill_harness.py is not present in this branch yet; skipping registry validate."
+            echo "scripts/skill_harness.py is not present in this branch yet;"
+            echo "skipping registry validate."
           fi
 
       - name: Check lock state
@@ -76,5 +86,6 @@ jobs:
           if [ -f scripts/skill_harness.py ]; then
             python scripts/skill_harness.py lock check
           else
-            echo "scripts/skill_harness.py is not present in this branch yet; skipping lock check."
+            echo "scripts/skill_harness.py is not present in this branch yet;"
+            echo "skipping lock check."
           fi

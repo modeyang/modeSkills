@@ -1,0 +1,14 @@
+{
+  "$schema": "../../schemas/agent-profile.schema.json",
+  "constraints": {
+    "enforce_lockfile": true,
+    "enforce_policies": true
+  },
+  "extends": [
+    "agent/global"
+  ],
+  "include_skills": [
+    "mode/xiaoyuzhou-podcast"
+  ],
+  "profile_id": "agent/xiaoyuzhou-podcast"
+}

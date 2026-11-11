@@ -84,6 +84,30 @@ class TranscriptionTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertIn("no transcript text", captured.getvalue().lower())
 
+    def test_existing_transcript_is_preserved_before_transcription(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio, output = Path(tmp) / "audio.m4a", Path(tmp) / "transcript.txt"
+            audio.write_bytes(b"fixture audio")
+            output.write_bytes(b"keep existing transcript")
+            with patch.object(transcribe.importlib, "import_module") as load_whisper:
+                self.assertEqual(self.invoke(audio, output), 1)
+            load_whisper.assert_not_called()
+            self.assertEqual(output.read_bytes(), b"keep existing transcript")
+
+    def test_transcription_refuses_output_created_during_processing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio, output = Path(tmp) / "audio.m4a", Path(tmp) / "transcript.txt"
+            audio.write_bytes(b"fixture audio")
+            segments = [types.SimpleNamespace(start=0, end=1.25, text="合成文本")]
+            def transcribe_audio(*args, **kwargs):
+                output.write_bytes(b"concurrent writer")
+                return segments, types.SimpleNamespace(language="zh", duration=1.25)
+            model = types.SimpleNamespace(transcribe=transcribe_audio)
+            whisper = types.SimpleNamespace(WhisperModel=lambda *a, **k: model)
+            with patch.object(transcribe.importlib, "import_module", return_value=whisper):
+                self.assertEqual(self.invoke(audio, output), 1)
+            self.assertEqual(output.read_bytes(), b"concurrent writer")
+
     def test_mocked_transcription_writes_only_returned_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             audio, output = Path(tmp) / "audio.m4a", Path(tmp) / "transcript.txt"
@@ -117,15 +141,17 @@ if "itunes.apple.com/search" in url:
     pathlib.Path(out).write_text(json.dumps(data))
 elif url == "https://feed.invalid/rss":
     feeds = {
-        "success": '<rss><channel><item><title>Fixture episode</title><enclosure url="https://audio.invalid/ep.m4a"/></item></channel></rss>',
+    "success": '<rss><channel><item><title>Fixture episode</title><enclosure url="https://audio.invalid/ep.m4a"/></item></channel></rss>',
         "malformed-rss": '<rss><channel>',
         "empty-rss": '<rss><channel /></rss>',
         "missing-enclosure": '<rss><channel><item><title>Fixture episode</title></item></channel></rss>',
         "invalid-enclosure": '<rss><channel><item><title>Fixture episode</title><enclosure url="file:///tmp/no"/></item></channel></rss>',
+        "episode-match": '<rss><channel><item><guid>latest</guid><title>Latest episode</title><enclosure url="https://audio.invalid/ep.m4a"/></item><item><link>https://xiaoyuzhoufm.com/episode/episode-42</link><title>Requested episode</title><enclosure url="https://audio.invalid/episode-42.m4a"/></item></channel></rss>',
+        "episode-no-match": '<rss><channel><item><guid>latest</guid><title>Latest episode</title><enclosure url="https://audio.invalid/ep.m4a"/></item></channel></rss>',
     }
     pathlib.Path(out).write_text(feeds.get(mode, feeds["success"]))
-elif url == "https://audio.invalid/ep.m4a":
-    pathlib.Path(out).write_bytes(b"fixture audio bytes")
+elif url in ("https://audio.invalid/ep.m4a", "https://audio.invalid/episode-42.m4a"):
+    pathlib.Path(out).write_bytes(url.encode())
 else:
     sys.exit("unexpected URL: " + url)
 ''', encoding="utf-8")
@@ -146,6 +172,8 @@ else:
         return subprocess.run(["bash", str(FETCH), *args], text=True, capture_output=True, env=env)
 
     def calls(self):
+        if not self.log.exists():
+            return []
         return [__import__("json").loads(line) for line in self.log.read_text().splitlines()]
 
     def test_output_isolation_encoding_proxy_redirects_and_fake_responses(self):
@@ -195,6 +223,35 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no results list", result.stderr)
         self.assertFalse((self.root / "bad-search" / "podcast_episode.m4a").exists())
+
+    def test_requested_episode_matches_rss_link_instead_of_latest(self):
+        out = self.root / "exact-episode"
+        result = self.run_fetch("Show", "--episode-id", "episode-42", mode="episode-match", output_dir=out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Requested episode", result.stdout)
+        self.assertEqual((out / "podcast_episode.m4a").read_bytes(), b"https://audio.invalid/episode-42.m4a")
+
+    def test_requested_episode_no_match_fails_without_downloading_latest(self):
+        out = self.root / "no-episode"
+        result = self.run_fetch("Show", "--episode-id", "episode-42", mode="episode-no-match", output_dir=out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requested episode ID", result.stderr)
+        self.assertFalse((out / "podcast_episode.m4a").exists())
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_existing_output_files_are_preserved_and_refused_before_network(self):
+        for filename in ("podcast_feed.xml", "podcast_episode.m4a", "podcast_episode_info.txt", ".podcast_search.json", ".podcast_audio_url"):
+            with self.subTest(filename=filename):
+                out = self.root / filename.replace(".", "_")
+                out.mkdir()
+                existing = out / filename
+                existing.write_bytes(b"do not overwrite")
+                result = self.run_fetch("Show", output_dir=out)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("already exists", result.stderr)
+                self.assertEqual(existing.read_bytes(), b"do not overwrite")
+                self.assertEqual(self.calls(), [])
+                self.log.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

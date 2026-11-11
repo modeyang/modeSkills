@@ -11,6 +11,7 @@ Examples:
 """
 
 import importlib
+import os
 import sys
 import warnings
 
@@ -32,6 +33,10 @@ def main():
             pass
     except OSError as exc:
         print(f"❌ Audio file is missing or unreadable: {exc}")
+        return 1
+
+    if os.path.lexists(output_path):
+        print(f"❌ Transcript output already exists: {output_path}")
         return 1
 
     try:
@@ -61,7 +66,7 @@ def main():
         if not lines:
             print("❌ No transcript text was produced; no output file was written.")
             return 1
-        with open(output_path, "w", encoding="utf-8") as transcript:
+        with open(output_path, "x", encoding="utf-8") as transcript:
             transcript.writelines(lines)
         print("".join(lines), end="", flush=True)
     except (OSError, RuntimeError, ValueError) as exc:
