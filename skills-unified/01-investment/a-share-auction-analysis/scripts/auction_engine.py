@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""A-share auction engine: trading-day gate -> final auction snapshot -> artifacts."""
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+import datasource
+
+SCHEMA_VERSION = 1
+SKILL_DIR = Path(__file__).resolve().parents[1]
+SHANGHAI = datasource.SHANGHAI
+AUCTION_CLOSE = dt.time(9, 30)
+DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
+
+EXIT_OK = 0
+EXIT_NOT_TRADING_DAY = 2
+EXIT_UNIVERSE = 3
+EXIT_UPSTREAM = 4
+EXIT_CONTRACT = 5
+
+
+def failure(code, message, status):
+    print(json.dumps({'ok': False, 'code': code, 'message': message}, ensure_ascii=False))
+    return status
+
+
+def parse_codes(values):
+    codes = []
+    for value in values:
+        for token in value.replace('\n', ',').split(','):
+            token = token.strip()
+            if token and token not in codes:
+                codes.append(token)
+    return codes
+
+
+def collect_codes(args):
+    codes = parse_codes(args.codes or [])
+    for path in args.codes_file or []:
+        try:
+            codes.extend(parse_codes([Path(path).read_text(encoding='utf-8')]))
+        except OSError as exc:
+            raise ValueError(f'codes file {path}: {exc}') from exc
+    return list(dict.fromkeys(codes))
+
+
+def build_result(today, snapshot, codes, request):
+    as_of = dt.datetime.fromtimestamp(snapshot['timestamp'] / 1000, SHANGHAI)
+    quotes = snapshot['items']
+    seen = {quote.get('thscode') for quote in quotes}
+    gaps = [f'{code} 未返回竞价数据' for code in codes if code not in seen]
+    return {
+        'schema_version': SCHEMA_VERSION,
+        'target_date': today.isoformat(),
+        'as_of': as_of.isoformat(),
+        'stage': 'final',
+        'data_status': snapshot['data_status'],
+        'degraded': as_of.time() > AUCTION_CLOSE,
+        'request': request,
+        'universe': [{'ticker': quote.get('ticker'), 'name': quote.get('name'),
+                      'thscode': quote.get('thscode'), 'source_roles': ['explicit']}
+                     for quote in quotes],
+        'quotes': quotes,
+        'sector_groups': [],
+        'sentiment': {},
+        'holdings_note': {},
+        'gaps': gaps,
+    }
+
+
+def render_markdown(result):
+    lines = [
+        f"# A 股集合竞价快照 {result['target_date']}",
+        '',
+        f"- 目标交易日：{result['target_date']}",
+        f"- 快照时间（as_of）：{result['as_of']}",
+        f"- 阶段 / 状态：{result['stage']} / {result['data_status']}",
+        f"- 请求：{result['request']['command']} --stage {result['request']['stage']}"
+        f"（{len(result['request']['codes'])} 个标的，{result['request']['source']}）",
+    ]
+    if result['degraded']:
+        lines.append('- 降级：本次运行晚于 09:30，为事后回放，不代表 09:25 竞价时点报告')
+    if result['gaps']:
+        lines.append('- 缺口：' + '；'.join(result['gaps']))
+    lines += [
+        '',
+        '| 代码 | 名称 | 竞价价格 | 竞价涨跌幅% | 竞价量 | 竞价额 | 未匹配量 |',
+        '| --- | --- | --- | --- | --- | --- | --- |',
+    ]
+    for quote in result['quotes']:
+        lines.append('| {} | {} | {} | {} | {} | {} | {} |'.format(
+            quote.get('thscode'), quote.get('name'), quote.get('auction_price'),
+            quote.get('auction_pct'), quote.get('auction_volume'),
+            quote.get('auction_amount'), quote.get('auction_unmatched')))
+    lines += ['', f'数据源：同花顺集合竞价 final 快照；{DISCLAIMER}。', '']
+    return '\n'.join(lines)
+
+
+def write_artifacts(out_dir, result):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = {
+        out_dir / 'auction.json': json.dumps(result, ensure_ascii=False, indent=2) + '\n',
+        out_dir / 'auction.md': render_markdown(result),
+    }
+    created = []
+    try:
+        for path, text in targets.items():
+            with open(path, 'x', encoding='utf-8') as handle:
+                created.append(path)
+                handle.write(text)
+    except FileExistsError:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    return list(targets)
+
+
+def run(args, source=None):
+    if source is None:
+        source = (datasource.FixtureSource(args.fixture) if args.fixture
+                  else datasource.HithinkSource())
+    request = {'command': 'market.auction-snapshot', 'stage': 'final', 'codes': [],
+               'source': 'fixture' if args.fixture else 'hithink-finance'}
+
+    today = source.today()
+    try:
+        calendar = source.trading_calendar()
+    except datasource.SourceError as exc:
+        return failure('upstream-unavailable', str(exc), EXIT_UPSTREAM)
+    if today.strftime('%Y%m%d') not in calendar:
+        return failure('not-a-trading-day',
+                       f'{today.isoformat()} 不是 A 股交易日（market calendar 未收录），未生成产物',
+                       EXIT_NOT_TRADING_DAY)
+
+    try:
+        codes = collect_codes(args)
+    except ValueError as exc:
+        return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
+    if not codes:
+        return failure('universe-unavailable', '缺少 --codes 或 --codes-file', EXIT_UNIVERSE)
+    request['codes'] = codes
+
+    out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
+    existing = [name for name in ('auction.json', 'auction.md') if (out_dir / name).exists()]
+    if existing:
+        return failure('artifact-exists',
+                       f"{out_dir} 已存在 {'、'.join(existing)}，拒绝覆盖", EXIT_CONTRACT)
+
+    try:
+        snapshot = source.auction_final(codes)
+    except datasource.InputError as exc:
+        return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
+    except datasource.SourceError as exc:
+        return failure('upstream-unavailable', str(exc), EXIT_UPSTREAM)
+
+    as_of = dt.datetime.fromtimestamp((snapshot['timestamp'] or 0) / 1000, SHANGHAI)
+    if (snapshot['data_status'] != 'final' or not snapshot['items']
+            or as_of.date() != today):
+        return failure(
+            'upstream-unavailable',
+            f"竞价快照不可用：data_status={snapshot['data_status']}, "
+            f"items={len(snapshot['items'])}, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
+
+    result = build_result(today, snapshot, codes, request)
+    try:
+        written = write_artifacts(out_dir, result)
+    except FileExistsError:
+        return failure('artifact-exists', f'{out_dir} 已被并发写入，拒绝覆盖', EXIT_CONTRACT)
+
+    if args.json:
+        print(json.dumps({'ok': True, 'data': {'title': '集合竞价快照',
+                                               'target_date': result['target_date'],
+                                               'degraded': result['degraded'],
+                                               'artifacts': [str(path) for path in written],
+                                               'quotes': len(result['quotes'])}},
+                         ensure_ascii=False))
+    else:
+        print(f"{result['target_date']} 竞价快照 {len(result['quotes'])} 只 "
+              f"-> {written[0]}、{written[1]}")
+    return EXIT_OK
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='A 股集合竞价分析引擎')
+    parser.add_argument('--today', action='store_true', required=True,
+                        help='目标交易日 = Asia/Shanghai 今日，并用 market calendar 校验')
+    parser.add_argument('--codes', action='append', help='逗号分隔的 thscode 清单')
+    parser.add_argument('--codes-file', action='append', help='thscode 清单文件')
+    parser.add_argument('--out-dir', help='产物目录，默认 user-data/<日期>/')
+    parser.add_argument('--fixture', help='离线模式：读取录制的响应目录')
+    parser.add_argument('--json', action='store_true', help='同时向 stdout 输出结果信封')
+    parser.add_argument('--no-deliver', action='store_true', help='跳过推送（T1 无推送）')
+    return run(parser.parse_args(argv))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
