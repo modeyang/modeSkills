@@ -1,0 +1,373 @@
+"""T6 offline tests: idempotent Feishu delivery through an injected fake lark-cli.
+
+No test reaches the network: every call goes through a FakeLark runner that records
+argv and returns canned JSON for both `+chat-messages-list` and `+messages-send`.
+"""
+import contextlib
+import importlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+SKILL = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+TRADING_DAY = FIXTURES / 'trading_day'
+WATCHLIST_METRICS = FIXTURES / 'watchlist_metrics'
+CODES = ['600519.SH', '000001.SZ', '300750.SZ', '601318.SH']
+SEND_MESSAGE_ID = 'om_t6_test_message'
+
+sys.path.insert(0, str(SKILL / 'scripts'))
+datasource: Any = importlib.import_module('datasource')
+engine = importlib.import_module('auction_engine')
+holdings: Any = importlib.import_module('holdings')
+render = importlib.import_module('render')
+deliver = importlib.import_module('deliver')
+
+
+def completed(argv, payload, code=0):
+    return subprocess.CompletedProcess(argv, code, json.dumps(payload), '')
+
+
+class FakeLark:
+    """Records argv and answers like lark-cli for a known chat."""
+
+    def __init__(self, existing=(), send_ok=True, list_ok=True, echo=True,
+                 message_id=SEND_MESSAGE_ID):
+        self.calls: list[list[str]] = []
+        self.existing = [dict(message) for message in existing]
+        self.send_ok = send_ok
+        self.list_ok = list_ok
+        self.echo = echo
+        self.message_id = message_id
+        self.sent: list[dict] = []
+
+    @property
+    def sends(self):
+        return [call for call in self.calls if call[2] == '+messages-send']
+
+    @property
+    def lists(self):
+        return [call for call in self.calls if call[2] == '+chat-messages-list']
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[2] == '+chat-messages-list':
+            if not self.list_ok:
+                return completed(argv, {'ok': False, 'msg': 'permission denied'}, 1)
+            messages = self.existing + (self.sent if self.echo else [])
+            return completed(argv, {'ok': True,
+                                    'data': {'messages': messages, 'has_more': False}})
+        if argv[2] == '+messages-send':
+            if not self.send_ok:
+                return completed(argv, {'ok': False, 'msg': 'send rejected'}, 1)
+            text = argv[argv.index('--text') + 1]
+            self.sent.append({'message_id': self.message_id, 'content': text,
+                              'msg_type': 'text', 'create_time': '1794360360'})
+            return completed(argv, {'ok': True, 'data': {'message_id': self.message_id}})
+        raise AssertionError(f'unexpected lark-cli argv: {argv}')
+
+
+def sample_result():
+    source = datasource.FixtureSource(TRADING_DAY)
+    today = source.today()
+    snapshot = source.auction_final(CODES)
+    return engine.build_result(today, snapshot, CODES,
+                               {'command': 'market.auction-snapshot', 'stage': 'final',
+                                'codes': CODES, 'source': 'fixture'})
+
+
+def arguments(**overrides):
+    base = {'today': True, 'codes': [','.join(CODES)], 'codes_file': None,
+            'out_dir': None, 'fixture': str(TRADING_DAY), 'json': False,
+            'deliver': False}
+    base.update(overrides)
+    return engine.argparse.Namespace(**base)
+
+
+def run_engine(args, fake, receipt_dir):
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        status = engine.run(args, datasource.FixtureSource(args.fixture),
+                            runner=fake, receipt_dir=receipt_dir)
+    return status, stdout.getvalue()
+
+
+def receipts(directory):
+    path = Path(directory) / deliver.RECEIPT_FILE
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+
+
+def key_of(result):
+    return deliver.idempotency_key(result['target_date'],
+                                   deliver.artifact_digest(result))
+
+
+class GroupIdTest(unittest.TestCase):
+    def test_group_id_is_35_chars_with_oc_prefix(self):
+        self.assertEqual(len(deliver.GROUP_ID), 35)
+        self.assertTrue(deliver.GROUP_ID.startswith('oc_'))
+        self.assertRegex(deliver.GROUP_ID, r'^oc_[0-9a-f]{32}$')
+
+    def test_group_id_literal_lives_in_one_file_only(self):
+        hits = []
+        for path in sorted(SKILL.rglob('*')):
+            parts = path.parts
+            if (not path.is_file() or '__pycache__' in parts or 'user-data' in parts
+                    or path.suffix not in {'.py', '.md', '.json', '.txt', '.toml'}):
+                continue
+            if deliver.GROUP_ID in path.read_text(encoding='utf-8', errors='ignore'):
+                hits.append(str(path.relative_to(SKILL)))
+        self.assertEqual(hits, ['scripts/deliver.py'])
+
+    def test_receipts_go_to_an_ignored_private_runtime_path(self):
+        self.assertEqual(deliver.RECEIPT_DIR, SKILL / 'user-data' / 'auction-delivery')
+        self.assertNotIn('outputs', deliver.RECEIPT_DIR.parts)
+
+
+class DeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.receipts = Path(self._tmp.name)
+        self.result = sample_result()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_fresh_send_carries_key_verifies_and_appends_receipt(self):
+        fake = FakeLark()
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'sent', record)
+        self.assertTrue(record['verified'])
+        self.assertIsNone(record['reason'])
+        self.assertEqual(len(fake.sends), 1, fake.calls)
+
+        send = fake.sends[0]
+        self.assertEqual(send[:3], ['lark-cli', 'im', '+messages-send'])
+        self.assertEqual(send[send.index('--as') + 1], 'bot')
+        self.assertEqual(send[send.index('--chat-id') + 1], deliver.GROUP_ID)
+        body = send[send.index('--text') + 1]
+        self.assertIn(record['idempotency_key'], body)
+        self.assertTrue(body.startswith(render.render_message(self.result).splitlines()[0]))
+
+        listing = fake.lists[0]
+        self.assertEqual(listing[:3], ['lark-cli', 'im', '+chat-messages-list'])
+        self.assertEqual(listing[listing.index('--chat-id') + 1], deliver.GROUP_ID)
+        self.assertEqual(listing[listing.index('--sort') + 1], 'desc')
+        self.assertEqual(len(fake.lists), 2, 'one list before sending, one to verify')
+
+        stored = receipts(self.receipts)
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]['message_id'], SEND_MESSAGE_ID)
+        self.assertEqual(stored[0]['idempotency_key'], record['idempotency_key'])
+        self.assertTrue(stored[0]['verified'])
+
+    def test_second_run_is_skipped_from_the_receipt_log_without_calling_cli(self):
+        deliver.deliver(self.result, receipt_dir=self.receipts, runner=FakeLark())
+        offline = FakeLark(list_ok=False)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=offline)
+
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'already-delivered')
+        self.assertEqual(offline.calls, [], 'a receipt hit must not touch lark-cli')
+
+    def test_server_list_hit_is_skipped_without_sending_again(self):
+        key = key_of(self.result)
+        fake = FakeLark(existing=[{'message_id': 'om_older',
+                                   'content': f'旧报告\n\n投递幂等键：{key}',
+                                   'msg_type': 'text'}])
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'already-delivered')
+        self.assertEqual(fake.sends, [])
+        self.assertEqual(len(fake.lists), 1)
+        self.assertEqual(receipts(self.receipts), [])
+
+    def test_send_failure_is_failed_and_never_retried(self):
+        fake = FakeLark(send_ok=False)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'send-failed')
+        self.assertFalse(record['verified'])
+        self.assertEqual(len(fake.sends), 1, 'no automatic retry')
+        self.assertEqual(receipts(self.receipts), [])
+
+    def test_verification_failure_is_failed_and_not_recorded(self):
+        fake = FakeLark(echo=False)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'verify-failed')
+        self.assertFalse(record['verified'])
+        self.assertEqual(len(fake.sends), 1)
+        self.assertEqual(receipts(self.receipts), [])
+        self.assertNotIn(SEND_MESSAGE_ID, json.dumps(record, ensure_ascii=False))
+
+    def test_unreadable_server_list_fails_before_sending(self):
+        fake = FakeLark(list_ok=False)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'list-unverifiable')
+        self.assertEqual(fake.sends, [], 'an unverifiable list must not be a blind send')
+
+    def test_private_field_in_the_body_is_refused_before_sending(self):
+        result = sample_result()
+        result['quotes'][0]['name'] = 'account'
+        result['universe'][0]['name'] = 'account'
+        fake = FakeLark()
+        record = deliver.deliver(result, receipt_dir=self.receipts, runner=fake)
+
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'privacy-refused')
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(receipts(self.receipts), [])
+
+    def test_forbidden_wording_in_the_body_is_refused(self):
+        with self.assertRaises(deliver.DeliveryError) as caught:
+            deliver.guard_body('A 股集合竞价速报\n该股超预期，建议买入\n')
+        self.assertEqual(caught.exception.code, 'privacy-refused')
+
+    def test_message_length_boundary_uses_the_documented_limit(self):
+        self.assertEqual(deliver.MAX_TEXT_BYTES, 30 * 1024)
+        deliver.guard_body('a' * deliver.MAX_TEXT_BYTES)
+        with self.assertRaises(deliver.DeliveryError) as caught:
+            deliver.guard_body('a' * (deliver.MAX_TEXT_BYTES + 1))
+        self.assertEqual(caught.exception.code, 'message-too-long')
+
+    def test_idempotency_key_is_stable_and_ignores_the_delivery_block(self):
+        first = sample_result()
+        second = sample_result()
+        second['delivery'] = {'status': 'sent'}
+        self.assertEqual(deliver.artifact_digest(first), deliver.artifact_digest(second))
+        self.assertEqual(key_of(first), key_of(second))
+
+        changed = sample_result()
+        changed['quotes'][0]['auction_price'] = 1446
+        self.assertNotEqual(key_of(changed), key_of(first))
+
+    def test_idempotency_key_ignores_the_run_clock_and_timing(self):
+        """A later run of the same day must map to the same key, not re-send."""
+        first = sample_result()
+        second = sample_result()
+        second['run_started_at'] = '2026-11-11T14:33:00+08:00'
+        second['timing'] = {'elapsed_ms': 4321, 'budget_ms': 1500, 'budget_status': 'over'}
+        self.assertEqual(key_of(first), key_of(second))
+
+    def test_disabled_record_has_the_seven_documented_keys(self):
+        record = deliver.disabled_record()
+        self.assertEqual(sorted(record), sorted(render.DELIVERY_KEYS))
+        self.assertEqual(record['status'], 'disabled')
+        self.assertIsNone(record['reason'])
+        self.assertIsNone(record['idempotency_key'])
+        self.assertIsNone(record['artifact_digest'])
+        self.assertFalse(record['verified'])
+        payload = sample_result()
+        payload['delivery'] = record
+        payload['timing'] = {'elapsed_ms': 12, 'budget_ms': 1500, 'budget_status': 'ok'}
+        self.assertEqual(render.validate_auction(payload), [])
+
+
+class EngineDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.receipts = self.root / 'delivery'
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_delivery_is_off_by_default(self):
+        fake = FakeLark()
+        out = self.root / 'out'
+        status, output = run_engine(arguments(out_dir=str(out)), fake, self.receipts)
+
+        self.assertEqual(status, 0, output)
+        self.assertEqual(fake.calls, [])
+        payload = json.loads((out / 'auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(payload['delivery']['status'], 'disabled')
+        self.assertFalse(self.receipts.exists())
+
+    def test_deliver_is_the_only_switch(self):
+        with self.assertRaises(SystemExit) as caught:
+            engine.main(['--today', '--no-deliver'])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_invalid_result_is_never_sent(self):
+        """Gates and contract validation run before delivery, so nothing reaches Feishu."""
+        original = holdings.analyze
+        holdings.analyze = lambda *args, **kwargs: {'source': 'watchlist',
+                                                    'coverage': 'complete'}
+        previous = os.environ.get('INVESTRAG_ROOT')
+        os.environ['INVESTRAG_ROOT'] = str(WATCHLIST_METRICS)
+        fake = FakeLark()
+        out = self.root / 'out'
+        try:
+            status, output = run_engine(arguments(out_dir=str(out), deliver=True, codes=None),
+                                        fake, self.receipts)
+        finally:
+            holdings.analyze = original
+            if previous is None:
+                os.environ.pop('INVESTRAG_ROOT', None)
+            else:
+                os.environ['INVESTRAG_ROOT'] = previous
+        self.assertEqual(status, engine.EXIT_CONTRACT, output)
+        self.assertEqual(json.loads(output)['code'], 'contract-invalid')
+        self.assertEqual(fake.calls, [], 'an invalid report must not be sent')
+        self.assertFalse(out.exists(), 'a refused run must not create the output directory')
+        self.assertFalse(self.receipts.exists())
+
+    def test_engine_sends_once_then_skips_the_same_key(self):
+        fake = FakeLark()
+        first_status, first_output = run_engine(
+            arguments(out_dir=str(self.root / 'first'), deliver=True), fake, self.receipts)
+        self.assertEqual(first_status, 0, first_output)
+        first = json.loads((self.root / 'first/auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(first['delivery']['status'], 'sent')
+        self.assertTrue(first['delivery']['verified'])
+        self.assertEqual(len(fake.sends), 1)
+
+        second_status, second_output = run_engine(
+            arguments(out_dir=str(self.root / 'second'), deliver=True,
+                      json=True), fake, self.receipts)
+        self.assertEqual(second_status, 0, second_output)
+        second = json.loads((self.root / 'second/auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(second['delivery']['status'], 'skipped')
+        self.assertEqual(second['delivery']['reason'], 'already-delivered')
+        self.assertEqual(len(fake.sends), 1, 'the same digest must not be sent twice')
+        self.assertEqual(json.loads(second_output)['data']['delivery'], 'skipped')
+
+    def test_delivery_failure_exits_six_and_is_recorded_in_the_artifact(self):
+        fake = FakeLark(send_ok=False)
+        out = self.root / 'out'
+        status, output = run_engine(arguments(out_dir=str(out), deliver=True),
+                                    fake, self.receipts)
+
+        self.assertEqual(status, 6, output)
+        failure = json.loads(output)
+        self.assertFalse(failure['ok'])
+        self.assertEqual(failure['code'], 'delivery-failed')
+        self.assertIn('send-failed', failure['message'])
+        self.assertNotIn(SEND_MESSAGE_ID, output)
+        payload = json.loads((out / 'auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(payload['delivery']['status'], 'failed')
+        self.assertEqual(payload['delivery']['reason'], 'send-failed')
+        markdown = (out / 'auction.md').read_text(encoding='utf-8')
+        self.assertEqual(render.validate_auction(payload), [])
+        self.assertNotIn('om_', markdown)
+        self.assertIsNone(re.search(r'\bom_[0-9a-z]+', output))
+
+
+if __name__ == '__main__':
+    unittest.main()

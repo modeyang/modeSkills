@@ -1,5 +1,5 @@
 {
-  "hash": "bcb0d9f51f7279b741cd9944bbb1ca19e44ad67a3d30a7e61efa43373be89dcf",
+  "hash": "9f174859e7e3cddd629557b8424f45f2866fd412ab9553d5dab5f81f9fada8d3",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -103,8 +103,8 @@
       "total_tokens": 4698
     },
     "project/modeskills": {
-      "hash": "aca702aef39e9646e78c7b93bdeb0fe2d1718d4000478cbf5fdf0c270695e288",
-      "selected_count": 5,
+      "hash": "f6006c9a6d8df51b8c23c1f205a87e2d3855ed159735a919171363e6c6b429b4",
+      "selected_count": 6,
       "skills": [
         {
           "active_core": true,
@@ -155,11 +155,21 @@
           "path": "skills-unified/06-utilities/git-task-sync",
           "token_estimate": 2792,
           "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "53f5eaa5111b21456f7637168e6f81d6cb89e972f0338b010832efeac53a9ecc",
+          "id": "mode/a-share-auction-analysis",
+          "install_name": "a-share-auction-analysis",
+          "path": "skills-unified/01-investment/a-share-auction-analysis",
+          "token_estimate": 292,
+          "tree_sha256": "53f5eaa5111b21456f7637168e6f81d6cb89e972f0338b010832efeac53a9ecc"
         }
       ],
-      "total_tokens": 5711
+      "total_tokens": 6003
     }
   },
-  "registry_hash": "b9bc09efe63847d625ec784cd74d58313eaff9dd729b27db5bde0ef7ce6ce7f9",
+  "registry_hash": "2877c47b315ceb8be9965f5db2ff8f6a8f573c94fb65adcd5691105ef99eb7e3",
   "version": 1
 }

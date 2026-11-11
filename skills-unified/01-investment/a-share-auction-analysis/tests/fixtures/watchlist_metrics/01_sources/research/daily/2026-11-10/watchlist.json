@@ -1,0 +1,39 @@
+{
+  "schema_version": "watchlist-loop-draft/1",
+  "snapshot_id": "2026-11-11-target-watchlist-metrics-fixture",
+  "as_of_date": "2026-11-10",
+  "target_trade_date": "2026-11-11",
+  "created_at": "2026-11-10T20:54:00+08:00",
+  "scope_note": "合成 fixture：只覆盖 T4 板块聚合路径（direction/role），不是真实观察池副本",
+  "holdings": {
+    "use": "持仓",
+    "status": "partial/not_assessable",
+    "deidentified_security_ids": ["601595", "002931"]
+  },
+  "core_candidates": {
+    "use": "板块核心候选",
+    "status": "partial",
+    "items": [
+      {"code": "601595.SH", "name": "上海电影", "direction": "影视院线·游戏·文化传媒", "role": "sentiment_leader", "overlap": []},
+      {"code": "600715.SH", "name": "文投控股", "direction": "影视院线·游戏·文化传媒", "role": "sentiment_leader", "overlap": []},
+      {"code": "002343.SZ", "name": "慈文传媒", "direction": "影视院线·游戏·文化传媒", "role": "sentiment_follower_new", "overlap": []},
+      {"code": "002931.SZ", "name": "锋龙股份", "direction": "机器人·通用设备", "role": "sentiment_leader", "overlap": []},
+      {"code": "601318.SH", "name": "中国平安", "direction": "保险", "role": "trend_core", "overlap": []}
+    ]
+  },
+  "bellwether": {
+    "use": "风向标(情绪/高度/时间锚, 非买入建议)",
+    "status": "partial",
+    "items": [
+      {"code": "002578.SZ", "name": "闽发铝业", "role": "连板高度板", "overlap": []}
+    ]
+  },
+  "risk": {
+    "use": "风险(退潮/背离/承接弱, 不作正向候选)",
+    "status": "partial",
+    "items": [
+      {"code": "002578.SZ", "name": "闽发铝业", "role": "高位背离", "overlap": ["风向标"]},
+      {"code": "601188.SH", "name": "龙江交通", "role": "封板极不牢", "overlap": []}
+    ]
+  }
+}

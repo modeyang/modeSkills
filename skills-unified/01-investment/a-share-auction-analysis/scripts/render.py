@@ -1,0 +1,858 @@
+"""T5: artifact contract, Markdown/Feishu text, timing and contamination gates.
+
+This module is OUTPUT_CONTRACT.md in code. It owns the ``auction.json`` validator,
+both artifact texts, and the gates that make a misleading report unrepresentable:
+
+* ``as_of`` is derived from the snapshot response only, and a snapshot whose own
+  timestamp or status does not describe the target day is refused (exit 5) rather
+  than relabelled - see ``gate_timing``.
+* Anything that looks like the continuous session (``last_price`` ...) or a private
+  account field is refused at render time, independently of ``datasource``.
+* Text may not claim a live pre-open report nor assert an expectation outcome.
+
+Gates raise ``ContractError``; the engine turns that into exit code 5 and writes
+nothing, so a violating artifact cannot exist on disk.
+"""
+import argparse
+import datetime as dt
+import json
+import re
+import sys
+from pathlib import Path
+
+import datasource
+
+SHANGHAI = datasource.SHANGHAI
+AUCTION_CLOSE = dt.time(9, 30)
+CONTRACT_VERSION = '1.1'
+SCHEMA_VERSION = 1
+DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
+SOURCE_NOTE = '同花顺集合竞价 final 快照（market.auction-snapshot --stage final）'
+
+# Continuous-session fields. datasource strips them at its boundary; this is the
+# independent second assertion, so a future datasource change cannot leak them.
+CONTINUOUS_FIELDS = ('last_price', 'open_price', 'prev_close', 'latest_price')
+# Private account fields: masked in the holdings leg, refused here as a backstop.
+PRIVATE_FIELDS = ('account', 'account_id', 'quantity', 'cost', 'market_value', 'pnl',
+                  'profit', 'liability', 'broker', 'raw', 'cash', 'position_id',
+                  'hold_rate', 'hold_profit')
+# A report may never imply it was produced live before the open, in any mode.
+# 09:26 stays legal only inside a timestamp (followed by ':' seconds), see TIMING_CLOCK.
+TIMING_CLAIMS = ('实时', '盘中', '即时')
+TIMING_CLOCK = re.compile(r'09:26(?!:)')
+# A report may never assert an expectation outcome or a trade call.
+JUDGEMENT_CLAIMS = ('超预期', '不及预期', '低于预期', '符合预期', '看多', '看空',
+                    '建议买入', '建议卖出', '目标价', '大概率', '必涨', '必跌')
+
+REQUIRED_KEYS = ('schema_version', 'target_date', 'as_of', 'run_started_at', 'stage',
+                 'data_status', 'degraded', 'request', 'universe', 'universe_source',
+                 'quotes', 'sector_groups', 'sentiment', 'benchmark', 'recheck_anchors',
+                 'holdings_note', 'gaps', 'timing', 'delivery')
+HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
+                 'missing_quotes', 'gaps')
+TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status')
+BUDGET_STATUSES = ('ok', 'over')
+DELIVERY_KEYS = ('status', 'reason', 'detail', 'idempotency_key', 'artifact_digest',
+                 'contract_version', 'verified')
+DELIVERY_STATUSES = ('disabled', 'sent', 'skipped', 'failed')
+# Exactly the codes deliver.py emits; the contract lists the same set.
+DELIVERY_REASONS = ('already-delivered', 'send-failed', 'send-unverified', 'verify-failed',
+                    'list-unverifiable', 'privacy-refused', 'message-too-long',
+                    'receipt-unwritten', 'cli-unavailable')
+SENTIMENT_BUCKETS = ('limit_up_price_open', 'high_open', 'flat_open', 'low_open')
+VOLUME_BUCKETS = ('>=2', '1-2', '0.5-1', '<0.5', 'missing')
+DERIVED_NUMBERS = ('unmatched_share', 'turnover_pct', 'amount_to_float_cap_pct')
+QUOTE_NUMBERS = ('auction_price', 'auction_pct', 'auction_volume', 'auction_amount',
+                 'auction_unmatched', 'auction_volume_ratio')
+
+SECTIONS = ('竞价快照', '板块分组', '市场情绪', '前一日基准', '09:35 复核锚点',
+            '持仓联动', '缺口', '数据说明')
+MESSAGE_SECTIONS = ('一、竞价快照', '二、板块分组', '三、市场情绪', '四、前一日基准',
+                    '五、09:35 复核锚点', '六、持仓联动', '七、缺口')
+
+
+class ContractError(Exception):
+    """An artifact would violate OUTPUT_CONTRACT.md, so none may be written."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+# --------------------------------------------------------------------------- gates
+
+def as_of_from_snapshot(snapshot):
+    """`as_of` is the snapshot's own timestamp; the wall clock is never consulted."""
+    timestamp = (snapshot or {}).get('timestamp')
+    if not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool) or timestamp <= 0:
+        raise ContractError('timing-unavailable',
+                            '竞价快照缺少可用的 timestamp，无法推导 as_of')
+    return dt.datetime.fromtimestamp(timestamp / 1000, SHANGHAI)
+
+
+def is_degraded(as_of, run_started_at=None):
+    """A replay, not a pre-open report: the snapshot or the run itself is past 09:30."""
+    if as_of.time() > AUCTION_CLOSE:
+        return True
+    return run_started_at is not None and run_started_at.time() > AUCTION_CLOSE
+
+
+def degraded_cause(as_of, run_started_at=None):
+    """'snapshot', 'run' or None: why (and whether) this report is a replay."""
+    if as_of.time() > AUCTION_CLOSE:
+        return 'snapshot'
+    if run_started_at is not None and run_started_at.time() > AUCTION_CLOSE:
+        return 'run'
+    return None
+
+
+def gate_timing(snapshot, target_date):
+    """Refuse - never relabel - a snapshot that does not describe `target_date`.
+
+    Relabelling cannot be made truthful: `as_of` must equal the snapshot timestamp,
+    so a snapshot from another day (or a non-final status / open phase) would keep a
+    timestamp that contradicts the report's own target day. Refusing is the only rule
+    that cannot produce a false pre-open claim.
+    """
+    as_of = as_of_from_snapshot(snapshot)
+    status = (snapshot or {}).get('data_status')
+    if status != 'final':
+        raise ContractError('timing-mismatch',
+                            f'竞价快照 data_status={status}，非 final 不得作为竞价结论')
+    phase = (snapshot or {}).get('auction_phase')
+    if phase is not None and phase != 'closed':
+        raise ContractError('timing-mismatch',
+                            f'竞价快照 auction_phase={phase} 与 data_status=final 不一致')
+    if as_of.date() != target_date:
+        raise ContractError('timing-mismatch',
+                            f'快照 timestamp 属于 {as_of.date()}，与目标日 {target_date} 不一致；'
+                            f'拒绝生成跨日产物')
+    return as_of
+
+
+def _keys(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield key
+            yield from _keys(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _keys(child)
+
+
+def gate_contamination(payload):
+    """Render-time, independent of datasource: no continuous-session field may pass."""
+    found = sorted({key for key in _keys(payload) if key in CONTINUOUS_FIELDS})
+    if found:
+        raise ContractError('continuous-session-field',
+                            f'产物出现连续竞价字段 {"、".join(found)}，拒绝写入')
+
+
+def gate_wording(text):
+    """No text may claim a live pre-open report or assert an expectation outcome."""
+    for phrase in TIMING_CLAIMS + JUDGEMENT_CLAIMS:
+        if phrase in text:
+            raise ContractError('forbidden-wording',
+                                f'产物文本出现禁用措辞「{phrase}」，拒绝写入')
+    if TIMING_CLOCK.search(text):
+        raise ContractError('forbidden-wording',
+                            '产物文本在 as_of 之外出现 09:26 时点，拒绝写入')
+
+
+# ---------------------------------------------------------------------- validator
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_text(value):
+    return isinstance(value, str) and value != ''
+
+
+def _is_date(value):
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_as_of(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return dt.datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _is_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        char in '0123456789abcdef' for char in value)
+
+
+def _validate_request(request, errors):
+    if not isinstance(request, dict):
+        errors.append('request 必须是对象')
+        return
+    for key in ('command', 'stage', 'source'):
+        if not _is_text(request.get(key)):
+            errors.append(f'request.{key} 必须是非空字符串')
+    codes = request.get('codes')
+    if not isinstance(codes, list) or not codes or not all(_is_text(code) for code in codes):
+        errors.append('request.codes 必须是非空字符串数组')
+
+
+def _validate_universe(universe, errors):
+    if not isinstance(universe, list) or not universe:
+        errors.append('universe 必须是非空数组')
+        return
+    for index, row in enumerate(universe):
+        if not isinstance(row, dict):
+            errors.append(f'universe[{index}] 必须是对象')
+            continue
+        if not _is_text(row.get('thscode')):
+            errors.append(f'universe[{index}].thscode 必须是非空字符串')
+        for key in ('ticker', 'name'):
+            if row.get(key) is not None and not isinstance(row.get(key), str):
+                errors.append(f'universe[{index}].{key} 必须是字符串或 null')
+        roles = row.get('source_roles')
+        if not isinstance(roles, list) or not roles or not all(_is_text(role) for role in roles):
+            errors.append(f'universe[{index}].source_roles 必须是非空字符串数组')
+
+
+def _validate_quotes(quotes, errors):
+    if not isinstance(quotes, list) or not quotes:
+        errors.append('quotes 必须是非空数组')
+        return
+    for index, quote in enumerate(quotes):
+        if not isinstance(quote, dict):
+            errors.append(f'quotes[{index}] 必须是对象')
+            continue
+        if not _is_text(quote.get('thscode')):
+            errors.append(f'quotes[{index}].thscode 必须是非空字符串')
+        for key in QUOTE_NUMBERS:
+            value = quote.get(key)
+            if value is not None and not _is_number(value):
+                errors.append(f'quotes[{index}].{key} 必须是数值或 null')
+        derived = quote.get('derived')
+        if not isinstance(derived, dict):
+            errors.append(f'quotes[{index}].derived 必须是对象')
+            continue
+        for key in ('pct_bucket', 'volume_ratio_bucket'):
+            if not _is_text(derived.get(key)):
+                errors.append(f'quotes[{index}].derived.{key} 必须是非空字符串')
+        for key in DERIVED_NUMBERS:
+            if key not in derived:
+                errors.append(f'quotes[{index}].derived 缺少 {key}')
+            elif derived[key] is not None and not _is_number(derived[key]):
+                errors.append(f'quotes[{index}].derived.{key} 必须是数值或 null')
+
+
+def _validate_sector_groups(groups, errors):
+    if not isinstance(groups, list):
+        errors.append('sector_groups 必须是数组')
+        return
+    for index, group in enumerate(groups):
+        if not isinstance(group, dict):
+            errors.append(f'sector_groups[{index}] 必须是对象')
+            continue
+        if not _is_text(group.get('label')):
+            errors.append(f'sector_groups[{index}].label 必须是非空字符串')
+        for key in ('count', 'limit_up_price_open'):
+            if not _is_int(group.get(key)):
+                errors.append(f'sector_groups[{index}].{key} 必须是整数')
+        if group.get('mean_pct') is not None and not _is_number(group.get('mean_pct')):
+            errors.append(f'sector_groups[{index}].mean_pct 必须是数值或 null')
+        if not isinstance(group.get('roles'), list):
+            errors.append(f'sector_groups[{index}].roles 必须是数组')
+        members = group.get('members')
+        if not isinstance(members, list) or not members:
+            errors.append(f'sector_groups[{index}].members 必须是非空数组')
+
+
+def _validate_sentiment(sentiment, errors):
+    if not isinstance(sentiment, dict):
+        errors.append('sentiment 必须是对象')
+        return
+    for key in ('sample_size', 'priced_sample_size', 'missing_pct_count'):
+        if not _is_int(sentiment.get(key)):
+            errors.append(f'sentiment.{key} 必须是整数')
+    for key in ('mean_pct', 'median_pct'):
+        if sentiment.get(key) is not None and not _is_number(sentiment.get(key)):
+            errors.append(f'sentiment.{key} 必须是数值或 null')
+    distribution = sentiment.get('open_distribution')
+    if not isinstance(distribution, dict):
+        errors.append('sentiment.open_distribution 必须是对象')
+    else:
+        for bucket in SENTIMENT_BUCKETS:
+            entry = distribution.get(bucket)
+            if not isinstance(entry, dict) or not _is_int(entry.get('count')):
+                errors.append(f'sentiment.open_distribution.{bucket} 必须含整数 count')
+        names = (distribution.get('limit_up_price_open') or {}).get('names')
+        if not isinstance(names, list):
+            errors.append('sentiment.open_distribution.limit_up_price_open.names 必须是数组')
+    buckets = sentiment.get('volume_ratio_buckets')
+    if not isinstance(buckets, dict) or set(buckets) != set(VOLUME_BUCKETS):
+        errors.append('sentiment.volume_ratio_buckets 必须恰好覆盖 '
+                      + '/'.join(VOLUME_BUCKETS))
+    thresholds = sentiment.get('thresholds')
+    if not isinstance(thresholds, dict) or thresholds.get('calibration') != 'none':
+        errors.append("sentiment.thresholds.calibration 必须是 'none'（不得声称已校准）")
+    elif not _is_text(thresholds.get('note')):
+        errors.append('sentiment.thresholds.note 必须是非空字符串')
+
+
+def _validate_benchmark(benchmark, errors):
+    if benchmark is None:
+        return
+    if not isinstance(benchmark, dict):
+        errors.append('benchmark 必须是对象或 null')
+        return
+    if benchmark.get('role') != 'context_only':
+        errors.append("benchmark.role 必须是 'context_only'")
+    if not isinstance(benchmark.get('requested_date'), str):
+        errors.append('benchmark.requested_date 必须是字符串')
+    if not _is_int(benchmark.get('item_count')):
+        errors.append('benchmark.item_count 必须是整数')
+    for key in ('items', 'tags'):
+        if not isinstance(benchmark.get(key), list):
+            errors.append(f'benchmark.{key} 必须是数组')
+    if not _is_text(benchmark.get('note')):
+        errors.append('benchmark.note 必须是非空字符串')
+    if 'ladder' not in benchmark:
+        errors.append('benchmark 缺少 ladder（无数据时为 null）')
+    else:
+        _validate_ladder(benchmark.get('ladder'), errors)
+
+
+def _validate_ladder(ladder, errors):
+    if ladder is None:
+        return
+    if not isinstance(ladder, dict):
+        errors.append('benchmark.ladder 必须是对象或 null')
+        return
+    if ladder.get('role') != 'context_only':
+        errors.append("benchmark.ladder.role 必须是 'context_only'")
+    if not isinstance(ladder.get('date'), str):
+        errors.append('benchmark.ladder.date 必须是字符串')
+    if ladder.get('max_board_num') is not None and not _is_int(ladder.get('max_board_num')):
+        errors.append('benchmark.ladder.max_board_num 必须是整数或 null')
+    tiers = ladder.get('tier_counts')
+    if not isinstance(tiers, dict) or not all(_is_int(count) for count in tiers.values()):
+        errors.append('benchmark.ladder.tier_counts 必须是 {梯队: 整数}')
+    if not _is_int(ladder.get('entry_count')):
+        errors.append('benchmark.ladder.entry_count 必须是整数')
+    continuation = ladder.get('continuation')
+    if not isinstance(continuation, dict):
+        errors.append('benchmark.ladder.continuation 必须是对象')
+    else:
+        for key in ('observed', 'sealed'):
+            if not _is_int(continuation.get(key)):
+                errors.append(f'benchmark.ladder.continuation.{key} 必须是整数')
+        rate = continuation.get('rate')
+        if rate is not None and not _is_number(rate):
+            errors.append('benchmark.ladder.continuation.rate 必须是数值或 null')
+    if ladder.get('calibration') != 'none':
+        errors.append("benchmark.ladder.calibration 必须是 'none'（不得声称已校准）")
+    if not _is_text(ladder.get('note')):
+        errors.append('benchmark.ladder.note 必须是非空字符串')
+
+
+def _validate_timing(timing, errors):
+    if not isinstance(timing, dict):
+        errors.append('timing 必须是对象')
+        return
+    unknown = sorted(set(timing) - set(TIMING_KEYS))
+    if unknown:
+        errors.append(f'timing 出现契约外键 {unknown}')
+    for key in ('elapsed_ms', 'budget_ms'):
+        if not _is_int(timing.get(key)) or timing[key] < 0:
+            errors.append(f'timing.{key} 必须是非负整数')
+    status = timing.get('budget_status')
+    if status not in BUDGET_STATUSES:
+        errors.append('timing.budget_status 必须是 ' + '/'.join(BUDGET_STATUSES))
+    elif _is_int(timing.get('elapsed_ms')) and _is_int(timing.get('budget_ms')):
+        expected = 'over' if timing['elapsed_ms'] > timing['budget_ms'] else 'ok'
+        if status != expected:
+            errors.append(f"timing.budget_status 必须是 '{expected}'（按 elapsed_ms 与 budget_ms 推导）")
+
+
+def _validate_delivery(record, errors):
+    if not isinstance(record, dict):
+        errors.append('delivery 必须是对象（未投递时为 disabled 记录）')
+        return
+    missing = [key for key in DELIVERY_KEYS if key not in record]
+    if missing:
+        errors.append(f'delivery 缺少键 {missing}')
+    unknown = sorted(set(record) - set(DELIVERY_KEYS))
+    if unknown:
+        errors.append(f'delivery 出现契约外键 {unknown}')
+    status = record.get('status')
+    if status not in DELIVERY_STATUSES:
+        errors.append('delivery.status 必须是 ' + '/'.join(DELIVERY_STATUSES))
+    reason = record.get('reason')
+    if status in ('skipped', 'failed'):
+        if reason not in DELIVERY_REASONS:
+            errors.append('delivery.reason 必须是已记录的失败/跳过原因')
+    elif reason is not None:
+        errors.append('delivery.reason 只在 skipped/failed 时出现')
+    detail = record.get('detail')
+    if detail is not None and not isinstance(detail, str):
+        errors.append('delivery.detail 必须是字符串或 null')
+    for key in ('idempotency_key', 'artifact_digest'):
+        value = record.get(key)
+        if value is not None and not _is_digest(value):
+            errors.append(f'delivery.{key} 必须是 sha256 十六进制或 null')
+    if record.get('contract_version') != CONTRACT_VERSION:
+        errors.append(f'delivery.contract_version 必须是 {CONTRACT_VERSION}')
+    verified = record.get('verified')
+    if not isinstance(verified, bool):
+        errors.append('delivery.verified 必须是布尔值')
+    elif status == 'sent' and not verified:
+        errors.append("delivery.status='sent' 时 verified 必须为 true（发送后已回读）")
+    elif status != 'sent' and verified:
+        errors.append('delivery.verified 只在本条消息已送达时为 true')
+
+
+def _validate_anchors(anchors, errors):
+    if not isinstance(anchors, list):
+        errors.append('recheck_anchors 必须是数组')
+        return
+    for index, anchor in enumerate(anchors):
+        if not isinstance(anchor, dict):
+            errors.append(f'recheck_anchors[{index}] 必须是对象')
+            continue
+        for key in ('kind', 'text'):
+            if not _is_text(anchor.get(key)):
+                errors.append(f'recheck_anchors[{index}].{key} 必须是非空字符串')
+
+
+def _validate_holdings(note, errors):
+    if not isinstance(note, dict):
+        errors.append('holdings_note 必须是对象（未启用时为空对象）')
+        return
+    unknown = sorted(set(note) - set(HOLDINGS_KEYS))
+    if unknown:
+        errors.append(f'holdings_note 出现契约外键 {unknown}')
+    if not note:
+        return
+    if note.get('coverage') != 'unknown':
+        errors.append("holdings_note.coverage 必须是 'unknown'（不声称覆盖完整）")
+    if note.get('source') is not None and not isinstance(note.get('source'), str):
+        errors.append('holdings_note.source 必须是字符串或 null')
+    if not _is_int(note.get('codes')):
+        errors.append('holdings_note.codes 必须是整数')
+    if not isinstance(note.get('freshness'), dict):
+        errors.append('holdings_note.freshness 必须是对象')
+    if not isinstance(note.get('distribution'), dict):
+        errors.append('holdings_note.distribution 必须是对象')
+    for key in ('missing_quotes', 'gaps'):
+        values = note.get(key)
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            errors.append(f'holdings_note.{key} 必须是字符串数组')
+
+
+def validate_auction(payload):
+    """OUTPUT_CONTRACT.md as code: returns violations, empty list means valid.
+
+    Reusable by T7's CI gate and by ``python3 scripts/render.py --validate <path>``.
+    """
+    if not isinstance(payload, dict):
+        return ['顶层必须是 JSON 对象']
+    errors = [f'缺少键 {key}' for key in REQUIRED_KEYS if key not in payload]
+    if payload.get('schema_version') != SCHEMA_VERSION:
+        errors.append(f'schema_version 必须是 {SCHEMA_VERSION}')
+    target = payload.get('target_date')
+    if not _is_date(target):
+        errors.append('target_date 必须是 YYYY-MM-DD')
+    as_of_text = payload.get('as_of')
+    as_of = None
+    if not isinstance(as_of_text, str) or not _is_as_of(as_of_text):
+        errors.append('as_of 必须是带时区的 ISO8601 字符串')
+    else:
+        as_of = dt.datetime.fromisoformat(as_of_text)
+        if _is_date(target) and as_of.date().isoformat() != target:
+            errors.append('as_of 的日期必须等于 target_date（as_of 由快照 timestamp 推导）')
+    degraded = payload.get('degraded')
+    started_text = payload.get('run_started_at')
+    started = None
+    if not isinstance(started_text, str) or not _is_as_of(started_text):
+        errors.append('run_started_at 必须是带时区的 ISO8601 字符串')
+    else:
+        started = dt.datetime.fromisoformat(started_text)
+    if not isinstance(degraded, bool):
+        errors.append('degraded 必须是布尔值')
+    elif as_of is not None and degraded != is_degraded(as_of, started):
+        errors.append('degraded 必须等于「as_of 或 run_started_at 晚于 09:30」')
+    if payload.get('stage') != 'final':
+        errors.append("stage 必须是 'final'")
+    if payload.get('data_status') != 'final':
+        errors.append("data_status 必须是 'final'（非 final 在时序门被拒绝）")
+    if not isinstance(payload.get('universe_source'), dict):
+        errors.append('universe_source 必须是对象')
+    _validate_request(payload.get('request'), errors)
+    _validate_universe(payload.get('universe'), errors)
+    _validate_quotes(payload.get('quotes'), errors)
+    _validate_sector_groups(payload.get('sector_groups'), errors)
+    _validate_sentiment(payload.get('sentiment'), errors)
+    _validate_benchmark(payload.get('benchmark'), errors)
+    _validate_anchors(payload.get('recheck_anchors'), errors)
+    _validate_holdings(payload.get('holdings_note'), errors)
+    _validate_timing(payload.get('timing'), errors)
+    _validate_delivery(payload.get('delivery'), errors)
+    gaps = payload.get('gaps')
+    if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
+        errors.append('gaps 必须是字符串数组')
+    keys = set(_keys(payload))
+    for field in CONTINUOUS_FIELDS:
+        if field in keys:
+            errors.append(f'不得出现连续竞价字段 {field}')
+    for field in PRIVATE_FIELDS:
+        if field in keys:
+            errors.append(f'不得出现私有账户字段 {field}')
+    return errors
+
+
+# ----------------------------------------------------------------------- markdown
+
+def _num(value):
+    return 'N/A' if value is None else f'{value:g}'
+
+
+def _degraded_line(result):
+    if render_degraded_cause(result) == 'snapshot':
+        return ('时点标记：事后回放（degraded=true）——快照晚于 09:30，'
+                '产物是收盘后的回看，不作为竞价前推送')
+    if render_degraded_cause(result) == 'run':
+        return ('时点标记：事后回放（degraded=true）——本次运行晚于 09:30 启动，'
+                '产物是收盘后的回看，不作为竞价前推送')
+    return '时点标记：竞价 final（degraded=false）——快照不晚于 09:30，且运行早于 09:30'
+
+
+def render_degraded_cause(result):
+    started = result.get('run_started_at')
+    return degraded_cause(
+        dt.datetime.fromisoformat(result['as_of']),
+        dt.datetime.fromisoformat(started) if started else None)
+
+
+def _provenance(result):
+    request = result['request']
+    lines = [
+        f"目标交易日：{result['target_date']}",
+        f"快照时间（as_of）：{result['as_of']}（来自快照响应 timestamp，非本机时钟）",
+        f"运行开始：{result['run_started_at']}（Asia/Shanghai，参与回放判定）",
+        f"阶段 / 数据状态：{result['stage']} / {result['data_status']}",
+        f"请求：{request['command']} --stage {request['stage']}，"
+        f"{len(request['codes'])} 个标的，来源 {request['source']}",
+        f"契约版本：{CONTRACT_VERSION}（schema_version={SCHEMA_VERSION}）",
+    ]
+    lines.append(_degraded_line(result))
+    return lines
+
+
+def _section_quotes(quotes):
+    lines = [f'## {SECTIONS[0]}',
+             '',
+             '| 代码 | 名称 | 竞价价格 | 涨跌幅% | 量比 | 竞价量 | 竞价额 | 未匹配量 | 开盘分档 | 量比分档 |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    for quote in quotes:
+        derived = quote.get('derived') or {}
+        lines.append('| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
+            quote.get('thscode'), quote.get('name') or 'N/A',
+            _num(quote.get('auction_price')), _num(quote.get('auction_pct')),
+            _num(quote.get('auction_volume_ratio')), _num(quote.get('auction_volume')),
+            _num(quote.get('auction_amount')), _num(quote.get('auction_unmatched')),
+            derived.get('pct_bucket') or 'N/A', derived.get('volume_ratio_bucket') or 'N/A'))
+    return lines + ['']
+
+
+def _section_sectors(groups):
+    lines = [f'## {SECTIONS[1]}', '']
+    if not groups:
+        return lines + ['- 无分组数据', '']
+    for group in groups:
+        roles = '、'.join(group.get('roles') or []) or '无'
+        lines.append(f"- {group['label']}：{group['count']} 只，均值 "
+                     f"{_num(group.get('mean_pct'))}%，涨停价开盘 "
+                     f"{group['limit_up_price_open']} 只，角色 {roles}")
+        for member in group.get('members') or []:
+            lines.append(f"  - {member.get('thscode')} {member.get('name') or 'N/A'} "
+                         f"{_num(member.get('auction_pct'))}%")
+    return lines + ['']
+
+
+def _section_sentiment(sentiment):
+    distribution = sentiment.get('open_distribution') or {}
+    buckets = {name: distribution.get(name) or {} for name in SENTIMENT_BUCKETS}
+    ratio_buckets = sentiment.get('volume_ratio_buckets') or {}
+    lines = [f'## {SECTIONS[2]}', '',
+             f"- 样本 {sentiment.get('sample_size')} 只（有涨跌幅 "
+             f"{sentiment.get('priced_sample_size')} 只，缺失 "
+             f"{sentiment.get('missing_pct_count')} 只）"]
+    for name in SENTIMENT_BUCKETS:
+        entry = buckets[name]
+        lines.append(f"- {name}：{entry.get('count')} 只，占比 {_num(entry.get('ratio'))}")
+    names = buckets['limit_up_price_open'].get('names') or []
+    if names:
+        lines.append('- 涨停价开盘名单：' + '、'.join(
+            f"{row.get('thscode')} {row.get('name') or 'N/A'} "
+            f"{_num(row.get('auction_pct'))}%" for row in names))
+    lines.append(f"- 均值 {_num(sentiment.get('mean_pct'))}%，"
+                 f"中位数 {_num(sentiment.get('median_pct'))}%")
+    lines.append('- 量比分档：' + '、'.join(
+        f'{label} {ratio_buckets.get(label)} 只' for label in VOLUME_BUCKETS))
+    thresholds = sentiment.get('thresholds') or {}
+    lines.append(f"- 阈值：涨停价开盘按 {_num(thresholds.get('limit_up_price_open_pct'))}% "
+                 f"近似；量比档 {thresholds.get('volume_ratio_edges')}；"
+                 f"calibration={thresholds.get('calibration')}")
+    lines.append(f"- 口径：{thresholds.get('note')}")
+    return lines + ['']
+
+
+def _ladder_lines(ladder):
+    """Prior-day 连板高度 / 梯队计数 / 延续率, context only, gaps when absent."""
+    if not ladder:
+        return ['- 连板梯队：未取得前一日梯队（见缺口），不编造连板高度']
+    continuation = ladder.get('continuation') or {}
+    height = ladder.get('max_board_num')
+    tiers = '、'.join(f"{tier} {count}" for tier, count in ladder.get('tier_counts').items())
+    rate = continuation.get('rate')
+    observed = continuation.get('observed')
+    lines = [
+        f"- 连板高度：{'N/A' if height is None else str(height) + ' 板'}"
+        f"（{ladder.get('date')}，样本 {ladder.get('entry_count')} 只）",
+        f'- 梯队计数：{tiers}',
+        ('- 延续率：N/A（无已观测的 seal_nextday，见缺口）' if rate is None else
+         f"- 延续率：{continuation.get('sealed')}/{observed} = {rate:g}"
+         f"（seal_nextday 为 true 的占比，首板/连板延续的近似代理）"),
+        f"- 连板口径：calibration={ladder.get('calibration')}；{ladder.get('note')}",
+    ]
+    return lines
+
+
+def _section_benchmark(benchmark):
+    lines = [f'## {SECTIONS[3]}', '']
+    if not benchmark:
+        return lines + ['- 未取得前一日基准（见缺口），不编造基线', '']
+    tags = '、'.join(f"{row.get('tag')} {row.get('count')}"
+                    for row in benchmark.get('tags') or []) or '无'
+    lines += [
+        f"- 请求日 / 返回日：{benchmark.get('requested_date')} / {benchmark.get('date')}",
+        f"- 样本：{benchmark.get('item_count')} 条；角色 {benchmark.get('role')}",
+        f'- 标签：{tags}',
+        f"- 口径：{benchmark.get('note')}",
+    ]
+    lines += _ladder_lines(benchmark.get('ladder'))
+    return lines + ['']
+
+
+def _section_anchors(anchors):
+    lines = [f'## {SECTIONS[4]}', '']
+    if not anchors:
+        return lines + ['- 无复核锚点', '']
+    for anchor in anchors:
+        lines.append(f"- [{anchor.get('kind')}] {anchor.get('text')}")
+    return lines + ['以上为人工核验条件，脚本不给结论。', '']
+
+
+def _section_holdings(note):
+    lines = [f'## {SECTIONS[5]}', '']
+    if not note:
+        return lines + ['- 未启用：本次为显式 --codes 运行，未读取任何持仓来源', '']
+    source = note.get('source') or '无可用读取器（详见缺口）'
+    lines.append(f"- 来源：{source}；coverage={note.get('coverage')}"
+                 f"（不推断持仓完整度）")
+    lines.append(f"- 脱敏代码：{note.get('codes')} 只（只输出 6 位代码与计数，"
+                 f"不输出数量/成本/市值/盈亏）")
+    evidence = '，'.join(
+        f'{key}={value}' for key, value in sorted((note.get('freshness') or {}).items())
+        if isinstance(value, (str, int, float, bool)))
+    if evidence:
+        lines.append(f'- 快照证据：{evidence}')
+    stats = [f'{metric} n={row.get("n")} min={_num(row.get("min"))} '
+             f'median={_num(row.get("median"))} max={_num(row.get("max"))}'
+             for metric, row in sorted((note.get('distribution') or {}).items())
+             if isinstance(row, dict) and row.get('n')]
+    if stats:
+        lines.append('- 竞价分布：' + '；'.join(stats))
+    if note.get('missing_quotes'):
+        lines.append('- 无竞价数据：' + '、'.join(note['missing_quotes']))
+    return lines + ['']
+
+
+def _section_gaps(gaps):
+    lines = [f'## {SECTIONS[6]}', '']
+    if not gaps:
+        return lines + ['- 无', '']
+    return lines + [f'- {gap}' for gap in gaps] + ['']
+
+
+def _section_footer():
+    return [f'## {SECTIONS[7]}', '',
+            f'- 数据源：{SOURCE_NOTE}',
+            '- 口径：所有数字可用本文件 auction.json 的 quotes 复算；分档阈值为描述性，'
+            '未校准、未回测，仅作人工核验线索',
+            '- 时点：as_of 由快照响应 timestamp 推导，不使用本机时钟；晚于 09:30 的运行标记 degraded',
+            f'- 免责声明：{DISCLAIMER}', '']
+
+
+def render_markdown(result):
+    """auction.md: provenance header, every result block, no conclusion."""
+    gate_contamination(result)
+    lines = [f"# A 股集合竞价快照 {result['target_date']}", '']
+    lines += [f'- {line}' for line in _provenance(result)]
+    lines.append('')
+    lines += _section_quotes(result['quotes'])
+    lines += _section_sectors(result['sector_groups'])
+    lines += _section_sentiment(result['sentiment'])
+    lines += _section_benchmark(result['benchmark'])
+    lines += _section_anchors(result['recheck_anchors'])
+    lines += _section_holdings(result['holdings_note'])
+    lines += _section_gaps(result['gaps'])
+    lines += _section_footer()
+    text = '\n'.join(lines).rstrip() + '\n'
+    gate_wording(text)
+    return text
+
+
+# ------------------------------------------------------------------------ message
+
+def _message_quotes(quotes):
+    lines = [MESSAGE_SECTIONS[0]]
+    for quote in quotes:
+        lines.append('{} {} 竞价 {}，涨跌幅 {}%，量比 {}'.format(
+            quote.get('thscode'), quote.get('name') or 'N/A',
+            _num(quote.get('auction_price')), _num(quote.get('auction_pct')),
+            _num(quote.get('auction_volume_ratio'))))
+    return lines
+
+
+def _message_ladder(ladder):
+    """One plain-text line for the prior-day 连板 baseline; never a zero when absent."""
+    if not ladder:
+        return '连板梯队：未取得（见缺口）'
+    continuation = ladder.get('continuation') or {}
+    height = ladder.get('max_board_num')
+    rate = continuation.get('rate')
+    text = (f"连板高度 {'N/A' if height is None else str(height) + ' 板'}"
+            f"（{ladder.get('date')}）")
+    if rate is None:
+        return f'{text}，延续率 N/A（仅作对照）'
+    return (f"{text}，延续 {continuation.get('sealed')}/{continuation.get('observed')}"
+            f" = {rate:g}（仅作对照）")
+
+
+def _message_holdings(note):
+    lines = [MESSAGE_SECTIONS[5]]
+    if not note:
+        return lines + ['未启用（显式 --codes 运行）']
+    lines.append(f"来源 {note.get('source') or '无可用读取器'}，"
+                 f"coverage={note.get('coverage')}，脱敏代码 {note.get('codes')} 只")
+    if note.get('missing_quotes'):
+        lines.append('无竞价数据：' + '、'.join(note['missing_quotes']))
+    return lines
+
+
+def render_message(result):
+    """Feishu body for T6: plain text, no emoji, no pipes, no backticks."""
+    gate_contamination(result)
+    lines = [f"A 股集合竞价速报 {result['target_date']}", '']
+    lines += _provenance(result)
+    lines.append('')
+    lines += _message_quotes(result['quotes'])
+    lines.append('')
+    lines.append(MESSAGE_SECTIONS[1])
+    if result['sector_groups']:
+        for group in result['sector_groups']:
+            lines.append(f"{group['label']} {group['count']} 只，均值 "
+                         f"{_num(group.get('mean_pct'))}%")
+    else:
+        lines.append('无分组数据')
+    lines.append('')
+    sentiment = result['sentiment']
+    distribution = sentiment.get('open_distribution') or {}
+    lines.append(MESSAGE_SECTIONS[2])
+    lines.append('样本 {} 只；涨停价开盘 {}，高开 {}，平开 {}，低开 {}'.format(
+        sentiment.get('sample_size'),
+        (distribution.get('limit_up_price_open') or {}).get('count'),
+        (distribution.get('high_open') or {}).get('count'),
+        (distribution.get('flat_open') or {}).get('count'),
+        (distribution.get('low_open') or {}).get('count')))
+    lines.append(f"均值 {_num(sentiment.get('mean_pct'))}%，"
+                 f"中位数 {_num(sentiment.get('median_pct'))}%")
+    lines.append('')
+    benchmark = result['benchmark']
+    lines.append(MESSAGE_SECTIONS[3])
+    lines.append(f"{benchmark.get('date')}，{benchmark.get('item_count')} 条（仅作对照）"
+                 if benchmark else '未取得（见缺口）')
+    if benchmark:
+        lines.append(_message_ladder(benchmark.get('ladder')))
+    lines.append('')
+    lines.append(MESSAGE_SECTIONS[4])
+    if result['recheck_anchors']:
+        for index, anchor in enumerate(result['recheck_anchors'], 1):
+            lines.append(f"{index}. {anchor.get('text')}")
+    else:
+        lines.append('无复核锚点')
+    lines.append('')
+    lines += _message_holdings(result['holdings_note'])
+    lines.append('')
+    lines.append(MESSAGE_SECTIONS[6])
+    if result['gaps']:
+        for index, gap in enumerate(result['gaps'], 1):
+            lines.append(f'{index}. {gap}')
+    else:
+        lines.append('无')
+    lines += ['', f'数据源：{SOURCE_NOTE}', DISCLAIMER]
+    text = '\n'.join(lines).rstrip() + '\n'
+    gate_wording(text)
+    return text
+
+
+# ---------------------------------------------------------------------- artifacts
+
+def artifacts(result):
+    """Both artifact texts after every gate; raises ContractError instead of emitting."""
+    gate_contamination(result)
+    errors = validate_auction(result)
+    if errors:
+        raise ContractError('contract-invalid',
+                            '产物不符合 OUTPUT_CONTRACT.md：' + '；'.join(errors[:5]))
+    return {
+        'auction.json': json.dumps(result, ensure_ascii=False, indent=2) + '\n',
+        'auction.md': render_markdown(result),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='校验 auction.json 是否满足 OUTPUT_CONTRACT.md（T7 CI 可复用）')
+    parser.add_argument('--validate', required=True, metavar='PATH', help='auction.json 路径')
+    args = parser.parse_args(argv)
+    path = Path(args.validate)
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        print(f'invalid: {path}: {exc}', file=sys.stderr)
+        return 1
+    errors = validate_auction(payload)
+    if errors:
+        for error in errors:
+            print(f'error: {error}', file=sys.stderr)
+        return 1
+    print(json.dumps({'ok': True, 'contract_version': CONTRACT_VERSION,
+                      'schema_version': SCHEMA_VERSION}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
