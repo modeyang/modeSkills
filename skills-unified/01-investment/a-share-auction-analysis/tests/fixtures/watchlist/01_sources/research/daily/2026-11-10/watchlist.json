@@ -1,0 +1,38 @@
+{
+  "schema_version": "watchlist-loop-draft/1",
+  "snapshot_id": "2026-11-11-target-watchlist-fixture",
+  "as_of_date": "2026-11-10",
+  "target_trade_date": "2026-11-11",
+  "created_at": "2026-11-10T20:54:00+08:00",
+  "scope_note": "合成 fixture：仅覆盖装配路径，不是真实观察池副本",
+  "holdings": {
+    "use": "持仓",
+    "status": "partial/not_assessable",
+    "deidentified_security_ids": ["000001", "300007", "688655", "920157"]
+  },
+  "core_candidates": {
+    "use": "板块核心候选",
+    "status": "partial",
+    "items": [
+      {"id": "WL-1111-C01", "code": "600519.SH", "name": "贵州茅台", "role": "sentiment_leader", "overlap": []},
+      {"id": "WL-1111-C02", "code": "002931.SZ", "name": "锋龙股份", "role": "sentiment_leader", "overlap": []},
+      {"id": "WL-1111-C03", "code": "000001.SZ", "name": "平安银行", "role": "trend_core", "overlap": ["持仓"]}
+    ]
+  },
+  "bellwether": {
+    "use": "风向标(情绪/高度/时间锚, 非买入建议)",
+    "status": "partial",
+    "items": [
+      {"code": "600408.SH", "name": "安泰集团", "role": "连板高度板", "overlap": []},
+      {"code": "600519.SH", "name": "贵州茅台", "role": "最大封单", "overlap": ["核心候选 C01"]}
+    ]
+  },
+  "risk": {
+    "use": "风险(退潮/背离/承接弱, 不作正向候选)",
+    "status": "partial",
+    "items": [
+      {"code": "600408.SH", "name": "安泰集团", "role": "方向降温", "overlap": ["风向标"]},
+      {"code": "601188.SH", "name": "龙江交通", "role": "封板极不牢", "overlap": []}
+    ]
+  }
+}

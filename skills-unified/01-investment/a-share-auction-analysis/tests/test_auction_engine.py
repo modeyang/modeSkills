@@ -3,6 +3,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,11 @@ datasource = importlib.import_module('datasource')
 engine = importlib.import_module('auction_engine')
 
 
-def run_engine(*args, cwd=None):
+def run_engine(*args, cwd=None, env=None):
     started = time.monotonic()
     result = subprocess.run([sys.executable, str(ENGINE), *args],
-                             text=True, capture_output=True, cwd=cwd)
+                             text=True, capture_output=True, cwd=cwd,
+                             env={**os.environ, **(env or {})})
     return result, time.monotonic() - started
 
 
@@ -136,9 +138,12 @@ class TracerBulletTest(unittest.TestCase):
 
     def test_missing_codes_exits_three(self):
         with tempfile.TemporaryDirectory() as directory:
+            empty_root = Path(directory) / 'empty'
+            empty_root.mkdir()
             result, _ = run_engine(
                 '--today', '--fixture', str(FIXTURES / 'trading_day'),
-                '--out-dir', str(Path(directory) / 'out'))
+                '--out-dir', str(Path(directory) / 'out'),
+                env={'INVESTRAG_ROOT': str(empty_root)})
             self.assertEqual(result.returncode, 3, result.stderr + result.stdout)
             self.assertEqual(json.loads(result.stdout)['code'], 'universe-unavailable')
 
