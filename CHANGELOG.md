@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### project-flow — 精确匹配验证日志标题（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)）
+
+- **需求与实现**：按完整的二级标题查找章节，避免 `Verification Log Archive` 遮蔽 `Verification Log`，从而用归档中的 accepted 记录放行当前记录为 changes_requested 的任务；其他校验规则不变。
+- **验证**：新增回归测试先于修复失败，修复后 `sh tests/check_structure.sh` 和全部 10 项包内单元测试通过。
+- **限制**：本次未更新控制面注册表或锁文件，技能内容哈希需在集成时同步。
+
 ### project-flow — 独立复核修复（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)）
 
 - **需求与实现**：以验证日志中任务的最后一条记录决定是否允许 `done`；任务字段仅在其任务段内读取，避免后续章节补足缺失字段。保留 CLI 与其余行为。

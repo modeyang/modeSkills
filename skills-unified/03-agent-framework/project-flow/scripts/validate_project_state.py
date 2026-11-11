@@ -76,10 +76,10 @@ def parse_frontmatter(text: str) -> dict[str, str]:
 
 def section(text: str, heading: str) -> str:
     marker = f"## {heading}"
-    start = text.find(marker)
-    if start == -1:
+    match = re.search(r"^" + re.escape(marker) + r"$", text, re.MULTILINE)
+    if not match:
         return ""
-    body_start = text.find("\n", start)
+    body_start = text.find("\n", match.start())
     if body_start == -1:
         return ""
     next_heading = text.find("\n## ", body_start + 1)
