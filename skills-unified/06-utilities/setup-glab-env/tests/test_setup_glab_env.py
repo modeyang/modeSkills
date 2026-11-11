@@ -61,19 +61,29 @@ else: print(json.dumps({"default_branch": "stable"}))
         self.assertEqual(before, (self.repo / 'AGENTS.md').read_text())
 
     def test_changelog_created_and_existing_content_preserved(self):
-        changelog = self.repo / 'CHANGELOGS.md'
+        changelog = self.repo / 'CHANGELOG.md'
         args = ('--skip-labels', '--skip-auth-check', '--default-branch', 'stable')
         result = self.setup_run(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(changelog.read_text(),
-                         '# CHANGELOGS\n\nRecord concise dated task changes before each task commit.\n')
-        changelog.write_text('# CHANGELOGS\n\nexisting entry\n')
+                         '# 项目变更记录\n\n记录需求、实现、验证状态、限制及 Issue/PR 链接。\n')
+        self.assertFalse((self.repo / 'CHANGELOGS.md').exists())
+        changelog.write_text('# 项目变更记录\n\nexisting entry\n')
         result = self.setup_run(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(changelog.read_text(), '# CHANGELOGS\n\nexisting entry\n')
+        self.assertEqual(changelog.read_text(), '# 项目变更记录\n\nexisting entry\n')
+
+    def test_legacy_changelogs_is_preserved_and_reported(self):
+        legacy = self.repo / 'CHANGELOGS.md'
+        legacy.write_text('# CHANGELOGS\n\nlegacy entry\n')
+        result = self.setup_run('--skip-labels', '--skip-auth-check', '--default-branch', 'stable')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(legacy.read_text(), '# CHANGELOGS\n\nlegacy entry\n')
+        self.assertIn('Preserved legacy CHANGELOGS.md', result.stdout)
+        self.assertTrue((self.repo / 'CHANGELOG.md').is_file())
 
     def test_changelog_unsafe_destinations_fail_before_writes(self):
-        changelog = self.repo / 'CHANGELOGS.md'
+        changelog = self.repo / 'CHANGELOG.md'
         outside = self.base / 'outside.md'
         outside.write_text('keep me\n')
         for kind in ('symlink', 'directory'):
@@ -91,6 +101,18 @@ else: print(json.dumps({"default_branch": "stable"}))
                     changelog.unlink()
                 else:
                     changelog.rmdir()
+
+    def test_legacy_changelogs_unsafe_destinations_fail_before_writes(self):
+        legacy = self.repo / 'CHANGELOGS.md'
+        outside = self.base / 'outside-legacy.md'
+        outside.write_text('keep me too\n')
+        legacy.symlink_to(outside)
+        result = self.setup_run('--skip-labels', '--skip-auth-check', '--default-branch', 'stable')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Symlink', result.stderr)
+        self.assertEqual(outside.read_text(), 'keep me too\n')
+        self.assertFalse((self.repo / 'docs').exists())
+        self.assertFalse((self.repo / 'CHANGELOG.md').exists())
 
     def test_existing_docs_glossary_map_and_steering(self):
         (self.repo / 'docs/agents').mkdir(parents=True)

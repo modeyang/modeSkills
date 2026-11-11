@@ -4,6 +4,19 @@
 
 ## 未发布
 
+### 工具链 — 统一任务变更记录到根 `CHANGELOG.md`
+
+- **需求与实现**：仓库根 `AGENTS.md`、`docs/agents/skill-lifecycle.md` 已规定项目级记录写入 `CHANGELOG.md`，但 `git-task-sync` 与 `setup-glab-env` 额外引入 `CHANGELOGS.md`，造成同一次变更重复记录。两项技能统一改为只用根 `CHANGELOG.md`：`git-task-sync` 要求在「未发布」段追加需求、实现、验证、限制及 Issue/PR 链接并纳入精确 manifest；`setup-glab-env` 初始化根 `CHANGELOG.md`，已有文件保留，符号链接和非普通文件路径继续拒绝。迁移规则：若旧 `CHANGELOGS.md` 内容已全部包含在 `CHANGELOG.md`，可删除旧文件；否则先合并独有内容，再删除。本次已将仓库旧 `CHANGELOGS.md` 的 4 条交付路径记录并入本段并删除旧文件。
+- **验证**：setup-glab-env 11 项测试通过（含新增旧 `CHANGELOGS.md` 保留与不安全路径拒绝）；git-task-sync CLI 109 项测试通过；`tests/skill_harness` 38 项通过；`registry validate` 0 error / 0 warning；`lock update --write` 后 `lock check` `ok: true`、0 diff。
+- **限制**：不自动改写其他仓库历史；外部项目若已经只有 `CHANGELOGS.md`，需按上述迁移规则处理后再使用新规则。
+
+#### 迁移保留的旧 `CHANGELOGS.md` 记录
+
+- 2026-11-10 `Migrate git-task-sync and record task changes` — 交付路径：`CHANGELOG.md`、`control-plane/profiles/agents/global.json`、`control-plane/profiles/projects/modeskills.json`、`control-plane/registry.json`、`control-plane/skills.lock.json`、`skills-unified/06-utilities/setup-glab-env/README.md`、`skills-unified/06-utilities/setup-glab-env/SKILL.md`、`skills-unified/06-utilities/setup-glab-env/scripts/setup.py`、`skills-unified/06-utilities/setup-glab-env/templates/gitlab-workflow.md`、`skills-unified/06-utilities/setup-glab-env/tests/test_setup_glab_env.py`、`skills-unified/06-utilities/git-task-sync/`。
+- 2026-11-11 `Move agent-archive default output outside repositories` — 交付路径：`CHANGELOG.md`、`CHANGELOGS.md`、`skills-unified/03-agent-framework/agent-archive/README.md`、`skills-unified/03-agent-framework/agent-archive/SKILL.md`、`skills-unified/03-agent-framework/agent-archive/scripts/agent_archive/cli.py`、`control-plane/skills.lock.json`。
+- 2026-11-11 `Open review PR for issue #80` — 交付路径：`CHANGELOG.md`、`CHANGELOGS.md`。
+- 2026-11-11 `Complete review and mark PR #82 ready` — 交付路径：`CHANGELOG.md`、`CHANGELOGS.md`。
+
 ### agent-archive — 默认归档输出根外迁 ([Issue #80](https://github.com/modeyang/modeSkills/issues/80))
 
 - **需求**：避免未传 `--output-dir` 的调用把逐字稿写回 Git 工作区；历史条目中 `user-data/agent-archive` 受忽略规则保护的说明按原文保留，但不再代表当前默认值。
