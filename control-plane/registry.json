@@ -336,7 +336,7 @@
         "display_name": "xiaoyuzhou-podcast",
         "skill_name": "xiaoyuzhou-podcast"
       },
-      "metadata_hash": "sha256:32246510d6a270fc97a909221b37a7b8f66e47f6517c5a2cdb87fde88005e770",
+      "metadata_hash": "sha256:5a74aa27e9ebe33f92b96723b199243d464006a1db77daf4547004142ba5fd03",
       "source": {
         "path": "skills-unified/02-content-extraction/xiaoyuzhou-podcast/SKILL.md",
         "type": "local"

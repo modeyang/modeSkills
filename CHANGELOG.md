@@ -8,8 +8,8 @@
 
 - **需求**：在包已存在的基础上，将 `mode/xiaoyuzhou-podcast` 登记为一方、按需加载、`02-content-extraction` 类别的低风险技能，不加入任何默认 profile。
 - **实现**：在 `control-plane/registry.json` 登记准确的包路径、简述和 podcast / Xiaoyuzhou / transcription 标签；`metadata_hash` 由 `tools/skill_harness/core.py::hash_skill_tree` 按仓库约定从技能树导出。运行 `lock update --write` 刷新 registry hash；profile 定义保持不变。
-- **验证**：`registry validate` 通过（0 errors、0 warnings）；`lock check` 通过（0 diff）；确认 `mode/xiaoyuzhou-podcast` 不在 `agent/global`、`agent/default`、`project/modeskills` 配置中。Ticket #101 的最终集成门仍待后续 tickets #102 及集成验收完成。
-- **限制**：仅控制面登记，不改包内技能文件；未运行最终集成验收，因此此条目不代表 #96 或 tickets #98–102 的整体验收完成。
+- **验证**：Ticket #102 集成门通过：技能测试 `python3 -m unittest discover -s skills-unified/02-content-extraction/xiaoyuzhou-podcast/tests -v`（10 项）；根 harness 测试 `python3 -m unittest discover -s tests/skill_harness -p 'test_*.py' -v`（43 项）；`registry validate` 为 0 errors / 0 warnings；`lock update --write` 后 `lock check` 为 0 diff。`profile resolve project/modeskills` 通过，6 个技能共 6003/8000 tokens，未选择 `mode/xiaoyuzhou-podcast`；同样确认其不在 `agent/base`、`agent/default`、`agent/global` 中。`python3 deploy_skills.py` 仅生成 dry-run 计划（6 项，无冲突），未应用部署。`metadata_hash` 以 `hash_skill_tree()` 对最终技能树重算。
+- **限制**：`profile resolve project/modeskills` 仍报告既有缺失登记项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick`，本工单未修改；部署仅 dry-run，未执行 `--apply`；未访问真实网络或凭据，也未改源 TechAlpha 仓库。
 
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
