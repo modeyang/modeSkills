@@ -7,13 +7,28 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
-
 from tools.skill_harness.core import build_context, hash_skill_tree, lock_check, validate_registry
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL_ID = 'mode/agent-contract-architect'
 SKILL_DIR = ROOT / 'skills-unified/03-agent-framework/agent-contract-architect'
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    """Parse top-level scalar keys, joining folded (>) block continuation lines."""
+    fields: dict[str, str] = {}
+    key = ""
+    for line in text.split("---\n", 2)[1].splitlines():
+        if line.startswith((" ", "\t")):
+            if key:
+                fields[key] += " " + line.strip()
+            continue
+        name, _, value = line.partition(":")
+        key = name.strip()
+        if key:
+            fields[key] = "" if value.strip() in (">", "|") else value.strip()
+    return {k: v.strip() for k, v in fields.items()}
+
 
 
 class AgentContractArchitectRegistrationTests(unittest.TestCase):
@@ -30,8 +45,8 @@ class AgentContractArchitectRegistrationTests(unittest.TestCase):
 
     def test_frontmatter_and_references(self):
         text = (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8')
-        _, header, body = text.split('---\n', 2)
-        frontmatter = yaml.safe_load(header)
+        frontmatter = _frontmatter(text)
+        body = text.split('---\n', 2)[2]
         self.assertEqual('agent-contract-architect', frontmatter['name'])
         self.assertTrue(frontmatter['description'].strip())
         self.assertEqual('MIT', frontmatter['license'])

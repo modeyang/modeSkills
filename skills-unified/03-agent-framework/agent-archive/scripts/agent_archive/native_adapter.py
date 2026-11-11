@@ -12,6 +12,7 @@ DEFAULT_NATIVE_ROOTS = {
     'pi': '~/.pi/agent/sessions',
     'codex': '~/.codex/sessions',
     'workbuddy': '~/.workbuddy/projects',
+    'qoder': '~/.qoder/projects',
 }
 
 

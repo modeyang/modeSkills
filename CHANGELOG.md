@@ -8,6 +8,32 @@
 
 - **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；加入 agent/global，保持按需加载，不加入项目 profile。scaffold 要求显式输出目录并校验安全名称，技能目录忽略 contracts；评测及生成探针拒绝无效输入并区分错误与翻转；补充 TechAlpha 版权及上游提交溯源，保留 Wiki 独立来源说明。刷新锁文件并增加注册、部署计划和行为测试。
 - **验证与限制**：聚焦 harness 测试 3 项、完整 harness 测试 46 项及技能自身离线测试 8 项通过；registry validate 无错误或警告，lock check 无差异，global profile 5032/8000 tokens，project/modeskills profile resolve 与部署 dry-run 成功。项目 profile 原有三个未注册项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick` 仍被丢弃；未实际部署或验证跨 harness 编排。
+- **并入 main 冲突解决**：与 #111 project-flow、#97 agent-archive 合并时保留双方 CHANGELOG 条目，`registry.json` 自动合并后两条登记共存，锁文件由当前源状态重建而非手工拼接。同时移除注册测试对未声明的 PyYAML 依赖，改用手写 frontmatter 解析（支持 `>` 折叠块），使套件在仅有标准库的 Python 3.9 下也可运行。合并后复验：完整 harness 47 项通过，技能测试 8 项、project-flow 10 项通过，registry validate 0 错误 0 警告，lock check 无差异，global profile 5047/8000 tokens，部署 dry-run 0 冲突且包含该技能。
+
+### project-flow — 精确匹配验证日志标题（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)、[PR #111](https://github.com/modeyang/modeSkills/pull/111)）
+
+- **需求与实现**：按完整的二级标题查找章节，避免 `Verification Log Archive` 遮蔽 `Verification Log`，从而用归档中的 accepted 记录放行当前记录为 changes_requested 的任务；其他校验规则不变。
+- **验证**：新增回归测试先于修复失败，修复后结构检查和全部 10 项包单元测试通过；更新 metadata hash 与 lock 后 registry validate 0 errors / 0 warnings，lock check 0 diff，harness 44 项通过。
+- **限制**：验证日志以文件中的先后顺序确定最新记录；每条记录必须包含可识别的 task ID。
+
+### project-flow — 独立复核修复（[Issue #94](https://github.com/modeyang/modeSkills/issues/94)、[#103](https://github.com/modeyang/modeSkills/issues/103)、[PR #111](https://github.com/modeyang/modeSkills/pull/111)）
+
+- **需求与实现**：以验证日志中任务的最后一条记录决定是否允许 `done`；任务字段仅在其任务段内读取，避免后续章节补足缺失字段。保留 CLI 与其余行为。
+- **验证**：回归测试先复现问题；结构检查与 10 项包单元测试通过；registry validate 0 errors / 0 warnings；更新 metadata hash 与 lock 后 lock check 0 diff；harness 44 项测试通过。日志按文件顺序判定最新记录；记录须含可识别的任务 ID。
+
+### project-flow — 控制面登记（[Issue #104](https://github.com/modeyang/modeSkills/issues/104)，[规格 #94](https://github.com/modeyang/modeSkills/issues/94)，[PR #111](https://github.com/modeyang/modeSkills/pull/111)）
+
+- **需求与实现**：将迁移后的 `project-flow` 登记为 `03-agent-framework` 的 first-party、on-demand 技能，生成目录哈希与锁文件；不加入任何 profile。CI 监听技能目录并执行结构检查和单元测试，新增登记及 profile 排除测试。
+- **验证**：registry validate 0 errors、0 warnings；lock check 0 diff；project/modeskills profile 解析成功，选中 6 个技能、6003 tokens，不含 project-flow；技能结构检查与 10 项单元测试通过；harness 44 项测试通过。默认 deploy plan 0 冲突；另用临时、只含 project-flow 的 profile 做定向部署 dry-run，结果 0 冲突、目标为 `~/.agents/skills/project-flow`，未写入目标。
+- **限制**：未执行部署；TechAlpha 兼容迁移由 #105 处理。全量 project/modeskills 部署计划仍有两个既有 unmanaged-symlink 冲突；定向 dry-run 只验证该技能路径，且计划会列出其他未选中技能的移除动作，因此不能直接 apply。
+
+### agent-archive — 修复 Grok Bot 实际条目覆盖与启用默认 Qoder（[Issue #68](https://github.com/modeyang/modeSkills/issues/68)）
+
+- **需求与实现**：支持 Grok Bot `send-message` 的嵌套 message 与富文本片段、保留 `event` 和 `user-attachment` 元数据；将 `~/.qoder/projects` 纳入默认原生根。同步更新 README、SKILL.md 和脱敏合成 fixture。
+- **验证**：`PYTHONPATH=. uv run pytest tests -q` 36 项通过。2026-11-08 本机真实数据 dry-run 记录 **63 条** Grok Bot 记录（基线 22），`unknown_entries` 从全库基线 669 降为 0；`unparseable_blobs` 14（旧基线 15），无时间戳记录 0。重跑只解析数据并打印聚合计数，没有写出归档文件或会话内容。默认 Qoder 根随本次命令及单测核实。
+- **限制**：14 个无法解析的 blob 仍作为缺口；本次不记录真实对话内容或本机源路径。
+- **PR 治理门修复**：检查发现 `main` 基线的 `control-plane/skills.lock.json` 已落后于当前 registry 与 `agent/global` profile；PR 未修改这两个源文件。按当前源状态重建锁文件，只同步 `control-plane/skills.lock.json`，并记录于本日志。
+- **追加验证与交付文件**：`registry validate` 0 errors / 0 warnings；`lock check` 0 diff；`profile resolve agent/global` 6 项、4713/8000 tokens 且无 dropped 项；skill-harness unittest 43 项通过。追加交付路径为 `control-plane/skills.lock.json`、`CHANGELOG.md`。
 
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
