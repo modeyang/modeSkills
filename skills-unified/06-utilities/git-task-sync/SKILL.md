@@ -35,13 +35,13 @@ metadata:
 
 ---
 
-## 正常任务提交前更新 CHANGELOGS.md
+## 正常任务提交前更新 CHANGELOG.md
 
-通过本技能为一个新任务创建实际提交前，先在当前选定的 worktree 根目录维护 `CHANGELOGS.md`：不存在时创建并写入 `# CHANGELOGS`，然后追加一条 `## YYYY-MM-DD` 日期标题、`### <提交摘要>` 和一条简短的用户可见变更说明，并列出本次交付文件路径。不要记录秘密或私有配置内容。把 `CHANGELOGS.md` 加入最终显式 `--files` 清单，并在该 worktree 中运行 `--decide`、dry-run 和实际同步时使用一致的清单。
+通过本技能为一个新任务创建实际提交前，先在当前选定的 worktree 根目录维护 `CHANGELOG.md`：不存在时创建，然后在「未发布」段追加任务摘要和本次交付文件路径，并记录需求、实现、验证、限制及 Issue/PR 链接。不要记录秘密或私有配置内容。把 `CHANGELOG.md` 加入最终显式 `--files` 清单，并在该 worktree 中运行 `--decide`、dry-run 和实际同步时使用一致的清单。
 
-只做预览而不会继续提交时不写日志。`--retry-push` 与 `--retry-pr` 不追加新条目；严格复用原提交的完整路径清单（仅当原提交已包含 `CHANGELOGS.md` 时才将它列入重试清单），以满足重试校验。追加前审查 `CHANGELOGS.md` 的现有 diff；若文件中混有其他任务的未提交修改，先隔离或协调，不要把它们一并提交。
+只做预览而不会继续提交时不写日志。`--retry-push` 与 `--retry-pr` 不追加新条目；严格复用原提交的完整路径清单（仅当原提交已包含 `CHANGELOG.md` 时才将它列入重试清单），以满足重试校验。追加前审查 `CHANGELOG.md` 的现有 diff；若文件中混有其他任务的未提交修改，先隔离或协调，不要把它们一并提交。旧 `CHANGELOGS.md` 不再作为写入目标；仅在其独有内容已合并后删除，绝不静默覆盖。
 
-这项写入由本技能的 Agent 工作流完成；`scripts/sync.py` 仍只处理显式清单。直接调用 CLI 的用户必须自行更新并列出 `CHANGELOGS.md`。
+这项写入由本技能的 Agent 工作流完成；`scripts/sync.py` 仍只处理显式清单。直接调用 CLI 的用户必须自行更新并列出 `CHANGELOG.md`。
 
 ## 先做一次轻量判定 (--decide)
 
@@ -65,29 +65,29 @@ python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py --decide --fil
 ### 1. 仓库根目录直接运行 (Direct Path)
 
 ```bash
-# 1.1 预览执行计划（Dry-run；若将继续提交，先准备 CHANGELOGS.md 并列入清单）
+# 1.1 预览执行计划（Dry-run；若将继续提交，先准备 CHANGELOG.md 并列入清单）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOGS.md \
+  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOG.md \
   --message "docs(wiki): add sample concept" \
   --dry-run
 
 # 1.2 仅本地提交，跳过远端推送（--no-push）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOGS.md \
+  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOG.md \
   --message "docs(wiki): add sample concept" \
   --no-push
 
 # 1.3 完整同步：暂存、提交并推送到远端分支（默认行为）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOGS.md \
+  --files Wiki/concepts/sample.md Wiki/log.md CHANGELOG.md \
   --message "docs(wiki): add sample concept"
 
 # 1.4 使用 UTF-8 文件传递提交说明
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/concepts/sample.md CHANGELOGS.md \
+  --files Wiki/concepts/sample.md CHANGELOG.md \
   --message-file /tmp/commit_msg.txt
 
-# 1.5 推送失败后的显式授权重试（原提交不含 CHANGELOGS.md 时保持原清单）
+# 1.5 推送失败后的显式授权重试（原提交不含 CHANGELOG.md 时保持原清单）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
   --files Wiki/concepts/sample.md \
   --message "docs(wiki): add sample concept" \
@@ -95,7 +95,7 @@ python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
 
 # 1.6 推送独立分支并自动创建 GitHub Pull Request（--pr）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/concepts/sample.md CHANGELOGS.md \
+  --files Wiki/concepts/sample.md CHANGELOG.md \
   --message "feat(wiki): add sample concept" \
   --pr
 ```

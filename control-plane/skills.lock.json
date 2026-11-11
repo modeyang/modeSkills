@@ -1,5 +1,5 @@
 {
-  "hash": "9040df884e0d0c139dfa9889df678816316b457f85deec52e5ab4958f04409cd",
+  "hash": "bcb0d9f51f7279b741cd9944bbb1ca19e44ad67a3d30a7e61efa43373be89dcf",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "36bee20d411618414749a1ada3fd34add605bcab806f38e58a5bbff55263dc9d",
+      "hash": "603d09e4795f79a088e19ee53c85bf0df0797df4be020988db73157502a9c95f",
       "selected_count": 6,
       "skills": [
         {
@@ -52,12 +52,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "bf6a7a662092d4882c00f6068b83a41f3144d4da6be258108b8d08520d2aa31c",
+          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
           "id": "mode/setup-glab-env",
           "install_name": "setup-glab-env",
           "path": "skills-unified/06-utilities/setup-glab-env",
-          "token_estimate": 386,
-          "tree_sha256": "bf6a7a662092d4882c00f6068b83a41f3144d4da6be258108b8d08520d2aa31c"
+          "token_estimate": 415,
+          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
         },
         {
           "active_core": false,
@@ -72,12 +72,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23",
+          "hash": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b",
           "id": "mode/git-task-sync",
           "install_name": "git-task-sync",
           "path": "skills-unified/06-utilities/git-task-sync",
-          "token_estimate": 2791,
-          "tree_sha256": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23"
+          "token_estimate": 2792,
+          "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
         },
         {
           "active_core": false,
@@ -100,10 +100,10 @@
           "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
         }
       ],
-      "total_tokens": 4668
+      "total_tokens": 4698
     },
     "project/modeskills": {
-      "hash": "e86b6835315bf4f7cac5ca47d439f8ae83a298cddeb91161372b3e19805c844b",
+      "hash": "aca702aef39e9646e78c7b93bdeb0fe2d1718d4000478cbf5fdf0c270695e288",
       "selected_count": 5,
       "skills": [
         {
@@ -149,17 +149,17 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23",
+          "hash": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b",
           "id": "mode/git-task-sync",
           "install_name": "git-task-sync",
           "path": "skills-unified/06-utilities/git-task-sync",
-          "token_estimate": 2791,
-          "tree_sha256": "034054b39e1f163a6788389db3a10f9e2be4eee920f37eae892ba114e8d6fc23"
+          "token_estimate": 2792,
+          "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
         }
       ],
-      "total_tokens": 5710
+      "total_tokens": 5711
     }
   },
-  "registry_hash": "d3f70e4bb461151537ded75f244b3a3f92bd225c89b65b4f97ad051f4d67e1f6",
+  "registry_hash": "b9bc09efe63847d625ec784cd74d58313eaff9dd729b27db5bde0ef7ce6ce7f9",
   "version": 1
 }

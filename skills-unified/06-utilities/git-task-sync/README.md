@@ -13,7 +13,7 @@
 ### 1. 仓库根目录直接运行（Direct Path）
 
 ```bash
-# 预览拟同步内容（Dry-run；继续提交时先准备 CHANGELOGS.md 并加入清单）
+# 预览拟同步内容（Dry-run；继续提交时先准备 CHANGELOG.md 并加入清单）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
   --files Wiki/example.md 'notes with spaces.md' \
   --message "docs: update task deliverables" \
@@ -21,18 +21,18 @@ python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
 
 # 仅本地提交，不推送远端
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/example.md CHANGELOGS.md \
+  --files Wiki/example.md CHANGELOG.md \
   --message "docs: update task deliverables" \
   --no-push
 
 # 完整暂存、提交并推送到远端分支
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/example.md CHANGELOGS.md \
+  --files Wiki/example.md CHANGELOG.md \
   --message "docs: update task deliverables"
 
 # 推送独立分支并自动创建 Pull Request（--pr）
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/example.md CHANGELOGS.md \
+  --files Wiki/example.md CHANGELOG.md \
   --message "feat: new task deliverables" \
   --pr
 ```
@@ -53,7 +53,7 @@ python3 -m scripts.sync \
 
 ## 任务变更日志
 
-通过 Skill 完成新任务的实际提交前，在仓库根目录创建或追加 `CHANGELOGS.md`：使用日期、提交摘要、简短变更说明和交付路径，并将它加入显式 `--files` 清单。预览-only 不写日志；`--retry-push` 和 `--retry-pr` 不追加，使用原提交的精确路径清单。`sync.py` 本身不会生成日志，直接调用 CLI 时由调用方维护。
+通过 Skill 完成新任务的实际提交前，在仓库根目录维护 `CHANGELOG.md`：在「未发布」段记录任务摘要、需求、实现、验证、限制与交付路径，并将它加入显式 `--files` 清单。预览-only 不写日志；`--retry-push` 和 `--retry-pr` 不追加，使用原提交的精确路径清单。`sync.py` 本身不会生成日志，直接调用 CLI 时由调用方维护。旧 `CHANGELOGS.md` 不再作为写入目标；仅在独有内容已合并后删除。
 
 ## 轻量判定：direct 还是 worktree
 

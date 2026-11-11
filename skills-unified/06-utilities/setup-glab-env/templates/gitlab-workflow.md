@@ -83,7 +83,7 @@ This document prescribes the standard engineering workflow for internal GitLab p
    - Consult relevant ADRs in `docs/adr/`. Record any architectural change as a new ADR before finishing.
 3. **Commit Hygiene**:
    - Write conventional commits: `feat: ...`, `fix: ...`, `test: ...`, `refactor: ...`.
-   - Before a task commit, invoke `/skill:git-task-sync`, append a concise dated summary and changed paths to the root `CHANGELOGS.md`, and include that file in the explicit manifest. Retries must reuse the original manifest without adding another entry.
+   - Before a task commit, invoke `/skill:git-task-sync`, add the requirement, implementation, verification, limitations and changed paths to the root `CHANGELOG.md` Unreleased section, and include that file in the explicit manifest. Retries must reuse the original manifest without adding another entry.
    - Do not commit secrets, environment overrides, or build artifacts.
 
 ---

@@ -1,10 +1,10 @@
 # git-task-sync engine contract (#55–#58)
 
-Python 3.10+ and Git are required; there are no Python dependencies. The public seam is the subprocess CLI. The CLI remains manifest-only and never edits `CHANGELOGS.md`; the `SKILL.md` workflow appends a dated task entry before a new task commit and includes that file in the manifest. Direct CLI callers must do the same themselves. Retries reuse the original commit's exact manifest and do not add another entry.
+Python 3.10+ and Git are required; there are no Python dependencies. The public seam is the subprocess CLI. The CLI remains manifest-only and never edits `CHANGELOG.md`; the `SKILL.md` workflow updates its Unreleased section before a new task commit and includes that file in the manifest. Direct CLI callers must do the same themselves. Retries reuse the original commit's exact manifest and do not add another entry.
 
 ```sh
 python3 skills-unified/06-utilities/git-task-sync/scripts/sync.py \
-  --files Wiki/example.md CHANGELOGS.md 'notes with spaces.md' \
+  --files Wiki/example.md CHANGELOG.md 'notes with spaces.md' \
   --message 'docs: update task deliverables' --dry-run
 # Remove --dry-run to commit and push; use --no-push for a local commit.
 # --message-file PATH accepts a UTF-8 message instead of --message.
