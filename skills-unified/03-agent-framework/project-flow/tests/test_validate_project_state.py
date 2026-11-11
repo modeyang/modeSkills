@@ -138,6 +138,30 @@ class ValidatorTests(unittest.TestCase):
             project = self.write_project(Path(tmp), progress=done_progress, verify=accepted_verify)
             self.assertEqual([], VALIDATOR.validate_project(project))
 
+    def test_archive_cannot_authorize_done_when_current_log_requests_changes(self) -> None:
+        done = PROGRESS.replace("| unassigned | pending | - |", "| Worker-A | done | commit abc123 |")
+        logs = """
+## Verification Log Archive
+
+### archived
+- Task: T-001-export-api
+- Decision: accepted
+- Evidence: old tests passed
+
+## Verification Log
+
+### current
+- Task: T-001-export-api
+- Decision: changes_requested
+- Evidence: tests failed
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.write_project(Path(tmp), progress=done, verify=VERIFY + logs)
+            self.assertIn(
+                "done task T-001-export-api must have an accepted record in verify.md",
+                VALIDATOR.validate_project(project),
+            )
+
     def test_latest_verification_is_authoritative(self) -> None:
         done = PROGRESS.replace("| unassigned | pending | - |", "| Worker-A | done | commit abc123 |")
         first = "\n## Verification Log\n\n### first\n- Task: T-001-export-api\n- Decision: accepted\n- Evidence: tests passed\n"
