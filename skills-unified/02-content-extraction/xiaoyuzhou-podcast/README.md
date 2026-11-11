@@ -18,6 +18,6 @@ Deliver the requested transcript or summary to the location the user selects, or
 
 ## Script notes
 
-`fetch_episode.sh` currently writes intermediate feed, episode, and info files under `/tmp` and can replace those files on a later run. `transcribe.py` takes an explicit transcript output path. The transcription helper attempts to install `faster-whisper` if import fails. Review these source behaviors before running scripts in a constrained environment; ticket #99 will refine the helpers.
+`fetch_episode.sh` currently writes intermediate feed, episode, and info files under `/tmp` and can replace those files on a later run. `transcribe.py` takes an explicit transcript output path; its `faster-whisper` dependency is declared in `requirements.txt`, and it reports a missing install without installing packages itself. Review these source behaviors before running scripts in a constrained environment; ticket #99 will refine the helpers.
 
 No asset files are present in the source package. The included `LICENSE` preserves this repository's MIT license.
