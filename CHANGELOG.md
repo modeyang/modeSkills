@@ -4,6 +4,11 @@
 
 ## 未发布
 
+### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
+
+- **需求与实现**：纳入 repo-wide retrospective closed-loop 项目文档（README、架构、路线图、数据契约），并在 `AGENTS.md` 建立 handoff 索引；保留 FinAgent Monitor 迁移计划作为历史计划文档。迁移计划中的本机绝对路径已替换为 `$HOME`，不发布用户名与机器目录。
+- **验证与限制**：核对 Markdown 结构、文件引用及敏感信息扫描；本次为设计/计划文档，不涉及运行代码或行为验证。迁移计划标注为未执行的历史计划，具体操作仍需按现状重新核验。
+
 ### a-share-auction-analysis — 代码复核修复（[Issue #83](https://github.com/modeyang/modeSkills/issues/83)、[#87](https://github.com/modeyang/modeSkills/issues/87)、[#88](https://github.com/modeyang/modeSkills/issues/88)、[#89](https://github.com/modeyang/modeSkills/issues/89)）
 
 - **需求**：修复 7 张工单合并后独立复核指出的正确性/规范问题，不改已验收的设计接缝。

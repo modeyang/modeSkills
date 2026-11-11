@@ -13,6 +13,7 @@ Handoff / onboarding docs are **indexed here** so a fresh agent can find them wi
 | `skills-unified/02-content-extraction/douyin-monitor` — weekly ops | [HANDOFF_WEEKLY_20260920.md](skills-unified/02-content-extraction/douyin-monitor/HANDOFF_WEEKLY_20260920.md) | 2026-09-20 | Argus anti-bot outage timeline, browser signature channel, 18 lessons learned, open backfill risk. |
 | `skills-unified/02-content-extraction/douyin-parser` — image notes | [HANDOFF_IMAGE_NOTE.md](skills-unified/02-content-extraction/douyin-parser/HANDOFF_IMAGE_NOTE.md) | 2026-11-04 | Live acceptance status, browser prototype findings, and remaining implementation work. |
 | `skills-unified/01-investment/finagent-monitor` — migration & runtime ops | [HANDOFF_MIGRATION_20261110.md](skills-unified/01-investment/finagent-monitor/HANDOFF_MIGRATION_20261110.md) | 2026-11-10 | Source-only import, `~/.finagent` runtime root, 60-day retention, service/symlink switch, and post-merge follow-ups. |
+| Repo-wide — retrospective & continuous learning closed loop | [docs/projects/retrospective-closed-loop/README.md](docs/projects/retrospective-closed-loop/README.md) | 2026-11-08 | First principles, four-module architecture, Phase 0–3 roadmap, and machine data contracts. |
 
 **Conventions**
 
