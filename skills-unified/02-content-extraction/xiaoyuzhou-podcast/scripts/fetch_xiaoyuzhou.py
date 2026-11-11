@@ -1,59 +1,36 @@
 #!/usr/bin/env python3
-"""
-Fetch and parse XiaoyuzhouFM podcast episode page.
-Usage: python3 fetch_xiaoyuzhou.py <episode-url>
-"""
+"""Validate a Xiaoyuzhou episode URL and print its episode ID."""
 
 import re
 import sys
-from html.parser import HTMLParser
+from urllib.parse import urlparse
 
 
-class ShowNotesParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.in_show_notes = False
-        self.in_heading = False
-        self.text_parts = []
-        self.capture_tags = {'p', 'h1', 'h2', 'h3', 'h4', 'li', 'article'}
-        self.current_tag = None
-
-    def handle_starttag(self, tag, attrs):
-        self.current_tag = tag
-        if tag in self.capture_tags:
-            self.in_show_notes = True
-
-    def handle_endtag(self, tag):
-        if tag in self.capture_tags:
-            self.in_show_notes = False
-        self.current_tag = None
-
-    def handle_data(self, data):
-        if self.in_show_notes and data.strip():
-            self.text_parts.append(data.strip())
+def episode_id(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+        "xiaoyuzhoufm.com",
+        "www.xiaoyuzhoufm.com",
+    }:
+        raise ValueError("expected an HTTP(S) xiaoyuzhoufm.com episode URL")
+    match = re.fullmatch(r"/episode/([A-Za-z0-9_-]+)/*", parsed.path)
+    if not match:
+        raise ValueError("URL path must be /episode/<episode-id>")
+    return match.group(1)
 
 
-def extract_chapters(text):
-    """Extract chapter timestamps from text."""
-    pattern = r'(\d{2}:\d{2}:\d{2})\s+(.+)'
-    chapters = []
-    for match in re.finditer(pattern, text):
-        chapters.append({
-            'time': match.group(1),
-            'title': match.group(2).strip()
-        })
-    return chapters
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: python3 fetch_xiaoyuzhou.py <episode-url>", file=sys.stderr)
+        return 2
+    try:
+        identifier = episode_id(sys.argv[1])
+    except ValueError as exc:
+        print(f"Error: invalid episode URL: {exc}", file=sys.stderr)
+        return 2
+    print(identifier)
+    return 0
 
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: python3 fetch_xiaoyuzhou.py <episode-url>")
-        sys.exit(1)
-
-    url = sys.argv[1]
-    print(f"Fetching: {url}")
-    print("This helper is a placeholder; use an available browser tool for episode page details.")
-
-
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    sys.exit(main())

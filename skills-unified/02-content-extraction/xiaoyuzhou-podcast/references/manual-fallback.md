@@ -11,7 +11,7 @@ Use this path when no server transcript is available or the fast-path CLI cannot
    bash scripts/fetch_episode.sh "<podcast name>"
    ```
 
-   It picks the first search result with a feed URL and downloads the latest RSS episode. Verify the selected show, episode title, date, duration, and audio URL in the output before continuing. The script writes intermediate files to fixed `/tmp` paths and later runs can replace them; see [README script notes](../README.md#script-notes). If that behavior is unsuitable, do not run the helper; retrieve the selected RSS item and audio with user-approved commands and paths.
+   It picks the first search result with a valid HTTP(S) feed URL, validates the latest RSS item, and downloads its audio. Verify the selected show, episode title, date, duration, and audio URL in the output before continuing. Without `--output-dir`, the script writes intermediate and audio files to a unique temporary directory it prints at the end; pass `--output-dir DIR` to place them in a specific directory. If that behavior is unsuitable, do not run the helper; retrieve the selected RSS item and audio with user-approved commands and paths.
 3. RSS or audio hosts may be blocked by the network. Use an already configured proxy only when the user/environment provides one. Follow redirects when fetching the feed or audio. If access remains blocked, stop and report it rather than repeatedly retrying.
 
 ## Transcribe locally
@@ -22,7 +22,7 @@ Before starting, tell the user that an 80-minute episode can take about 15–30 
 python3 scripts/transcribe.py <audio-file> <user-selected-transcript-path> [tiny|small|medium|large]
 ```
 
-The default model is `small`; `medium` can improve quality but takes longer. The script uses CPU/int8 and currently attempts to install `faster-whisper` when the import is missing. If software installation is not authorized, install it through the user's chosen environment workflow or stop; do not run the helper in that condition.
+The default model is `small`; `medium` can improve quality but takes longer. The script uses CPU/int8 and never installs `faster-whisper`; if the import is missing, install it through the user's chosen environment workflow or stop and do not run the helper. An empty transcript produces an error and no output file rather than fabricated content.
 
 Review the transcript for non-empty text, timestamps, and obvious omissions. Provide the transcript or requested summary at the user's selected location, or stdout. There is no wiki write or automatic ingestion; wiki-ingestor owns any later ingestion requested separately.
 

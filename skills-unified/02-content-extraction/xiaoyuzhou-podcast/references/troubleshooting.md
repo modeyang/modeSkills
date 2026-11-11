@@ -8,7 +8,7 @@
 | RSS item has no enclosure | Premium-only episode or non-standard feed. | Check another listed episode or ask for an official feed. Do not guess an audio URL. |
 | Audio download is tiny or looks like HTML | A redirect or error page was saved instead of audio. | Verify HTTP result, follow redirects, and check the file before transcription. Avoid repeated downloads. |
 | Transcription takes a long time | Local CPU transcription is resource-intensive; an 80-minute episode may take 15–30 minutes with `small`. | Warn before starting. Stop if the user declines. `medium` takes longer. |
-| `faster_whisper` import fails | Dependency is not available in the selected Python environment. | Follow the user's environment installation policy, or stop. The included script may attempt an automatic install. |
+| `faster_whisper` import fails | Dependency is not available in the selected Python environment. | Install it through the user's chosen environment workflow, or stop. The script never installs packages itself. |
 | Transcript is empty or inaccurate | Poor source audio, unsupported content, or model quality. | Check the audio and transcript; report limitations. Do not claim a verified transcript if output is incomplete. |
 
 ## Handling failures

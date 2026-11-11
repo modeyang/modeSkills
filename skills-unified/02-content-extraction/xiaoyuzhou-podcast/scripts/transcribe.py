@@ -53,11 +53,17 @@ def main():
         )
 
         print(f"Language detected: {info.language} | Duration: {info.duration:.1f}s")
+        lines = [
+            f"[{segment.start:.1f}s-{segment.end:.1f}s] {segment.text.strip()}\n"
+            for segment in segments
+            if segment.text and segment.text.strip()
+        ]
+        if not lines:
+            print("❌ No transcript text was produced; no output file was written.")
+            return 1
         with open(output_path, "w", encoding="utf-8") as transcript:
-            for segment in segments:
-                line = f"[{segment.start:.1f}s-{segment.end:.1f}s] {segment.text}\n"
-                transcript.write(line)
-                print(line, end="", flush=True)
+            transcript.writelines(lines)
+        print("".join(lines), end="", flush=True)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"❌ Transcription or output failed: {exc}")
         return 1

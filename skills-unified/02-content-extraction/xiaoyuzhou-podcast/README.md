@@ -16,8 +16,10 @@ Read `SKILL.md` first. Prefer a server transcript if the CLI is available and al
 
 Deliver the requested transcript or summary to the location the user selects, or to stdout. This package does not ingest into a wiki; wiki-ingestor owns any separately requested later ingestion.
 
-## Script notes
+## Scripts
 
-`fetch_episode.sh` currently writes intermediate feed, episode, and info files under `/tmp` and can replace those files on a later run. `transcribe.py` takes an explicit transcript output path; its `faster-whisper` dependency is declared in `requirements.txt`, and it reports a missing install without installing packages itself. Review these source behaviors before running scripts in a constrained environment; ticket #99 will refine the helpers.
+`fetch_episode.sh <podcast-name> [--output-dir DIR]` downloads the latest public RSS episode. Without an output directory, it creates a unique temporary directory; with one, it writes `podcast_feed.xml`, `podcast_episode.m4a`, and `podcast_episode_info.txt` there. It follows redirects and honors configured HTTP(S) proxy variables. Confirm the selected episode details before transcription.
+
+`transcribe.py <audio-file> <transcript-path> [model-size]` writes only non-empty transcript output. Its `faster-whisper` dependency is declared in `requirements.txt`; the script reports when it is missing and never installs it automatically. `fetch_xiaoyuzhou.py <episode-url>` validates a Xiaoyuzhou episode URL and prints its episode ID.
 
 No asset files are present in the source package. The included `LICENSE` preserves this repository's MIT license.
