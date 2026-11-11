@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import datasource
+import universe
 
 SCHEMA_VERSION = 1
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -46,11 +47,21 @@ def collect_codes(args):
     return list(dict.fromkeys(codes))
 
 
-def build_result(today, snapshot, codes, request):
+def build_result(today, snapshot, codes, request, assembled=None):
     as_of = dt.datetime.fromtimestamp(snapshot['timestamp'] / 1000, SHANGHAI)
     quotes = snapshot['items']
     seen = {quote.get('thscode') for quote in quotes}
-    gaps = [f'{code} 未返回竞价数据' for code in codes if code not in seen]
+    missing = [f'{code} 未返回竞价数据' for code in codes if code not in seen]
+    if assembled is None:
+        entries = [{'ticker': quote.get('ticker'), 'name': quote.get('name'),
+                    'thscode': quote.get('thscode'), 'source_roles': ['explicit']}
+                   for quote in quotes]
+        source, gaps = {'kind': 'explicit'}, missing
+    else:
+        names = {quote.get('thscode'): quote.get('name') for quote in quotes}
+        entries = [dict(row, name=row['name'] or names.get(row['thscode']))
+                   for row in assembled['universe']]
+        source, gaps = assembled['source'], assembled['gaps'] + missing
     return {
         'schema_version': SCHEMA_VERSION,
         'target_date': today.isoformat(),
@@ -59,9 +70,8 @@ def build_result(today, snapshot, codes, request):
         'data_status': snapshot['data_status'],
         'degraded': as_of.time() > AUCTION_CLOSE,
         'request': request,
-        'universe': [{'ticker': quote.get('ticker'), 'name': quote.get('name'),
-                      'thscode': quote.get('thscode'), 'source_roles': ['explicit']}
-                     for quote in quotes],
+        'universe': entries,
+        'universe_source': source,
         'quotes': quotes,
         'sector_groups': [],
         'sentiment': {},
@@ -138,8 +148,14 @@ def run(args, source=None):
         codes = collect_codes(args)
     except ValueError as exc:
         return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
+    assembled = None
     if not codes:
-        return failure('universe-unavailable', '缺少 --codes 或 --codes-file', EXIT_UNIVERSE)
+        assembled = universe.from_watchlist(today.isoformat())
+        codes = [row['thscode'] for row in assembled['universe']]
+    if not codes:
+        detail = '；'.join(assembled['gaps']) if assembled else '缺少 --codes 或 --codes-file'
+        return failure('universe-unavailable', f'未提供 --codes，且观察池不可用：{detail}',
+                       EXIT_UNIVERSE)
     request['codes'] = codes
 
     out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
@@ -163,7 +179,7 @@ def run(args, source=None):
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
             f"items={len(snapshot['items'])}, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
 
-    result = build_result(today, snapshot, codes, request)
+    result = build_result(today, snapshot, codes, request, assembled)
     try:
         written = write_artifacts(out_dir, result)
     except FileExistsError:

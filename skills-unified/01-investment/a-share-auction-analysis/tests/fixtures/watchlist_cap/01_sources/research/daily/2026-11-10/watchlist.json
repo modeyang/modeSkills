@@ -1,0 +1,46 @@
+{
+  "schema_version": "watchlist-loop-draft/1",
+  "snapshot_id": "2026-11-11-target-watchlist-cap-fixture",
+  "as_of_date": "2026-11-10",
+  "target_trade_date": "2026-11-11",
+  "scope_note": "合成 fixture：四用途去重后 18 只，用于 15 只上限截断",
+  "holdings": {
+    "use": "持仓",
+    "deidentified_security_ids": [
+      "300001", "300002", "300003", "300004",
+      "600001", "600002", "600003", "600004"
+    ]
+  },
+  "core_candidates": {
+    "use": "板块核心候选",
+    "status": "partial",
+    "items": [
+      {"code": "002001.SZ", "name": "核心一", "role": "sentiment_leader", "overlap": []},
+      {"code": "002002.SZ", "name": "核心二", "role": "sentiment_leader", "overlap": []},
+      {"code": "002003.SZ", "name": "核心三", "role": "sentiment_follower", "overlap": []},
+      {"code": "002004.SZ", "name": "核心四", "role": "sentiment_follower", "overlap": []},
+      {"code": "002005.SZ", "name": "核心五", "role": "sentiment_follower", "overlap": []},
+      {"code": "601595.SH", "name": "核心六", "role": "business_beneficiary_candidate", "overlap": []},
+      {"code": "300001.SZ", "name": "持仓一", "role": "portfolio_holding", "overlap": ["持仓"]},
+      {"code": "300002.SZ", "name": "持仓二", "role": "portfolio_holding", "overlap": ["持仓"]},
+      {"code": "600001.SH", "name": "持仓五", "role": "portfolio_holding", "overlap": ["持仓"]},
+      {"code": "600002.SH", "name": "持仓六", "role": "portfolio_holding", "overlap": ["持仓"]}
+    ]
+  },
+  "bellwether": {
+    "use": "风向标",
+    "items": [
+      {"code": "002001.SZ", "name": "核心一", "role": "最大封单", "overlap": ["核心候选"]},
+      {"code": "002578.SZ", "name": "风向标二", "role": "连板高度板", "overlap": []},
+      {"code": "002310.SZ", "name": "风向标三", "role": "最早封板时间锚", "overlap": []}
+    ]
+  },
+  "risk": {
+    "use": "风险",
+    "items": [
+      {"code": "002578.SZ", "name": "风向标二", "role": "高位背离", "overlap": ["风向标"]},
+      {"code": "000530.SZ", "name": "风险二", "role": "封板弱", "overlap": []},
+      {"code": "601188.SH", "name": "风险三", "role": "反复开板", "overlap": []}
+    ]
+  }
+}

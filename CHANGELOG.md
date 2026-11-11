@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-auction-analysis — T2 标的池自动装配（[Issue #86](https://github.com/modeyang/modeSkills/issues/86)）
+
+- **需求与实现**：没有显式代码清单时，`--today` 自动装配当日标的池：按 `target_trade_date` 字段（而非目录名）定位上一交易日闭环 `watchlist.json`，按 `holdings → core_candidates → bellwether → risk` 优先序读出四用途标的，去重后截断到 15 只。新增 `scripts/universe.py`：观察池根默认 `<INVESTRAG>/01_sources/research/daily/*/watchlist.json`，可用 `INVESTRAG_ROOT` 覆盖（无配置文件）；持仓腿只读 `holdings.deidentified_security_ids`（6 位脱敏代码），其余持仓字段一律不读取；6 位代码按前缀归一为 thscode（`6/9→.SH`、`0/3→.SZ`、`4/8→.BJ`，其中 `920xxx` 实为北交所已按 `symbol.search` 核实取 `.BJ`）；每个代码保留 `source_roles`（其出现过的全部用途，按优先序）。`scripts/auction_engine.py` 结果新增 `universe_source`（观察池路径、`target_trade_date`、`matched`、四用途计数、`unique`/`kept`/`truncated`），持仓行名称缺失时用快照名称补齐。降级路径统一写入 `gaps`：观察池缺失、目标日不匹配（含最新文件的 `target_trade_date`）、用途块 schema 冲突、缺 `items` 列表/条目缺 `code`、缺持仓块、代码无法归一、截断数量与原因；全不可用时沿用 `{"ok":false,"code":"universe-unavailable","message":...}` 信封退出 3，不伪造标的。
+- **验证**：`python3 -m unittest discover -s tests -v` 25 项通过（离线、stdlib），含四用途来源标记与优先级顺序、去重确定性、15 只上限与截断计数、代码归一（含北交所）、无法归一记缺口、观察池缺失/过期/schema 冲突/缺持仓块降级、产物无私用持仓字段断言，以及 T1 的显式 `--codes`、退出码、产物独占与时延（<2 秒）回归。真实网络实跑 2026-11-11（晚于 09:30，产物写临时目录）：1.16 秒完成，定位 `2026-11-10/watchlist.json`，四用途计数 7/9/5/5，去重 22 只、保留 15 只、截断 7 只，15 只全部取得竞价数据，产物未入库。
+- **限制**：本切片只做标的池装配与归一，持仓腿仍取自观察池脱敏 ID，未接入 `portfolio_publication` 发布域与 `latest_holdings` 回退（T3）；衍生指标（T4）、产物渲染契约与污染/降级门（T5）、Feishu 送达（T6）未包含；`quotes` 保持上游返回顺序，最终展示排序由 T5 决定；6 位代码归一为静态前缀映射，未做在线 symbol 校验。
+
 ### a-share-auction-analysis — T1 端到端骨架（[Issue #85](https://github.com/modeyang/modeSkills/issues/85)）
 
 - **需求与实现**：新建技能目录 `skills-unified/01-investment/a-share-auction-analysis/`，提供单命令 `--today --codes <list|file>` 的垂直路径：`market calendar` 交易日门 → `market auction-snapshot --stage final` → 写入目标日目录的 `auction.json` / `auction.md`（默认 `user-data/<日期>/`）。`scripts/datasource.py` 是唯一外呼边界，`HithinkSource` 与 `FixtureSource` 实现同一协议，并在边界按白名单裁剪字段、丢弃 `last_price`/`open_price` 等连续竞价字段；`scripts/auction_engine.py` 负责门禁、结果字典（`schema_version`/`target_date`/`as_of`/`stage`/`data_status`/`degraded`/`request`/`universe`/`quotes`/`gaps` 等契约键）与产物落盘。退出码沿用架构契约：2 非交易日、3 输入不可用、4 上游不可用、5 产物已存在。
