@@ -7,6 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_qoder_is_a_default_native_root():
+    from agent_archive.native_adapter import DEFAULT_NATIVE_ROOTS
+    assert DEFAULT_NATIVE_ROOTS['qoder'] == '~/.qoder/projects'
+
+
 def run(tmp_path, root, *flags):
     env = {**os.environ, 'PYTHONPATH': str(ROOT / 'scripts'), 'PYTHONDONTWRITEBYTECODE': '1'}
     return subprocess.run([sys.executable, '-m', 'agent_archive.cli', '--date', '2026-10-26',
@@ -86,6 +91,34 @@ def test_unknown_payload_is_not_fabricated(tmp_path):
     manifest = json.loads(result.stdout)['manifest']
     assert manifest['summary']['records'] == 0
     assert manifest['coverage']['layers']['native']['sources']['grokbot']['unknown_entries'] == 1
+
+
+def test_grokbot_realistic_nested_entry_kinds(tmp_path):
+    root = tmp_path / 'sand-client-persistence'
+    root.mkdir()
+    entries = [
+        {'kind': 'send-message', 'message': {'type': 'user', 'timestampMs': 1792944000000,
+         'content': [{'type': 'text', 'text': 'nested prompt'}, {'type': 'text', 'text': 'Bearer abcdefghijk'}]}},
+        {'kind': 'send-message', 'message': {'type': 'assistant', 'timestampMs': 1792944001000,
+         'content': [{'type': 'text', 'text': 'nested answer'}]}},
+        {'kind': 'event', 'event': 'automation-changed', 'timestampMs': 1792944002000},
+        {'kind': 'user-attachment', 'timestampMs': 1792944003000,
+         'name': 'receipt.png', 'mimeType': 'image/png', 'id': 'attachment-1', 'data': 'PRIVATE_BINARY'},
+    ]
+    (root / 'realistic.blob').write_text(json.dumps({'value': {'entries': entries}}))
+    result = run(tmp_path, root, '--dry-run')
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(result.stdout)['manifest']
+    assert manifest['summary']['records'] == 4
+    source = manifest['coverage']['layers']['native']['sources']['grokbot']
+    assert source['unknown_entries'] == 0
+    assert source['unassignable_timestamp_count'] == 0
+    result = run(tmp_path, root)
+    entry = next(item for item in json.loads(result.stdout)['manifest']['files'] if item['source'] == 'grokbot')
+    text = (tmp_path / 'out' / '2026-10-26' / entry['path']).read_text()
+    assert all(value in text for value in ('nested prompt', 'nested answer', 'automation-changed', 'receipt.png'))
+    assert 'PRIVATE_BINARY' not in text
+    assert 'Bearer [REDACTED]' in text
 
 
 def test_grokbot_escaping_blob_is_reported_as_gap(tmp_path):

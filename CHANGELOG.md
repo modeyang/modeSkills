@@ -21,6 +21,14 @@
 - **验证**：registry validate 0 errors、0 warnings；lock check 0 diff；project/modeskills profile 解析成功，选中 6 个技能、6003 tokens，不含 project-flow；技能结构检查与 9 项单元测试通过；harness 44 项测试通过。默认 deploy plan 0 冲突；另用临时、只含 project-flow 的 profile 做定向部署 dry-run，结果 0 冲突、目标为 `~/.agents/skills/project-flow`，未写入目标。
 - **限制**：未执行部署；TechAlpha 兼容迁移由 #105 处理。全量 project/modeskills 部署计划仍有两个既有 unmanaged-symlink 冲突；定向 dry-run 只验证该技能路径，且计划会列出其他未选中技能的移除动作，因此不能直接 apply。
 
+### agent-archive — 修复 Grok Bot 实际条目覆盖与启用默认 Qoder（[Issue #68](https://github.com/modeyang/modeSkills/issues/68)）
+
+- **需求与实现**：支持 Grok Bot `send-message` 的嵌套 message 与富文本片段、保留 `event` 和 `user-attachment` 元数据；将 `~/.qoder/projects` 纳入默认原生根。同步更新 README、SKILL.md 和脱敏合成 fixture。
+- **验证**：`PYTHONPATH=. uv run pytest tests -q` 36 项通过。2026-11-08 本机真实数据 dry-run 记录 **63 条** Grok Bot 记录（基线 22），`unknown_entries` 从全库基线 669 降为 0；`unparseable_blobs` 14（旧基线 15），无时间戳记录 0。重跑只解析数据并打印聚合计数，没有写出归档文件或会话内容。默认 Qoder 根随本次命令及单测核实。
+- **限制**：14 个无法解析的 blob 仍作为缺口；本次不记录真实对话内容或本机源路径。
+- **PR 治理门修复**：检查发现 `main` 基线的 `control-plane/skills.lock.json` 已落后于当前 registry 与 `agent/global` profile；PR 未修改这两个源文件。按当前源状态重建锁文件，只同步 `control-plane/skills.lock.json`，并记录于本日志。
+- **追加验证与交付文件**：`registry validate` 0 errors / 0 warnings；`lock check` 0 diff；`profile resolve agent/global` 6 项、4713/8000 tokens 且无 dropped 项；skill-harness unittest 43 项通过。追加交付路径为 `control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### 文档 — 归档复盘闭环设计与 FinAgent 迁移计划
 
 - **需求与实现**：纳入 repo-wide retrospective closed-loop 项目文档（README、架构、路线图、数据契约），并在 `AGENTS.md` 建立 handoff 索引；保留 FinAgent Monitor 迁移计划作为历史计划文档。迁移计划中的本机绝对路径已替换为 `$HOME`，不发布用户名与机器目录。

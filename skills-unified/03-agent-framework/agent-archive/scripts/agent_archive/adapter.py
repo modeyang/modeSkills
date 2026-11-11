@@ -190,50 +190,77 @@ class GrokBotAdapter(ArchiveAdapter):
                 if not isinstance(entry, dict):
                     info['unknown_entries'] += 1
                     continue
-                role = entry.get('role')
-                if entry.get('type') in ('scheduled_routine', 'routine'):
+                kind = entry.get('kind') or entry.get('type')
+                message = entry.get('message')
+                if not isinstance(message, dict):
+                    message = {}
+                role = entry.get('role') or message.get('type')
+                if kind in ('scheduled_routine', 'routine'):
                     role = 'scheduled_routine'
-                if role not in ('user', 'assistant', 'scheduled_routine'):
+                elif kind == 'event':
+                    role = 'event'
+                elif kind == 'user-attachment':
+                    role = 'attachment'
+                elif kind == 'send-message':
+                    role = 'send-message'
+                if role not in ('user', 'assistant', 'scheduled_routine', 'event', 'attachment', 'send-message'):
                     info['unknown_entries'] += 1
                     continue
+                milliseconds = message.get('timestampMs', entry.get('timestampMs'))
+                if isinstance(milliseconds, bool) or not isinstance(milliseconds, (int, float)):
+                    info['unassignable_timestamp_count'] += 1
+                    continue
                 try:
-                    milliseconds = entry['timestampMs']
-                    if isinstance(milliseconds, bool) or not isinstance(milliseconds, (int, float)):
-                        raise ValueError('invalid timestamp')
                     timestamp = datetime.fromtimestamp(milliseconds / 1000, ZoneInfo('UTC'))
-                except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                except (ValueError, OverflowError, OSError):
                     info['unassignable_timestamp_count'] += 1
                     continue
                 if not start <= timestamp < end:
                     continue
-                text = entry.get('text', entry.get('content'))
-                if text is None and isinstance(entry.get('attachments'), list) and entry['attachments']:
-                    text = ''
-                if not isinstance(text, str):
+
+                content = message.get('content', entry.get('text', entry.get('content', '')))
+                def text_parts(value):
+                    if isinstance(value, str):
+                        return [value]
+                    if isinstance(value, list):
+                        return [part for item in value for part in text_parts(item)]
+                    if isinstance(value, dict):
+                        text = value.get('text')
+                        if isinstance(text, str):
+                            return [text]
+                        return [part for key in ('content', 'children')
+                                for part in text_parts(value.get(key))]
+                    return []
+                text = '\n'.join(part for part in text_parts(content) if part)
+                attachment_data = entry.get('attachments', [])
+                if kind == 'user-attachment':
+                    attachment_data = [entry]
+                elif not attachment_data and isinstance(content, list):
+                    attachment_data = [part for part in content if isinstance(part, dict)]
+                if not isinstance(attachment_data, list):
                     info['unknown_entries'] += 1
-                    continue
-                attachments = entry.get('attachments', [])
-                if not isinstance(attachments, list):
-                    info['unknown_entries'] += 1
-                    attachments = []
+                    attachment_data = []
                 metadata = []
-                for attachment in attachments:
+                for attachment in attachment_data:
                     if isinstance(attachment, dict):
                         reference = {k: v for k, v in attachment.items()
-                                         if k in ('name', 'filename', 'mimeType', 'contentType', 'url', 'id', 'size')
-                                         and isinstance(v, (str, int, float))
-                                         and not (isinstance(v, str) and v.lower().startswith('data:'))}
+                                     if k in ('name', 'filename', 'file_name', 'alt',
+                                              'mimeType', 'contentType', 'url', 'id', 'size', 'type')
+                                     and isinstance(v, (str, int, float))
+                                     and not (isinstance(v, str) and v.lower().startswith('data:'))}
                         if reference:
                             metadata.append(reference)
-                        else:
-                            info['unknown_entries'] += 1
                     else:
                         info['unknown_entries'] += 1
-                if not text and not metadata:
+                if role == 'event':
+                    text = text or json.dumps({k: v for k, v in entry.items() if k != 'message'}, ensure_ascii=False)
+                elif role == 'send-message' and not text and entry.get('widgetSkipped'):
+                    text = 'widget skipped: ' + json.dumps({'message_type': message.get('type')}, ensure_ascii=False)
+                if metadata:
+                    text += ('\n' if text else '') + 'Attachments: ' + json.dumps(metadata, ensure_ascii=False)
+                if not text:
                     info['unknown_entries'] += 1
                     continue
-                if metadata:
-                    text += '\nAttachments: ' + json.dumps(metadata, ensure_ascii=False)
                 records.append({
                     'evidence_id': f'{blob.name}:{ordinal}', 'source_id': 'grokbot',
                     'conversation_id': blob.name, 'project': '', 'role': role,
