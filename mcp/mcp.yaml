@@ -1,0 +1,20 @@
+mcpServers:
+  rea:
+    command: npx
+    args:
+      - -y
+      - "@earendil-works/rea-mcp"
+    description: 统一本地网关与分析工具代理
+
+  wisburg:
+    command: uvx
+    args:
+      - wisburg-mcp
+    description: 智堡投研与宏观研报检索服务
+
+  qmt-bridge:
+    command: python3
+    args:
+      - -m
+      - qmt_bridge.server
+    description: miniQMT 本地柜台桥接服务 (只读行情与账户快照)
