@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### teamai — T2 规则、MCP 与经验资产基建（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #114](https://github.com/modeyang/modeSkills/issues/114)）
+
+- **需求**：为 modeSkills 建立一等公民资产目录，纳入 A 股交易风控与时点一致性规则（`rules/`）、统一 MCP 服务端点（`mcp/`）以及经验沉淀（`learnings/`），实现能力维度升维。
+- **实现**：新增 `rules/a-share-trading.md`、`rules/point-in-time.md`、`rules/agent-boundaries.md`；新增 `mcp/mcp.yaml`（统一声明 rea、wisburg、qmt-bridge）；新增 `learnings/rate-limit-backoff.md`、`learnings/portfolio-sync-integrity.md`；新增 `tests/skill_harness/test_teamai_assets.py`。
+- **验证**：`python3 tests/skill_harness/test_teamai_assets.py` 3 项测试通过；`registry validate` 0 错误 0 警告，`lock check` 0 差异。
+- **交付文件**：`rules/*.md`、`mcp/mcp.yaml`、`learnings/*.md`、`tests/skill_harness/test_teamai_assets.py`、`CHANGELOG.md`。
+
 ### teamai — T1 基础清单与双轨技能映射（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #113](https://github.com/modeyang/modeSkills/issues/113)）
 
 - **需求**：为 modeSkills 引入 TeamAI 架构标准，在不破坏现有 `skills-unified/` 目录组织与现有单元测试的前提下，建立合法的根清单 `teamai.yaml` 与双轨 `skills/` 映射。
