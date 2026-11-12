@@ -29,6 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def print_migration_banner(apply: bool) -> None:
     mode = "apply" if apply else "plan"
+    print("⚠️  DEPRECATION NOTICE: `deploy_skills.py` is deprecated. Use TeamAI (`teamai init / teamai pull`) instead.")
     print("ℹ️  `deploy_skills.py` is now a compatibility wrapper for the skill harness.")
     print(f"ℹ️  Delegating to: {sys.executable} scripts/skill_harness.py deploy {mode}")
     print(f"ℹ️  Direct dry-run: {sys.executable} scripts/skill_harness.py deploy plan")

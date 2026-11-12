@@ -4,6 +4,10 @@ repo: https://github.com/modeyang/modeSkills.git
 provider: github
 submodules: false
 
+scripts:
+  postPull:
+    path: scripts/post-pull.mjs
+
 roles:
   trader:
     description: 盘口微观感知、竞价博弈、持仓对账与日内执行

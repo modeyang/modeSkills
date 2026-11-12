@@ -20,18 +20,31 @@ modeSkills/
 
 ## 🚀 快速开始
 
-### 1. 控制平面部署
+### 1. TeamAI 原生分发（推荐）
 
-`deploy_skills.py` 现在只保留为兼容入口，实际部署由 `scripts/skill_harness.py` 控制。
+本仓库已原生接入 **TeamAI** 架构标准，实现多智能体（Claude Code, Codex, Pi, Cursor, OpenClaw 等）的无缝分发：
+
+```bash
+# 全局模式（安装至 ~/.agents/skills 等用户级目录）
+teamai init https://github.com/modeyang/modeSkills.git --scope user
+
+# 按角色定制初始化（如交易员角色）
+teamai init https://github.com/modeyang/modeSkills.git --role trader
+
+# 会话启动时自动静默拉取更新
+teamai pull
+```
+
+### 2. 控制平面与 CI 校验 (Legacy Compatibility)
+
+`deploy_skills.py` 现作为兼容层保留，实际部署推荐使用 TeamAI，CI 门禁由 `scripts/skill_harness.py` 执行。
 
 常用命令：
 
 ```bash
-python3 deploy_skills.py
-python3 deploy_skills.py --apply
 python3 scripts/skill_harness.py registry validate
 python3 scripts/skill_harness.py lock check
-python3 scripts/skill_harness.py deploy plan --target codex-project
+python3 deploy_skills.py  # 提示废弃并执行 dry-run
 ```
 
 说明：
