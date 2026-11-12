@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### agent-contract-architect — T3 注册与治理（[Issue #95](https://github.com/modeyang/modeSkills/issues/95)、[#106](https://github.com/modeyang/modeSkills/issues/106)、[#107](https://github.com/modeyang/modeSkills/issues/107)、[#108](https://github.com/modeyang/modeSkills/issues/108)、[PR #110](https://github.com/modeyang/modeSkills/pull/110)）
+
+- **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；加入 agent/global，保持按需加载，不加入项目 profile。scaffold 要求显式输出目录并校验安全名称，技能目录忽略 contracts；评测及生成探针拒绝无效输入并区分错误与翻转；补充 TechAlpha 版权及上游提交溯源，保留 Wiki 独立来源说明。刷新锁文件并增加注册、部署计划和行为测试。
+- **验证与限制**：聚焦 harness 测试 3 项、完整 harness 测试 46 项及技能自身离线测试 8 项通过；registry validate 无错误或警告，lock check 无差异，global profile 5032/8000 tokens，project/modeskills profile resolve 与部署 dry-run 成功。项目 profile 原有三个未注册项 `mode/mx-finsearch`、`mode/mx-macrodata`、`mode/mx-stockpick` 仍被丢弃；未实际部署或验证跨 harness 编排。
+- **并入 main 冲突解决**：先后合入 #111 project-flow、#97 agent-archive 与 #109 xiaoyuzhou-podcast。CHANGELOG 保留双方条目；`registry.json` 按分类顺序保留三条新登记（播客在 `02-content-extraction` 组尾部，`agent-contract-architect` 在 `03-agent-framework` 组前）；锁文件每次从当前 registry 重建而非手工拼接。同时移除注册测试对未声明的 PyYAML 依赖，改用手写 frontmatter 解析（支持 `>` 折叠块），使套件在仅有标准库的 Python 3.9 下也可运行。最终复验：完整 harness 47 项通过，agent-contract-architect 8 项、project-flow 10 项、xiaoyuzhou-podcast 15 项通过；registry validate 0 错误 0 警告，lock check 无差异，global profile 5047/8000 tokens，`agent/xiaoyuzhou-podcast` profile 8 项解析成功，部署 dry-run 0 冲突且包含该技能。
+
 ### 小宇宙播客 — 复核修复与显式 opt-in profile
 
 - **需求与实现**：指定 episode ID 时只接受 RSS `guid`、`link` 或 enclosure URL 可识别该 ID 的条目；未命中即失败，不回退到最新项。对 fetch 输出及中间文件预检并拒绝已存在路径；转录在加载模型前拒绝现存输出，并以独占创建防止竞态覆盖。补充离线匹配/无匹配、覆盖保护与转录竞态测试；CI path filter 和套件运行纳入本包。新增 `agent/xiaoyuzhou-podcast`，继承 `agent/global` 并显式包含该技能，所有默认 profile 不变。

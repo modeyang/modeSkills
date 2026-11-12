@@ -354,6 +354,31 @@
       "risk_level": "low"
     },
     {
+      "id": "mode/agent-contract-architect",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "agent-contract-architect",
+        "skill_name": "agent-contract-architect"
+      },
+      "description": "Design agent capability contracts, audit architecture and compare evaluation results.",
+      "tags": [
+        "agent-architecture",
+        "machine-contract",
+        "evaluation"
+      ],
+      "risk_level": "low",
+      "metadata_hash": "sha256:d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
+      "source": {
+        "path": "skills-unified/03-agent-framework/agent-contract-architect",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0"
+    },
+    {
       "id": "mode/agent-archive",
       "kind": "skill",
       "load_policy": "on_demand",
