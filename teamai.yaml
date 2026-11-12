@@ -1,0 +1,10 @@
+team: mode-team
+description: Mode Skills & Agent Infrastructure
+repo: https://github.com/modeyang/modeSkills.git
+provider: github
+submodules: false
+sharing:
+  docs:
+    localDir: ./docs
+  env:
+    injectShellProfile: true
