@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### teamai — T4 postPull 钩子与部署脚本废弃（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #116](https://github.com/modeyang/modeSkills/issues/116)）
+
+- **需求**：接入 TeamAI `postPull` 自动化钩子，在拉取资源后自检本地环境与注册表可用性；将原部署入口 `deploy_skills.py` 标注废弃并引导至 `teamai init / pull`；更新文档。
+- **实现**：新增 `scripts/post-pull.mjs`，在 `teamai.yaml` 中配置 `scripts.postPull`；修改 `deploy_skills.py` 打印清晰废弃提示；更新 `README.md` 强调 TeamAI 原生分发；新增 `tests/skill_harness/test_teamai_post_pull.py` 覆盖钩子执行、清单声明与废弃提示。
+- **验证**：`python3 tests/skill_harness/test_teamai_post_pull.py` 3 项测试通过；完整 4 组 TeamAI 测试 12 项全过；`registry validate` 0 错误 0 警告，`lock check` 0 差异。
+- **交付文件**：`scripts/post-pull.mjs`、`teamai.yaml`、`deploy_skills.py`、`README.md`、`tests/skill_harness/test_teamai_post_pull.py`、`CHANGELOG.md`。
+
 ### teamai — T3 基于角色的命名空间分发（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #115](https://github.com/modeyang/modeSkills/issues/115)）
 
 - **需求**：在 `teamai.yaml` 中落地四大约束角色（`trader`, `researcher`, `collector`, `developer`），每个角色明确限定技能与风控规则白名单，防止上下文污染与工具路由混乱。
