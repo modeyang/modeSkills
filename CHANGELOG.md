@@ -4,6 +4,14 @@
 
 ## 未发布
 
+### teamai — T1 基础清单与双轨技能映射（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #113](https://github.com/modeyang/modeSkills/issues/113)）
+
+- **需求**：为 modeSkills 引入 TeamAI 架构标准，在不破坏现有 `skills-unified/` 目录组织与现有单元测试的前提下，建立合法的根清单 `teamai.yaml` 与双轨 `skills/` 映射。
+- **实现**：根目录新增 `teamai.yaml` 声明团队元数据与分发设置；新建根目录 `skills/` 相对软链接平铺映射至 `skills-unified/*/*` 25 个独立技能；新增 `tests/skill_harness/test_teamai_manifest.py` 覆盖清单语法与双轨软链接的真实解析。
+- **验证**：`python3 tests/skill_harness/test_teamai_manifest.py` 2 项通过；完整 harness 测试 49 项通过；`registry validate` 0 错误 0 警告，`lock check` 0 差异。
+- **交付文件**：`teamai.yaml`、`skills/`（25 个相对软链接）、`tests/skill_harness/test_teamai_manifest.py`、`CHANGELOG.md`。
+
+
 ### a-share-auction-analysis — 09:26 实跑修复（[Issue #83](https://github.com/modeyang/modeSkills/issues/83)、[PR #92](https://github.com/modeyang/modeSkills/pull/92)）
 
 - **需求**：2026-11-12 09:26 真实定时运行暴露三处问题：上游 09:25 撮合后 `auction_phase='matched'` 被时序门禁当成非终态而退出 5；持仓腿只按目标日精确快照读取，且持仓代码未并入竞价请求，导致 5 只持仓全部报「无竞价数据」；观察池的方向级条目 `sector-白酒` 被记成「代码无法归一」。本次为已合并技能的实跑修复，无独立 Issue。
