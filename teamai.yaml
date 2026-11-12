@@ -3,6 +3,47 @@ description: Mode Skills & Agent Infrastructure
 repo: https://github.com/modeyang/modeSkills.git
 provider: github
 submodules: false
+
+roles:
+  trader:
+    description: 盘口微观感知、竞价博弈、持仓对账与日内执行
+    skills:
+      - a-share-auction-analysis
+      - portfolio-sync
+      - invest-review
+    rules:
+      - rules/a-share-trading.md
+      - rules/agent-boundaries.md
+
+  researcher:
+    description: 赛道研究、产业链推演、财务与个股深度调研
+    skills:
+      - quant-stock-selection
+      - to-ontology
+      - a-share-stock-dossier
+      - investment-deep-research
+    rules:
+      - rules/point-in-time.md
+      - rules/agent-boundaries.md
+
+  collector:
+    description: 离线新闻快讯、微信公众号与外部研报异步采集
+    skills:
+      - news-aggregator-skill
+      - wechat-article-search
+      - jina-reader
+    rules:
+      - rules/agent-boundaries.md
+
+  developer:
+    description: 跨仓契约维护、工作树隔离交付与系统工程
+    skills:
+      - git-task-sync
+      - agent-contract-architect
+      - project-flow
+    rules:
+      - rules/agent-boundaries.md
+
 sharing:
   docs:
     localDir: ./docs

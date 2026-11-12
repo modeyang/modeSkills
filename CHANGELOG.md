@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### teamai — T3 基于角色的命名空间分发（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #115](https://github.com/modeyang/modeSkills/issues/115)）
+
+- **需求**：在 `teamai.yaml` 中落地四大约束角色（`trader`, `researcher`, `collector`, `developer`），每个角色明确限定技能与风控规则白名单，防止上下文污染与工具路由混乱。
+- **实现**：`teamai.yaml` 声明四大角色配置，分别映射交易闭环、投研分析、离线采集与系统工程技能集合；新增 `tests/skill_harness/test_teamai_roles.py` 覆盖角色声明完整性、技能/规则存在性及职责隔离断言。
+- **验证**：`python3 tests/skill_harness/test_teamai_roles.py` 4 项测试通过；`registry validate` 0 错误 0 警告，`lock check` 0 差异。
+- **交付文件**：`teamai.yaml`、`tests/skill_harness/test_teamai_roles.py`、`CHANGELOG.md`。
+
 ### teamai — T2 规则、MCP 与经验资产基建（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #114](https://github.com/modeyang/modeSkills/issues/114)）
 
 - **需求**：为 modeSkills 建立一等公民资产目录，纳入 A 股交易风控与时点一致性规则（`rules/`）、统一 MCP 服务端点（`mcp/`）以及经验沉淀（`learnings/`），实现能力维度升维。
