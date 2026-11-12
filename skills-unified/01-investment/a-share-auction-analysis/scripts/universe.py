@@ -17,6 +17,8 @@ PURPOSES = ('holdings', 'core_candidates', 'bellwether', 'risk')
 PREFIXES = (('920', 'BJ'), ('9', 'SH'), ('6', 'SH'), ('0', 'SZ'), ('3', 'SZ'),
             ('4', 'BJ'), ('8', 'BJ'))
 CAP = 15
+# 方向级条目（无个股代码，如 'sector-白酒'）是观察池声明的合法输入，不是坏代码。
+SECTOR_PREFIX = 'sector-'
 
 
 def root():
@@ -37,6 +39,16 @@ def normalize(value):
         if ticker.startswith(prefix):
             return f'{ticker}.{exchange}', ticker
     return None
+
+
+def direction_label(value):
+    """'sector-白酒' -> '白酒'（方向级，无个股）；其他值返回 None。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text[:len(SECTOR_PREFIX)].lower() != SECTOR_PREFIX:
+        return None
+    return text[len(SECTOR_PREFIX):].strip() or None
 
 
 def find_watchlist(target_date, base=None):
@@ -121,6 +133,11 @@ def assemble(data, gaps):
         for raw, name, direction, role in rows:
             normalized = normalize(raw)
             if normalized is None:
+                label = direction_label(raw)
+                if label:
+                    gaps.append(f'方向级条目未纳入竞价（无个股代码，缺板块行情口径）: '
+                                f'{label} (用途 {purpose})')
+                    continue
                 gaps.append(f'代码无法归一: {raw!r} (用途 {purpose})')
                 continue
             thscode, ticker = normalized

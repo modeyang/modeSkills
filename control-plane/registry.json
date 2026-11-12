@@ -27,7 +27,7 @@
         "display_name": "a-share-auction-analysis",
         "skill_name": "a-share-auction-analysis"
       },
-      "metadata_hash": "sha256:90658265d38d99f33c48e7d6baa3a30fc6fb974878523b8892724a203ee7a127",
+      "metadata_hash": "sha256:a28337310feea26c34eef9c0a3fbbb728e6d82f5dc9c5f6be09d390a4282574f",
       "source": {
         "path": "skills-unified/01-investment/a-share-auction-analysis/SKILL.md",
         "type": "local"

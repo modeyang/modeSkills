@@ -1,7 +1,8 @@
 """Holdings leg: ordered local readers, each masked to 6-digit codes at its boundary.
 
-Order: portfolio-sync's documented JSON read surface -> the latest_holdings
-snapshot under INVESTRAG_ROOT -> the watchlist holdings ids already assembled by
+Order: portfolio-sync's documented JSON read surface (exact date, else the
+latest snapshot not after the target day) -> the latest_holdings snapshot under
+INVESTRAG_ROOT -> the watchlist holdings ids already assembled by
 the universe. Ledger internals and Supabase credentials are never touched, and
 coverage is always reported as "unknown".
 """
@@ -15,6 +16,7 @@ import universe
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 COLLECTOR = SKILL_DIR.parent / 'portfolio-sync' / 'scripts' / 'portfolio_collector.py'
+LATEST = SKILL_DIR.parent / 'portfolio-sync' / 'scripts' / 'get_latest_holdings.py'
 DAILY = Path('01_sources/research/daily')
 TIMEOUT_SECONDS = 5
 METRICS = ('auction_pct', 'auction_volume_ratio')
@@ -101,6 +103,38 @@ def from_portfolio_sync(target):
     return entries, evidence
 
 
+def from_portfolio_latest(target):
+    """最近一份 <= 目标日的快照：盘前用的就是上一交易日收盘持仓。"""
+    if not LATEST.is_file():
+        raise HoldingsError(f'portfolio-sync 缺少 latest 读取器: {LATEST}')
+    try:
+        completed = _run([sys.executable, str(LATEST)])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HoldingsError(f'portfolio-sync latest 调用失败: {type(exc).__name__}') from None
+    if completed.returncode != 0:
+        raise HoldingsError(f'portfolio-sync latest 退出码 {completed.returncode}')
+    try:
+        payload = json.loads(completed.stdout)
+    except (TypeError, ValueError):
+        raise HoldingsError('portfolio-sync latest 输出不是 JSON') from None
+    if not isinstance(payload, dict):
+        raise HoldingsError('portfolio-sync latest 输出结构不符合契约')
+    date = payload.get('date')
+    if not isinstance(date, str) or date > target:
+        raise HoldingsError(f'portfolio-sync 无 <= {target} 的持仓快照')
+    entries = _dedupe(mask_positions(payload.get('positions')))
+    if not entries:
+        raise HoldingsError('portfolio-sync latest 快照无可识别证券代码')
+    evidence = {
+        'status': _scalar(payload.get('status')),
+        'date': date,
+        'matches_target': date == target,
+        'source_time': _scalar(payload.get('source_time')),
+        'source': _scalar(payload.get('source')),
+    }
+    return entries, evidence
+
+
 def from_latest_holdings(target):
     """<INVESTRAG_ROOT>/01_sources/research/daily/latest_holdings.json, masked on read."""
     path = universe.root() / DAILY / 'latest_holdings.json'
@@ -146,11 +180,12 @@ def read(target, assembled=None, allow_subprocess=True):
     """First reader that answers wins; every failure is a gap, never an exception."""
     gaps = []
     readers = [('portfolio-sync', from_portfolio_sync),
+               ('portfolio-sync-latest', from_portfolio_latest),
                ('latest_holdings', from_latest_holdings)]
     if assembled is not None:
         readers.append(('watchlist', lambda target: from_watchlist(target, assembled)))
     for kind, reader in readers:
-        if kind == 'portfolio-sync' and not allow_subprocess:
+        if kind.startswith('portfolio-sync') and not allow_subprocess:
             continue
         try:
             entries, evidence = reader(target)
@@ -169,9 +204,12 @@ def _stats(values):
             'median': statistics.median(values), 'max': max(values)}
 
 
-def analyze(target, quotes, assembled=None, allow_subprocess=True):
+def analyze(target, quotes, assembled=None, allow_subprocess=True, preloaded=None):
     """Build the holdings_note block: masked codes plus auction distribution."""
-    entries, evidence, kind, gaps = read(target, assembled, allow_subprocess)
+    if preloaded is not None:
+        entries, evidence, kind, gaps = preloaded
+    else:
+        entries, evidence, kind, gaps = read(target, assembled, allow_subprocess)
     by_code = {quote.get('thscode'): quote for quote in quotes}
     series = {metric: [] for metric in METRICS}
     missing = []

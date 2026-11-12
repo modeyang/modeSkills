@@ -29,7 +29,7 @@
 | `ladder`（`benchmark` 内） | 对象或 `null` | **前一交易日连板高度与首板/连板延续代理**，同样 `role: context_only`、`calibration: none`。来自 `special limit-up-ladder`（30 日窗口，按 `date` 取前一交易日）：`max_board_num`（梯队最高板数，即连板高度）、`tier_counts`（`two_board`…`seven_over` 各档计数）、`entry_count`、`continuation = {observed, sealed, rate}`（`seal_nextday` 为 `true` 的占比；当日该项为 `null`，因此只统计已观测的布尔值）。日期不存在、梯队为空、`seal_nextday` 全为 `null` → 写缺口并把对应字段留 `null`，**绝不填 0**。 |
 | `recheck_anchors` | 数组 | 09:35 复核清单，模板串，属人工核验条件。 |
 | `holdings_note` | 对象 | 持仓联动，只落脱敏代码与竞价分布；未启用（显式 `--codes`）时为 `{}`。 |
-| `gaps` | 字符串数组 | **缺口清单**：本次运行缺什么、哪一步退化了。每条都是可读的一句话，不是错误码。没有任何缺口时为 `[]`，不要写成"一切正常"之类的结论。 |
+| `gaps` | 字符串数组 | **缺口清单**：本次运行缺什么、哪一步退化了。每条都是可读的一句话，不是错误码。没有任何缺口时为 `[]`，不要写成"一切正常"之类的结论。观察池里的**方向级条目**用 `code: "sector-<名称>"` 声明（无个股代码），不属于"代码无法归一"，按覆盖缺口记一条"方向级条目未纳入竞价"。 |
 | `timing` | 对象 | 引擎数据阶段的实际耗时，始终存在：`elapsed_ms`（整数，从运行开始到门禁前）、`budget_ms`（当前预算 `1500`）、`budget_status`（`ok`/`over`，由前两者推导，校验器会重算比对）。`elapsed_ms > budget_ms` 时 `budget_status` 为 `over`，并在 `gaps` 中追加一条"时延超预算"，**如实报告超时，不重试、不声称在预算内**。飞书投递属网络 I/O，不在这个 1.5 秒预算内，受 SKILL.md 的 10 秒总预算约束。 |
 | `delivery` | 对象 | T6 投递结果，始终存在且恰好七个键：`status`（`disabled`/`sent`/`skipped`/`failed`）、`reason`（`already-delivered`、`send-failed`、`send-unverified`、`verify-failed`、`list-unverifiable`、`privacy-refused`、`message-too-long`、`receipt-unwritten`、`cli-unavailable`，或 `null`）、`detail`、`idempotency_key`、`artifact_digest`、`contract_version`、`verified`。`disabled` 表示本次未请求投递（默认），此时后三个标识为 `null`、`verified` 为 `false`；`sent` 必须 `verified: true`（已回读到消息）。`reason` 只在 `skipped`/`failed` 时出现。该键不参与幂等键计算。 |
 

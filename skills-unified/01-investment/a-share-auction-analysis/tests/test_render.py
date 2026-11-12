@@ -337,6 +337,11 @@ class TimingGateTest(unittest.TestCase):
             render.gate_timing(snapshot(auction_phase='continuous'), dt.date(2026, 11, 11))
         self.assertIn('continuous', caught.exception.message)
 
+    def test_matched_phase_is_final(self):
+        # 上游 09:25 撮合完成后报 'matched'，09:30 才转 'closed'。
+        as_of = render.gate_timing(snapshot(auction_phase='matched'), dt.date(2026, 11, 11))
+        self.assertEqual(as_of.date(), dt.date(2026, 11, 11))
+
     def test_missing_timestamp_is_refused(self):
         with self.assertRaises(render.ContractError) as caught:
             render.gate_timing({'data_status': 'final'}, dt.date(2026, 11, 11))

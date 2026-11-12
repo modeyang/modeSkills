@@ -211,6 +211,41 @@ class LatestHoldingsReaderTest(unittest.TestCase):
         self.assertEqual(evidence['date'], '2026-11-10')
 
 
+class PortfolioLatestReaderTest(unittest.TestCase):
+    """盘前用的是上一交易日收盘快照，不能要求快照日等于目标日。"""
+
+    PAYLOAD = {'status': 'observed', 'date': '2026-11-10',
+               'source_time': '2026-11-10T07:46:24+00:00',
+               'source': 'portfolio_sync_sqlite',
+               'positions': [{'code': '600519', 'name': '贵州茅台',
+                              'quantity': 100, 'cost': 1234.5}]}
+
+    def read_with(self, payload, target=RECORDED_DAY):
+        original = holdings._run
+        holdings._run = fake_run(json.dumps(payload))
+        try:
+            return holdings.from_portfolio_latest(target)
+        finally:
+            holdings._run = original
+
+    def test_previous_close_snapshot_is_used_and_dated(self):
+        entries, evidence = self.read_with(self.PAYLOAD)
+        self.assertEqual([row['thscode'] for row in entries], ['600519.SH'])
+        self.assertEqual(evidence['date'], '2026-11-10')
+        self.assertFalse(evidence['matches_target'])
+        self.assertNotIn('quantity', json.dumps([entries, evidence]))
+
+    def test_snapshot_after_target_day_is_refused(self):
+        payload = dict(self.PAYLOAD, date='2026-11-12')
+        with self.assertRaises(holdings.HoldingsError):
+            self.read_with(payload)
+
+    def test_missing_date_is_refused(self):
+        payload = {key: value for key, value in self.PAYLOAD.items() if key != 'date'}
+        with self.assertRaises(holdings.HoldingsError):
+            self.read_with(payload)
+
+
 class WatchlistReaderTest(unittest.TestCase):
     def test_assembled_holdings_ids_mask_the_dirty_watchlist_fields(self):
         assembled = universe.from_watchlist(RECORDED_DAY, base=HOLDINGS)
@@ -249,7 +284,7 @@ class ReaderOrderTest(unittest.TestCase):
             holdings._run = original
         self.assertEqual(kind, 'latest_holdings')
         self.assertEqual(len(entries), 3)
-        self.assertEqual(len(gaps), 1)
+        self.assertEqual(len(gaps), 2)
         self.assertIn('portfolio-sync', gaps[0])
         self.assertNotIn('SECRET', gaps[0])
 

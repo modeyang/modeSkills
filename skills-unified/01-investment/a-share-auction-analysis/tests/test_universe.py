@@ -146,6 +146,20 @@ class NormalizationTest(unittest.TestCase):
             self.assertEqual(len(unexplainable), 3)
 
 
+    def test_direction_level_entry_is_skipped_as_coverage_not_a_bad_code(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_watchlist(root, '2026-11-10',
+                            {'target_trade_date': RECORDED_DAY,
+                             'risk': {'items': [{'code': 'sector-白酒', 'name': '白酒（方向级风险）',
+                                                 'role': '资金流出+宽度坍缩'},
+                                                {'code': '600519.SH', 'name': '贵州茅台'}]}})
+            assembled = universe.from_watchlist(RECORDED_DAY, base=root)
+        self.assertEqual([row['thscode'] for row in assembled['universe']], ['600519.SH'])
+        self.assertFalse([gap for gap in assembled['gaps'] if '代码无法归一' in gap])
+        note = next(gap for gap in assembled['gaps'] if '方向级条目' in gap)
+        self.assertIn('白酒', note)
+
+
 class DegradationTest(unittest.TestCase):
     def test_missing_watchlist_returns_no_universe_and_an_explicit_gap(self):
         with tempfile.TemporaryDirectory() as root:

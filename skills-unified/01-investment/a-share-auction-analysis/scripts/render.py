@@ -24,6 +24,8 @@ import datasource
 
 SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
+# 上游在 09:25 撮合完成后报 'matched'，09:30 开盘后才转 'closed'；两者都表示竞价已终态。
+FINAL_PHASES = frozenset({'matched', 'closed'})
 CONTRACT_VERSION = '1.1'
 SCHEMA_VERSION = 1
 DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
@@ -121,7 +123,7 @@ def gate_timing(snapshot, target_date):
         raise ContractError('timing-mismatch',
                             f'竞价快照 data_status={status}，非 final 不得作为竞价结论')
     phase = (snapshot or {}).get('auction_phase')
-    if phase is not None and phase != 'closed':
+    if phase is not None and phase not in FINAL_PHASES:
         raise ContractError('timing-mismatch',
                             f'竞价快照 auction_phase={phase} 与 data_status=final 不一致')
     if as_of.date() != target_date:

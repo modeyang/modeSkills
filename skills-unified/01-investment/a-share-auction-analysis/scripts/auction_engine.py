@@ -231,6 +231,14 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
         detail = '；'.join(assembled['gaps']) if assembled else '缺少 --codes 或 --codes-file'
         return failure('universe-unavailable', f'未提供 --codes，且观察池不可用：{detail}',
                        EXIT_UNIVERSE)
+    # 持仓腿必须先读：持仓代码要一并进入竞价请求，否则持仓联动只有空分布。
+    note_inputs = None
+    if assembled is not None:
+        note_inputs = holdings.read(today.isoformat(), assembled,
+                                    allow_subprocess=not args.fixture)
+        extra = [entry['thscode'] for entry in note_inputs[0]
+                 if entry['thscode'] not in codes]
+        codes = codes + extra
     request['codes'] = codes
 
     out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
@@ -271,7 +279,7 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
     # Only a watchlist-derived universe carries holdings linkage; --codes runs never
     # reach a private reader. --fixture is offline, so the subprocess reader is skipped.
     note = (holdings.analyze(today.isoformat(), snapshot['items'], assembled,
-                             allow_subprocess=not args.fixture)
+                             preloaded=note_inputs)
             if assembled is not None else {})
     result = build_result(today, snapshot, codes, request, assembled, note,
                           benchmark, benchmark_gaps, run_started_at=started_at)

@@ -4,6 +4,21 @@
 
 ## 未发布
 
+### a-share-auction-analysis — 09:26 实跑修复（[Issue #83](https://github.com/modeyang/modeSkills/issues/83)、[PR #92](https://github.com/modeyang/modeSkills/pull/92)）
+
+- **需求**：2026-11-12 09:26 真实定时运行暴露三处问题：上游 09:25 撮合后 `auction_phase='matched'` 被时序门禁当成非终态而退出 5；持仓腿只按目标日精确快照读取，且持仓代码未并入竞价请求，导致 5 只持仓全部报「无竞价数据」；观察池的方向级条目 `sector-白酒` 被记成「代码无法归一」。本次为已合并技能的实跑修复，无独立 Issue。
+- **实现**：`scripts/render.py` 把 `matched` 与 `closed` 并列为 final 阶段；`scripts/holdings.py` 新增 `from_portfolio_latest()`（调用 portfolio-sync `get_latest_holdings.py`，只接受 `date <= target` 的快照、拒绝更晚快照，边界仍只投影 6 位脱敏代码），`scripts/auction_engine.py` 把持仓腿提前读取并将持仓代码并入竞价请求；`scripts/universe.py` 新增 `direction_label()`，方向级条目跳过入池并记「方向级条目未纳入竞价」覆盖缺口；`OUTPUT_CONTRACT.md` 同步 `gaps` 口径；三个测试文件新增对应回归。技能树变化同步 `control-plane/registry.json` 的 `metadata_hash`，并用 `lock update --write` 刷新 `control-plane/skills.lock.json`。
+- **验证**：技能套件 `python3 -m unittest discover -s tests -p 'test_*.py'` 135 项通过（较 130 项基线新增 5 项，全部离线 stdlib）；`git diff --check` 干净；2026-11-12 真实在线 `--today` 实跑（临时目录、未投递）确认 09:29 首报 `degraded=false` 可生成，标的池 13 只并入 5 只持仓后为 18 只、持仓 5 只均有竞价分布。治理门 `registry validate` 0 error / 0 warning、`lock check` 0 diff、`profile resolve project/modeskills` 6 项 / 6003 tokens、harness 47 项通过。
+- **限制**：`from_portfolio_latest` 依赖 portfolio-sync 的 `get_latest_holdings.py` 与其本地私有 SQLite，缺失时按既有读取器顺序回退；方向级条目仍无板块行情口径，只能记覆盖缺口；真实飞书 `--deliver` 投递未验证；治理文件只按技能树哈希同步，未改 profile。
+- **交付文件**：`skills-unified/01-investment/a-share-auction-analysis/OUTPUT_CONTRACT.md`、`skills-unified/01-investment/a-share-auction-analysis/scripts/auction_engine.py`、`skills-unified/01-investment/a-share-auction-analysis/scripts/holdings.py`、`skills-unified/01-investment/a-share-auction-analysis/scripts/render.py`、`skills-unified/01-investment/a-share-auction-analysis/scripts/universe.py`、`skills-unified/01-investment/a-share-auction-analysis/tests/test_holdings.py`、`skills-unified/01-investment/a-share-auction-analysis/tests/test_render.py`、`skills-unified/01-investment/a-share-auction-analysis/tests/test_universe.py`、`control-plane/registry.json`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
+### Impeccable Agent 契约 — 同步已安装 skill 的三条修订（无独立 Issue/PR）
+
+- **需求与实现**：将 `~/.agents/skills/impeccable` 2026-11-12 更新的三处 agent 契约同步到仓库内 Markdown 副本：`impeccable-documenter.md` 要求已存在 DESIGN.md 时由父流程先收集 refresh/overwrite/merge 选择，未给选择则不写入；`impeccable-finish-reviewer.md` 明确 `ship` 还需 `material_fixes` 为空；`impeccable-manual-edit-applier.md` 明确 `deleted: true` + `removeElement: true` 要删除整个元素而非仅文本，并把原第 22 条顺延为第 23 条。
+- **验证**：三处新增文字与已安装 skill 的 `agents/*.toml` 及 `reference/degraded/*.md` 逐条对照一致；纯文档改动，未执行运行时回归，仓库 `.md` 与安装版 `.toml` 整体格式不同。
+- **限制**：仓库副本与安装版是两份文件，后续升级仍需双写；本次未创建 Issue/PR，未部署。
+- **交付文件**：`agents/impeccable-documenter.md`、`agents/impeccable-finish-reviewer.md`、`agents/impeccable-manual-edit-applier.md`、`CHANGELOG.md`。
+
 ### agent-contract-architect — T3 注册与治理（[Issue #95](https://github.com/modeyang/modeSkills/issues/95)、[#106](https://github.com/modeyang/modeSkills/issues/106)、[#107](https://github.com/modeyang/modeSkills/issues/107)、[#108](https://github.com/modeyang/modeSkills/issues/108)、[PR #110](https://github.com/modeyang/modeSkills/pull/110)）
 
 - **需求与实现**：将迁移后的技能登记为 `mode/agent-contract-architect`，来源为技能目录，分类 `03-agent-framework`，`first_party`、`on_demand`；加入 agent/global，保持按需加载，不加入项目 profile。scaffold 要求显式输出目录并校验安全名称，技能目录忽略 contracts；评测及生成探针拒绝无效输入并区分错误与翻转；补充 TechAlpha 版权及上游提交溯源，保留 Wiki 独立来源说明。刷新锁文件并增加注册、部署计划和行为测试。
