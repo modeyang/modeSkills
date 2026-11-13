@@ -15,6 +15,7 @@ class SnapshotTest(unittest.TestCase):
         run = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True, capture_output=True, check=True)
         report = json.loads(run.stdout)
         self.assertEqual(report['phase'], 'continuous_morning')
+        self.assertNotIn('invalid_market_indices', report['market']['gaps'])
         self.assertEqual(report['market']['indices'][0]['name'], '沪指')
         self.assertNotIn('ACCOUNT_SECRET_SENTINEL', json.dumps(report))
         self.assertEqual(report['industry']['items'][0]['rank'], 1)
@@ -57,6 +58,36 @@ class SnapshotTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True, capture_output=True)
         self.assertEqual(proc.returncode, 1)
         self.assertNotIn('Traceback', proc.stderr)
+
+    def test_trading_day_requires_boolean_without_echoing_input(self):
+        data = {'as_of': '2026-11-13T10:30:00+08:00',
+                'trading_day': {'account_id': 'SENTINEL'}}
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True,
+                              capture_output=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('invalid_snapshot_input', proc.stderr)
+        self.assertNotIn('SENTINEL', proc.stdout + proc.stderr)
+        self.assertNotIn('Traceback', proc.stderr)
+
+    def test_numeric_allowlist_rejects_text_and_nonfinite_values_with_field_gaps(self):
+        base = {'as_of': '2026-11-13T10:30:00+08:00', 'trading_day': True,
+                'market': {'source': 'S', 'quote_time': '2026-11-13T10:29:00+08:00',
+                           'collected_at': '2026-11-13T10:30:00+08:00',
+                           'breadth': {'up': 10}}}
+        invalid_values = ('SENTINEL_cost_basis', float('nan'), float('inf'), 10 ** 1000)
+        for value in invalid_values:
+            with self.subTest(value=str(value)[:32]):
+                data = json.loads(json.dumps(base))
+                data['market']['breadth']['up'] = value
+                proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data),
+                                      text=True, capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads(proc.stdout)
+                self.assertNotIn('up', result['market']['breadth'])
+                self.assertIn('invalid_market_breadth_up', result['market']['gaps'])
+                self.assertNotIn('SENTINEL_cost_basis', proc.stdout)
+                self.assertNotIn('NaN', proc.stdout)
+                self.assertNotIn('Infinity', proc.stdout)
 
     def test_comparable_rank_changes(self):
         sector = {'source': 'A', 'quote_time': '2026-11-13T10:29:00+08:00', 'collected_at': '2026-11-13T10:30:00+08:00', 'coverage': 'complete', 'universe_id': 'v1', 'items': [{'name': 'A', 'change_pct': 2}, {'name': 'B', 'change_pct': 1}]}

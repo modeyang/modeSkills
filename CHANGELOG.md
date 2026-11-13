@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — daily-flash 独立校验剩余问题（无独立 Issue/PR）
+
+- **需求与实现**：`intraday_metrics.py` 入口严格要求 `trading_day` 为 JSON boolean，并对数值/文本 allowlist 做字段类型校验；无效可选数值以字段级 gaps 标明。`theme_analysis.py` 为缺失 themes 和无效/缺失成分涨跌值返回 gaps，跳过无效样本。`snapshot_store.py` 遇到已知可选字段的非有限数或超大整数时拒绝输入，避免覆盖既有快照。同步主题缺失值和持仓 evidence 投影文档，使其符合实际输出 allowlist。
+- **验证**：技能离线测试 40 项、登记测试 6 项通过；`registry validate` 0 错误/0 警告，`lock check` 0 差异，`profile resolve project/modeskills` 通过（7 项、7398 tokens），`git diff --check` 通过。profile 保留既有 3 个未登记技能的 dropped 记录。
+- **限制**：仅修改离线分析器和文档，不执行部署；不推送、不关闭 issue。
+- **交付文件**：`skills-unified/01-investment/a-share-intraday-analysis/scripts/intraday_metrics.py`、`scripts/theme_analysis.py`、`scripts/snapshot_store.py`、对应测试与两份 references、`control-plane/registry.json`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### a-share-intraday-analysis — 双轴 code-review 修复（父需求 [Issue #121](https://github.com/modeyang/modeSkills/issues/121)）
 
 - **需求与实现**：收紧 `intraday_metrics.py`、`theme_analysis.py`、`holdings_analysis.py` 的输出白名单；为持仓证据使用安全标量投影。`snapshot_store.py` 对损坏/schema 错误/夹杂无效观测的既存文件拒绝写入，按北京时间比较交易日，并把标准化成员集合 SHA-256 指纹纳入 scope。持仓时间错位时降为 `previous_known` / `unknown` 并给 gap，补齐三档 `attention_order` 与组合 `news_unavailable`。榜单分开输出涨幅 Top10 与基于实际同源/同时间/同样本值的动量排名；单次/连续快照不计算 VWAP。更新工具调用流程、降级边界和报告模板。

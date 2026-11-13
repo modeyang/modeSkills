@@ -42,8 +42,15 @@ def number(value: Any) -> bool:
 def clean_scalars(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     if not isinstance(source, dict):
         return {}
-    return {key: source[key] for key in keys if key in source
-            and (number(source[key]) or isinstance(source[key], str))}
+    output = {}
+    for key in keys:
+        if key not in source:
+            continue
+        value = source[key]
+        if not (number(value) or isinstance(value, str)):
+            raise ValueError(f'{key} must be a finite number or string')
+        output[key] = value
+    return output
 
 
 def clean_named(items: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:

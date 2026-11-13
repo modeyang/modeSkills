@@ -5,6 +5,7 @@ import math
 import sys
 from datetime import datetime, time, timedelta, timezone
 from statistics import median
+from typing import Any
 
 SHANGHAI = timezone(timedelta(hours=8))
 
@@ -142,16 +143,30 @@ def momentum(data, now, trading_day):
     return out
 
 
-def scalar_fields(source, keys):
-    return {key: source[key] for key in keys if key in source
-            and (isinstance(source[key], str) or number(source[key]))}
+TEXT_FIELDS = {'name', 'code', 'coverage', 'source', 'quote_time', 'collected_at',
+               'universe_id', 'turnover_window', 'window'}
 
 
-def ranking_item(item, field):
+def scalar_fields(source, keys, gaps=None, field='field'):
+    output = {}
+    for key in keys:
+        if key not in source:
+            continue
+        valid = (isinstance(source[key], str) if key in TEXT_FIELDS
+                 else number(source[key]))
+        if valid:
+            output[key] = source[key]
+        elif gaps is not None:
+            gaps.append(f'invalid_{field}_{key}')
+    return output
+
+
+def ranking_item(item, field, gaps):
     if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not number(item.get('change_pct')):
         raise ValueError(f'{field} item requires name and finite change_pct')
     return scalar_fields(item, ('name', 'code', 'change_pct', 'momentum_change_pct', 'turnover',
-                                'up', 'down', 'flat', 'total', 'coverage', 'source', 'quote_time'))
+                                'up', 'down', 'flat', 'total', 'coverage', 'source', 'quote_time'),
+                         gaps, f'{field}_item')
 
 
 def snapshot(data):
@@ -159,6 +174,8 @@ def snapshot(data):
         raise ValueError('input must be an object')
     now = timestamp(data['as_of'])
     day = data['trading_day']
+    if not isinstance(day, bool):
+        raise ValueError('trading_day must be a boolean')
     result = {'as_of_beijing': now.isoformat(), 'trading_day': day, 'phase': phase(now, day)}
     for key in ('market', 'industry', 'concept'):
         branch = data.get(key)
@@ -166,10 +183,9 @@ def snapshot(data):
             result[key] = {'gaps': ['unavailable']}
             continue
         allowed = ('source', 'quote_time', 'collected_at', 'coverage', 'universe_id', 'sample_count',
-                   'indices', 'breadth', 'limit_up', 'limit_down', 'turnover', 'turnover_window',
-                   'turnover_comparison', 'gaps')
-        out = scalar_fields(branch, allowed)
-        out['gaps'] = []
+                   'limit_up', 'limit_down', 'turnover', 'turnover_window')
+        out: dict[str, Any] = {'gaps': []}
+        out.update(scalar_fields(branch, allowed, out['gaps'], key))
         try:
             quote = timestamp(branch['quote_time'])
             collected = timestamp(branch['collected_at'])
@@ -182,9 +198,9 @@ def snapshot(data):
         if not branch.get('source'):
             out['gaps'].append('missing_source')
         if key == 'market':
-            out['indices'] = [scalar_fields(item, ('name', 'change_pct'))
+            out['indices'] = [scalar_fields(item, ('name', 'change_pct'), out['gaps'], 'market_index')
                               for item in branch.get('indices', []) if isinstance(item, dict)]
-            out['breadth'] = scalar_fields(branch.get('breadth', {}), ('up', 'down', 'flat', 'median_pct', 'up_ratio'))
+            out['breadth'] = scalar_fields(branch.get('breadth', {}), ('up', 'down', 'flat', 'median_pct', 'up_ratio'), out['gaps'], 'market_breadth')
             for field in ('indices', 'breadth', 'limit_up', 'limit_down', 'turnover'):
                 if field not in branch:
                     out['gaps'].append('missing_' + field)
@@ -193,7 +209,7 @@ def snapshot(data):
                 out.pop('turnover_comparison', None)
                 out['gaps'].append('incomparable_turnover_window')
             else:
-                out['turnover_comparison'] = scalar_fields(comparison, ('window', 'value')) if isinstance(comparison, dict) else None
+                out['turnover_comparison'] = scalar_fields(comparison, ('window', 'value'), out['gaps'], 'turnover_comparison') if isinstance(comparison, dict) else None
             out['daily_bar_status'] = 'intraday_unclosed' if phase(now, day) in ('auction', 'continuous_morning', 'lunch_break', 'continuous_afternoon') else 'not_verified_as_close'
         else:
             coverage = branch.get('coverage', 'unknown')
@@ -210,7 +226,7 @@ def snapshot(data):
                 out['gaps'].append('baseline_not_comparable')
             old_ranks = {x['name']: x['rank'] for x in previous.get('items', [])
                          if isinstance(x, dict) and isinstance(x.get('name'), str) and number(x.get('rank'))} if comparable else {}
-            items = [ranking_item(item, key) for item in branch.get('items', [])] if isinstance(branch.get('items', []), list) else []
+            items = [ranking_item(item, key, out['gaps']) for item in branch.get('items', [])] if isinstance(branch.get('items', []), list) else []
             items.sort(key=lambda x: x['change_pct'], reverse=True)
             ranked = [dict(item, rank=rank, rank_change=old_ranks[item['name']] - rank if item['name'] in old_ranks else None)
                       for rank, item in enumerate(items, 1)]

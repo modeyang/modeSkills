@@ -2,7 +2,6 @@
 """Analyze supplied theme observations; never fetch data or execute trades."""
 import json
 import math
-import statistics
 import sys
 
 
@@ -13,6 +12,14 @@ def number(value):
         return math.isfinite(value)
     except OverflowError:
         return False
+
+
+def finite_median(values):
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return ordered[middle - 1] / 2 + ordered[middle] / 2
 
 
 def validate_list(value, field):
@@ -26,12 +33,21 @@ def validate_list(value, field):
 def analyze(data):
     if not isinstance(data, dict):
         raise ValueError('input must be an object')
-    themes = validate_list(data.get('themes', []), 'themes')
+    if 'themes' not in data:
+        return {'themes': [], 'gaps': ['themes_unavailable'],
+                'limitations': ['成分统计仅代表所提供的样本；业务映射需核验来源和时效', '仅供理论学习和理论练习使用，不构成投资建议']}
+    themes = validate_list(data['themes'], 'themes')
     output = []
-    for theme in themes:
+    gaps = []
+    for theme_index, theme in enumerate(themes):
         members = validate_list(theme.get('constituents', []), 'constituents')
         companies = validate_list(theme.get('companies', []), 'companies')
-        values = [m['change_pct'] for m in members if number(m.get('change_pct'))]
+        values = []
+        for member_index, member in enumerate(members):
+            if number(member.get('change_pct')):
+                values.append(member['change_pct'])
+            else:
+                gaps.append(f'theme_{theme_index}_constituent_{member_index}_change_pct_unavailable')
         up = sum(v > 0 for v in values)
         down = sum(v < 0 for v in values)
         source = theme.get('source') if isinstance(theme.get('source'), str) else None
@@ -79,9 +95,10 @@ def analyze(data):
                        'participation': {'assessment': assessment, 'up': up, 'down': down,
                                          'flat': len(values) - up - down, 'observed': len(values),
                                          'supplied': len(members),
-                                         'sample_median_change_pct': statistics.median(values) if values else None},
+                                         'sample_median_change_pct': finite_median(values) if values else None},
                        'companies': safe_companies})
-    return {'themes': output, 'limitations': ['成分统计仅代表所提供的样本；业务映射需核验来源和时效', '仅供理论学习和理论练习使用，不构成投资建议']}
+    return {'themes': output, 'gaps': gaps,
+            'limitations': ['成分统计仅代表所提供的样本；业务映射需核验来源和时效', '仅供理论学习和理论练习使用，不构成投资建议']}
 
 
 def main():

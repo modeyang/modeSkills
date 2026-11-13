@@ -49,6 +49,35 @@ class ThemeAnalysisTest(unittest.TestCase):
             self.assertNotIn('AttributeError', proc.stderr)
             self.assertIn('gaps: invalid_theme_input', proc.stderr)
 
+    def test_missing_themes_and_invalid_constituent_values_are_gaps(self):
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input='{}', text=True,
+                              capture_output=True, check=True)
+        self.assertIn('themes_unavailable', json.loads(proc.stdout)['gaps'])
+
+        invalid_values = (float('nan'), float('inf'), 10 ** 1000)
+        for value in invalid_values:
+            with self.subTest(value=str(value)[:32]):
+                data = {'themes': [{'name': 'x', 'source': 's', 'change_pct': 1,
+                                    'constituents': [{'change_pct': 1}, {'change_pct': value}]}]}
+                proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data),
+                                      text=True, capture_output=True, check=True)
+                result = json.loads(proc.stdout)
+                self.assertEqual(result['themes'][0]['participation']['observed'], 1)
+                self.assertEqual(result['themes'][0]['participation']['supplied'], 2)
+                self.assertIn('theme_0_constituent_1_change_pct_unavailable', result['gaps'])
+                self.assertNotIn('NaN', proc.stdout)
+                self.assertNotIn('Infinity', proc.stdout)
+                self.assertNotIn('Traceback', proc.stderr)
+
+    def test_large_finite_constituents_keep_median_finite(self):
+        data = {'themes': [{'name': 'x', 'constituents': [
+            {'change_pct': 1e308}, {'change_pct': 1e308}]}]}
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True,
+                              capture_output=True, check=True)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result['themes'][0]['participation']['sample_median_change_pct'], 1e308)
+        self.assertNotIn('Infinity', proc.stdout)
+
     def test_broad_participation_and_generic_theme(self):
         result = run({'themes': [{'name': '自定义', 'source': 'S', 'coverage': 'complete', 'change_pct': 1, 'constituents': [{'code': 'A', 'change_pct': 1}, {'code': 'B', 'change_pct': 2}, {'code': 'C', 'change_pct': -1}], 'companies': [{'code': 'A'}]}]})
         self.assertEqual(result['themes'][0]['participation']['assessment'], 'broad_participation')

@@ -180,6 +180,21 @@ class SnapshotStoreTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1)
                 self.assertEqual(path.read_bytes(), contents)
 
+    def test_invalid_optional_scalars_refuse_write_and_preserve_existing_bytes(self):
+        cases = []
+        for value in (float('nan'), float('inf'), 10 ** 1000):
+            cases.append(observation(market={'turnover': value}))
+        for data in cases:
+            with self.subTest(market=data['market']), tempfile.TemporaryDirectory() as tmp:
+                run(observation(), tmp)
+                path = Path(tmp) / '2026-11-13.json'
+                original = path.read_bytes()
+                proc = execute(data, tmp)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertIn('Invalid observation', proc.stderr)
+                self.assertNotIn('Traceback', proc.stderr)
+
     def test_utc_dates_and_constituent_fingerprint_are_beijing_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             utc = observation(as_of='2026-11-13T02:30:00Z',
