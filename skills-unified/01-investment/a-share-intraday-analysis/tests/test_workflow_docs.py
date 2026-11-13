@@ -64,6 +64,17 @@ class WorkflowDocsTest(unittest.TestCase):
                       '动量', '变化', '持仓', '不得进入公开服务'):
             self.assertIn(token, template)
 
+    def test_analysis_references_match_reported_status_and_numeric_contracts(self) -> None:
+        holdings = read('references/holdings-analysis.md')
+        themes = read('references/theme-analysis.md')
+        self.assertIn('`snapshot_status` 为 `unknown`', holdings)
+        self.assertIn('快照时间缺失、无效', holdings)
+        self.assertIn('unavailable', themes)
+        self.assertIn('mixed', themes)
+        self.assertNotIn('收入金额口径', themes)
+        self.assertIn('输出不含收入金额或金额口径', themes)
+        self.assertNotIn('可附原文链接、日期及收入金额口径', themes)
+
     def test_deployment_verification_is_recorded(self) -> None:
         text = read("README.md")
         for token in ("registry validate", "lock check", "profile resolve project/modeskills",

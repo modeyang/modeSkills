@@ -118,6 +118,32 @@ class HoldingsAnalysisTest(unittest.TestCase):
                            'holdings': []})
         self.assertNotIn('ACCOUNT_SECRET_SENTINEL', json.dumps(invalid))
 
+    def test_overflowing_risk_proxy_is_null_with_gaps_and_keeps_other_positions(self):
+        result = analyze({
+            'market': {'status': 'ok', 'items': [
+                {'code': 'HUGE', 'change_pct': 1e308}, {'code': 'NORMAL', 'change_pct': 2}]},
+            'holdings': [{'code': 'HUGE', 'market_value': 1e308},
+                         {'code': 'NORMAL', 'market_value': 1}]})
+        huge = next(item for item in result['positions'] if item['code'] == 'HUGE')
+        self.assertEqual(huge['weight_pct'], 100)
+        self.assertTrue(any('risk_contribution' in gap for gap in huge['gaps']))
+        contributions = {item['code']: item['risk_contribution_pct']
+                         for item in result['portfolio']['risk_contribution']}
+        self.assertIsNone(contributions['HUGE'])
+        self.assertEqual(contributions['NORMAL'], 100)
+        encoded = json.dumps(result, allow_nan=False)
+        self.assertNotIn('Infinity', encoded)
+        self.assertNotIn('NaN', encoded)
+
+    def test_overflowing_market_value_denominator_is_reported_without_losing_positions(self):
+        result = analyze({'holdings': [{'code': 'A', 'market_value': 1e308},
+                                       {'code': 'B', 'market_value': 1e308}]})
+        self.assertEqual(len(result['positions']), 2)
+        self.assertTrue(all(item['weight_pct'] is None for item in result['positions']))
+        self.assertIsNone(result['portfolio']['market_value_denominator'])
+        self.assertIn('market_value_denominator_overflow', result['gaps'])
+        self.assertNotIn('Infinity', json.dumps(result, allow_nan=False))
+
     def test_zero_or_missing_market_values_do_not_invent_weights(self):
         result = analyze({'holdings': [
             {'code': '600001.SH', 'quantity': 1, 'market_value': None},

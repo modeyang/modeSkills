@@ -69,6 +69,31 @@ class ThemeAnalysisTest(unittest.TestCase):
                 self.assertNotIn('Infinity', proc.stdout)
                 self.assertNotIn('Traceback', proc.stderr)
 
+    def test_invalid_theme_and_company_metrics_are_reported_as_gaps(self):
+        invalid_values = (None, float('nan'), float('inf'), 10 ** 1000, 'not-a-number')
+        themes = []
+        for value in invalid_values:
+            themes.append({'name': str(value)[:12], 'source': 's', 'change_pct': value,
+                           'constituents': [], 'companies': [{'code': 'X',
+                               'change_pct': value, 'relative_strength': value,
+                               'drawdown_pct': value, 'turnover': value}]})
+        result = run({'themes': themes})
+        for index, theme in enumerate(result['themes']):
+            self.assertIsNone(theme['change_pct'])
+            self.assertTrue(any(gap.startswith(f'theme_{index}_change_pct_') for gap in result['gaps']))
+            for field in ('change_pct', 'relative_strength', 'drawdown_pct', 'turnover'):
+                self.assertTrue(any(gap.startswith(f'theme_{index}_company_0_{field}_')
+                                    for gap in result['gaps']), result['gaps'])
+        self.assertNotIn('Infinity', json.dumps(result))
+        self.assertNotIn('NaN', json.dumps(result))
+
+    def test_null_and_non_object_input_have_fixed_errors_without_traceback(self):
+        for value in ('null', '[]', '"bad"'):
+            proc = subprocess.run([sys.executable, str(SCRIPT)], input=value, text=True,
+                                  capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stderr, '❌ Invalid input; gaps: invalid_theme_input\n')
+
     def test_large_finite_constituents_keep_median_finite(self):
         data = {'themes': [{'name': 'x', 'constituents': [
             {'change_pct': 1e308}, {'change_pct': 1e308}]}]}

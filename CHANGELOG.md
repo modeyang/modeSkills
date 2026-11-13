@@ -4,12 +4,12 @@
 
 ## 未发布
 
-### a-share-intraday-analysis — daily-flash 独立校验剩余问题（无独立 Issue/PR）
+### a-share-intraday-analysis — daily-flash 独立复核剩余问题（无独立 Issue/PR）
 
-- **需求与实现**：`intraday_metrics.py` 入口严格要求 `trading_day` 为 JSON boolean，并对数值/文本 allowlist 做字段类型校验；无效可选数值以字段级 gaps 标明。`theme_analysis.py` 为缺失 themes 和无效/缺失成分涨跌值返回 gaps，跳过无效样本。`snapshot_store.py` 遇到已知可选字段的非有限数或超大整数时拒绝输入，避免覆盖既有快照。同步主题缺失值和持仓 evidence 投影文档，使其符合实际输出 allowlist。
-- **验证**：技能离线测试 40 项、登记测试 6 项通过；`registry validate` 0 错误/0 警告，`lock check` 0 差异，`profile resolve project/modeskills` 通过（7 项、7398 tokens），`git diff --check` 通过。profile 保留既有 3 个未登记技能的 dropped 记录。
-- **限制**：仅修改离线分析器和文档，不执行部署；不推送、不关闭 issue。
-- **交付文件**：`skills-unified/01-investment/a-share-intraday-analysis/scripts/intraday_metrics.py`、`scripts/theme_analysis.py`、`scripts/snapshot_store.py`、对应测试与两份 references、`control-plane/registry.json`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+- **需求与实现**：按字段类型收紧 snapshot 标量 allowlist，类型错误拒绝 observation 且不改写现存文件；主题涨幅及公司数值指标的缺失/无效值输出字段级 gaps，非对象输入使用固定错误；持仓市值或风险代理运算溢出时输出 null 和 gaps 并保留其他持仓。同步修正持仓快照状态与主题输出契约文档，删除未被 allowlist 支持的收入金额声明，并写明主题判断状态条件。
+- **验证**：技能测试 46 项由前一实例报告通过；本次 `registry validate` 0 错误/0 警告、`lock check` 0 差异、`profile resolve project/modeskills` 通过（7 项、7398 tokens；保留 3 个未登记技能的 dropped 记录），`git diff --check` 通过。未重跑长测试套件。
+- **限制**：只修改离线分析器、对应测试与契约文档；不推送、不关闭 issue。
+- **交付文件**：`skills-unified/01-investment/a-share-intraday-analysis/scripts/snapshot_store.py`、`scripts/theme_analysis.py`、`scripts/holdings_analysis.py`、对应测试与两份 references、`CHANGELOG.md`。
 
 ### a-share-intraday-analysis — 双轴 code-review 修复（父需求 [Issue #121](https://github.com/modeyang/modeSkills/issues/121)）
 

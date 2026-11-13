@@ -16,6 +16,9 @@ SCOPE_KEYS = ('universe_id', 'coverage', 'window', 'sample_count')
 MARKET_KEYS = ('limit_up', 'limit_down', 'turnover')
 BREADTH_KEYS = ('up', 'down', 'flat', 'median_pct', 'up_ratio')
 PARTICIPATION_KEYS = ('assessment', 'up', 'down', 'flat')
+NUMERIC_KEYS = frozenset(('sample_count', 'limit_up', 'limit_down', 'turnover', 'up', 'down',
+                          'flat', 'median_pct', 'up_ratio', 'change_pct'))
+TEXT_KEYS = frozenset(('universe_id', 'coverage', 'window', 'assessment'))
 
 
 def parse_time(value: Any, field: str) -> datetime:
@@ -47,8 +50,12 @@ def clean_scalars(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
         if key not in source:
             continue
         value = source[key]
-        if not (number(value) or isinstance(value, str)):
-            raise ValueError(f'{key} must be a finite number or string')
+        if key in NUMERIC_KEYS and not number(value):
+            raise ValueError(f'{key} must be a finite number')
+        if key in TEXT_KEYS and not isinstance(value, str):
+            raise ValueError(f'{key} must be a string')
+        if key not in NUMERIC_KEYS | TEXT_KEYS:
+            raise ValueError(f'{key} has no scalar type contract')
         output[key] = value
     return output
 

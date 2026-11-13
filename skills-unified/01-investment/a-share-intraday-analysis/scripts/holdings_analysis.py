@@ -73,8 +73,13 @@ def analyze(data):
     market_by_code, momentum_by_code = indexed(market), indexed(momentum)
     theme_items = themes.get('items', []) if themes_ok else []
     values = [h.get('market_value') for h in holdings if isinstance(h, dict)]
-    positive_values = [float(value) for value in values if number(value) and value > 0]
-    denominator = sum(positive_values) if positive_values else None
+    positive_values = [value for value in values if number(value) and value > 0]
+    denominator_overflow = False
+    try:
+        denominator = math.fsum(positive_values) if positive_values else None
+    except OverflowError:
+        denominator = None
+        denominator_overflow = True
     gaps = []
     for field in ('cash', 'financing'):
         if not isinstance(data.get('account_fields'), dict) or not number(data['account_fields'].get(field)):
@@ -83,7 +88,8 @@ def analyze(data):
         if not isinstance(data.get('trading_fields'), dict) or data['trading_fields'].get(field) is None:
             gaps.append(field + '_unavailable')
     if denominator is None:
-        gaps.append('market_value_denominator_unavailable')
+        gaps.append('market_value_denominator_overflow' if denominator_overflow
+                    else 'market_value_denominator_unavailable')
     if not market_ok:
         gaps.append('market_unavailable')
     if not themes_ok:
@@ -162,10 +168,15 @@ def analyze(data):
                                 'exposures': exposures})
         value = holding.get('market_value')
         weight = value / denominator * 100 if denominator and number(value) and value > 0 else None
+        if weight is not None and not number(weight):
+            weight = None
+        if denominator_overflow and number(value) and value > 0:
+            position_gaps = ['market_value_denominator_overflow']
+        else:
+            position_gaps = []
         for match in matches:
             if weight is not None and match.get('name'):
                 theme_weights[match['name']] = theme_weights.get(match['name'], 0) + weight
-        position_gaps = []
         if not quote or change is None:
             position_gaps.append('quote_unavailable')
         if not matches:
@@ -205,11 +216,25 @@ def analyze(data):
                           'conditional_observation': '仅作条件性观察；核验持仓与行情时点后再评估，不构成交易指令；缺少可卖数量、交易限制、交易单位或费用时不得判断做T可行性',
                           'invalidations': invalidations, 'gaps': position_gaps, 'weight_pct': weight})
         if weight is not None and change is not None:
-            weighted_risk.append({'code': code, 'raw': weight * abs(change)})
+            raw_risk = weight * abs(change)
+            if number(raw_risk):
+                weighted_risk.append({'code': code, 'raw': raw_risk})
+            else:
+                weighted_risk.append({'code': code, 'raw': None})
+                positions[-1]['gaps'].append('risk_contribution_overflow')
+                gaps.append(f'risk_contribution_overflow:{code}')
 
-    risk_total = sum(item['raw'] for item in weighted_risk)
-    risk_contribution = [{'code': item['code'], 'risk_contribution_pct': item['raw'] / risk_total * 100 if risk_total else None}
-                         for item in sorted(weighted_risk, key=lambda item: item['raw'], reverse=True)]
+    finite_risk = [item for item in weighted_risk if item['raw'] is not None]
+    try:
+        risk_total = math.fsum(item['raw'] for item in finite_risk)
+    except OverflowError:
+        risk_total = None
+        gaps.append('risk_contribution_total_overflow')
+    risk_contribution = [{'code': item['code'], 'risk_contribution_pct':
+                          item['raw'] / risk_total * 100 if item['raw'] is not None and risk_total else None}
+                         for item in sorted(weighted_risk,
+                                             key=lambda item: item['raw'] if item['raw'] is not None else -1,
+                                             reverse=True)]
     overlap = [{'name': name, 'weight_pct': weight} for name, weight in sorted(theme_weights.items(), key=lambda item: item[1], reverse=True)]
     concentration = max((position['weight_pct'] for position in positions if position['weight_pct'] is not None), default=None)
     return {'account_snapshot_as_of': safe_snapshot_as_of,

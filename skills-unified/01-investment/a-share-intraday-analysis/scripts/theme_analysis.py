@@ -53,6 +53,9 @@ def analyze(data):
         source = theme.get('source') if isinstance(theme.get('source'), str) else None
         coverage = theme.get('coverage', 'unknown') if source and isinstance(theme.get('coverage', 'unknown'), str) else 'unknown'
         board_change = theme.get('change_pct') if number(theme.get('change_pct')) else None
+        if board_change is None:
+            suffix = 'invalid' if 'change_pct' in theme else 'missing'
+            gaps.append(f'theme_{theme_index}_change_pct_{suffix}')
         assessment = 'unavailable'
         if source and values and board_change is not None:
             if board_change > 0 and down > len(values) / 2:
@@ -79,8 +82,13 @@ def analyze(data):
                         if isinstance(evidence.get(key), str)}
                 safe['status'] = status
                 safe_exposures.append(safe)
-            numeric_company = {key: company[key] for key in ('change_pct', 'relative_strength', 'drawdown_pct', 'turnover')
-                               if number(company.get(key))}
+            numeric_company = {}
+            for key in ('change_pct', 'relative_strength', 'drawdown_pct', 'turnover'):
+                if number(company.get(key)):
+                    numeric_company[key] = company[key]
+                else:
+                    suffix = 'invalid' if key in company else 'missing'
+                    gaps.append(f'theme_{theme_index}_company_{len(safe_companies)}_{key}_{suffix}')
             name = {key: company[key] for key in ('code', 'quote_source', 'quote_time')
                     if isinstance(company.get(key), str)}
             safe_companies.append({**name, **numeric_company, 'board_resonance': 'unverified',

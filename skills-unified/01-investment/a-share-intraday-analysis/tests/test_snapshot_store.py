@@ -180,6 +180,17 @@ class SnapshotStoreTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1)
                 self.assertEqual(path.read_bytes(), contents)
 
+    def test_known_scalar_type_mismatch_refuses_write_and_preserves_existing_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run(observation(), tmp)
+            path = Path(tmp) / '2026-11-13.json'
+            original = path.read_bytes()
+            proc = execute(observation(market={'turnover': 'SENTINEL_cost_basis'}), tmp)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertIn('Invalid observation', proc.stderr)
+            self.assertNotIn('SENTINEL_cost_basis', proc.stderr)
+
     def test_invalid_optional_scalars_refuse_write_and_preserve_existing_bytes(self):
         cases = []
         for value in (float('nan'), float('inf'), 10 ** 1000):
