@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Persist public observation snapshots and project comparable changes offline."""
+import hashlib
 import json
 import math
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 ENV_DIR = 'A_SHARE_INTRADAY_SNAPSHOT_DIR'
 VERSION = 1
+BEIJING = timezone(timedelta(hours=8))
 SCOPE_KEYS = ('universe_id', 'coverage', 'window', 'sample_count')
 MARKET_KEYS = ('limit_up', 'limit_down', 'turnover')
 BREADTH_KEYS = ('up', 'down', 'flat', 'median_pct', 'up_ratio')
@@ -25,11 +27,16 @@ def parse_time(value: Any, field: str) -> datetime:
         raise ValueError(f'{field} must be an ISO timestamp with timezone') from exc
     if result.tzinfo is None:
         raise ValueError(f'{field} must include timezone')
-    return result
+    return result.astimezone(BEIJING)
 
 
 def number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def clean_scalars(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
@@ -52,6 +59,8 @@ def clean_named(items: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
 
 
 def clean_snapshot(data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError('observation must be an object')
     as_of = parse_time(data.get('as_of'), 'as_of')
     quote_time = parse_time(data.get('quote_time'), 'quote_time')
     day = data.get('trading_day')
@@ -65,6 +74,12 @@ def clean_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     scope = clean_scalars(data.get('sample_scope'), SCOPE_KEYS)
     if not scope.get('universe_id') or not scope.get('coverage'):
         raise ValueError('sample_scope requires universe_id and coverage')
+    raw_codes = data.get('sample_scope', {}).get('members', data.get('sample_scope', {}).get('constituent_codes'))
+    if not isinstance(raw_codes, list) or any(not isinstance(code, str) or not code.strip() for code in raw_codes):
+        raise ValueError('sample_scope requires constituent codes')
+    codes = sorted({''.join(code.split()).upper() for code in raw_codes})
+    scope['constituent_fingerprint'] = hashlib.sha256(
+        json.dumps(codes, ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
     market: dict[str, Any] = data['market'] if isinstance(data.get('market'), dict) else {}
     themes: list[Any] = data['themes'] if isinstance(data.get('themes'), list) else []
     safe_market = clean_scalars(market, MARKET_KEYS)
@@ -112,6 +127,8 @@ def valid_stored(item: Any, day: str) -> bool:
             and quote.date() == as_of.date() and quote <= as_of
             and all(isinstance(item.get(key), str) and item[key] for key in ('source', 'caliber', 'phase'))
             and isinstance(item.get('sample_scope'), dict) and item['sample_scope']
+            and isinstance(item['sample_scope'].get('constituent_fingerprint'), str)
+            and len(item['sample_scope']['constituent_fingerprint']) == 64
             and isinstance(item.get('market'), dict) and isinstance(item.get('themes'), list))
 
 
@@ -219,6 +236,8 @@ def observe(data: dict[str, Any]) -> dict[str, Any]:
     day = current['trading_day']
     path = directory / f'{day}.json'
     observations, store_invalid = load(path, day)
+    if store_invalid:
+        raise ValueError('existing snapshot file is invalid; refusing to overwrite')
     ignored_days = sorted(p.stem for p in directory.glob('????-??-??.json') if p.stem != day)
     previous = max(observations, key=lambda item: parse_time(item['as_of'], 'as_of')) if observations else None
     result = project(previous, current, store_invalid, ignored_days)
@@ -238,8 +257,15 @@ def observe(data: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     try:
         print(json.dumps(observe(json.load(sys.stdin)), ensure_ascii=False, indent=2, allow_nan=False))
-    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError) as exc:
-        print(f'❌ Invalid observation: {exc}', file=sys.stderr)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, json.JSONDecodeError, OverflowError) as exc:
+        message = str(exc)
+        if 'quote_time' in message:
+            detail = 'quote_time must be current Beijing day and no later than as_of'
+        elif 'outside the repository' in message:
+            detail = 'snapshot directory must be outside the repository'
+        else:
+            detail = 'check JSON fields, timestamps, and snapshot storage'
+        print(f'❌ Invalid observation: {detail}', file=sys.stderr)
         return 1
     return 0
 

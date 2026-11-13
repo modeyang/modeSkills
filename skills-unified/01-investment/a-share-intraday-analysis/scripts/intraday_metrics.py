@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Create a provenance-aware snapshot from normalized, independently collected data."""
 import json
-import sys
 import math
+import sys
+from datetime import datetime, time, timedelta, timezone
 from statistics import median
-from datetime import datetime, time, timezone, timedelta
 
 SHANGHAI = timezone(timedelta(hours=8))
 
@@ -28,8 +28,17 @@ def phase(now, trading_day):
     return 'outside_session'
 
 
+def number(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def positive(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    return number(value) and value > 0
 
 
 def momentum(data, now, trading_day):
@@ -80,7 +89,7 @@ def momentum(data, now, trading_day):
             if w and w[-1]['price'] == price:
                 out['returns_pct'][str(n)] = (price / w[0]['price'] - 1) * 100
             else:
-                out['gaps'].append('incomplete_%s_minute_window' % n)
+                out['gaps'].append(f'incomplete_{n}_minute_window')
         prev = window(5, ct - timedelta(minutes=5))
         if prev and out['returns_pct']['5'] is not None:
             prior_return = (prev[-1]['price'] / prev[0]['price'] - 1) * 100
@@ -89,7 +98,7 @@ def momentum(data, now, trading_day):
             out['label'] = '增强' if out['acceleration_5m_pp'] > 0 else '减弱' if out['acceleration_5m_pp'] < 0 else '持平'
             out['evidence'].append({'previous_5m_return_pct': prior_return, 'current_5m_return_pct': out['returns_pct']['5']})
             a, b = window(5), prev
-            if all(isinstance(x.get('amount'), (int, float)) and not isinstance(x.get('amount'), bool) and math.isfinite(x['amount']) and x['amount'] >= 0 for x in a[1:] + b[1:]) and data.get('amount_unit') == 'CNY':
+            if a and b and all(number(x.get('amount')) and x['amount'] >= 0 for x in a[1:] + b[1:]) and data.get('amount_unit') == 'CNY':
                 old, new = sum(x['amount'] for x in b[1:]), sum(x['amount'] for x in a[1:])
                 if old > 0:
                     out['turnover_change_pct'] = (new / old - 1) * 100
@@ -108,7 +117,11 @@ def momentum(data, now, trading_day):
             out['change_status'] = 'available'
         else:
             out['gaps'].append('incomparable_previous_snapshot')
-    if data.get('amount_unit') == 'CNY' and data.get('volume_unit') == 'shares' and positive(current.get('cumulative_amount')) and positive(current.get('cumulative_volume')):
+    session_start = time(9, 30) if phase(ct, True) == 'continuous_morning' else time(13)
+    expected_minutes = ct.hour * 60 + ct.minute - (session_start.hour * 60 + session_start.minute) + 1
+    complete_sequence = (bool(points) and len(indexed) == expected_minutes
+                         and all(ct - timedelta(minutes=i) in indexed for i in range(expected_minutes)))
+    if complete_sequence and data.get('amount_unit') == 'CNY' and data.get('volume_unit') == 'shares' and positive(current.get('cumulative_amount')) and positive(current.get('cumulative_volume')):
         vwap = current['cumulative_amount'] / current['cumulative_volume']
         if positive(high) and vwap <= high and (not positive(current.get('low')) or vwap >= current['low']):
             out['vwap'] = vwap
@@ -118,18 +131,32 @@ def momentum(data, now, trading_day):
     else:
         out['gaps'].append('vwap_unavailable_or_units_unverified')
     members = data.get('members')
-    if isinstance(members, list) and members and all(isinstance(x.get('change_pct'), (int, float)) and not isinstance(x.get('change_pct'), bool) and math.isfinite(x['change_pct']) for x in members):
+    if isinstance(members, list) and members and all(isinstance(x, dict) and number(x.get('change_pct')) for x in members):
         out['breadth'] = {'up_count': sum(x['change_pct'] > 0 for x in members), 'total': len(members), 'median_pct': median(x['change_pct'] for x in members)}
         out['breadth']['up_ratio'] = out['breadth']['up_count'] / len(members)
         prior = data.get('previous_members')
-        if isinstance(prior, list) and all(isinstance(x, dict) and isinstance(x.get('id'), str) and isinstance(x.get('change_pct'), (int, float)) and not isinstance(x.get('change_pct'), bool) and math.isfinite(x['change_pct']) for x in prior) and all(isinstance(x.get('id'), str) for x in members) and len({x['id'] for x in members}) == len(members) == len(prior) and {x['id'] for x in members} == {x['id'] for x in prior} and previous and previous.get('source') == data.get('source') and valid_point(previous) and timestamp(previous['time']) < ct and phase(timestamp(previous['time']), True) == phase(ct, True):
+        if isinstance(prior, list) and all(isinstance(x, dict) and isinstance(x.get('id'), str) and number(x.get('change_pct')) for x in prior) and all(isinstance(x, dict) and isinstance(x.get('id'), str) for x in members) and len({x['id'] for x in members}) == len(members) == len(prior) and {x['id'] for x in members} == {x['id'] for x in prior} and previous and previous.get('source') == data.get('source') and valid_point(previous) and timestamp(previous['time']) < ct and phase(timestamp(previous['time']), True) == phase(ct, True):
             out['breadth']['up_count_change'] = out['breadth']['up_count'] - sum(x['change_pct'] > 0 for x in prior)
         elif prior:
             out['gaps'].append('incomparable_members')
     return out
 
 
+def scalar_fields(source, keys):
+    return {key: source[key] for key in keys if key in source
+            and (isinstance(source[key], str) or number(source[key]))}
+
+
+def ranking_item(item, field):
+    if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not number(item.get('change_pct')):
+        raise ValueError(f'{field} item requires name and finite change_pct')
+    return scalar_fields(item, ('name', 'code', 'change_pct', 'momentum_change_pct', 'turnover',
+                                'up', 'down', 'flat', 'total', 'coverage', 'source', 'quote_time'))
+
+
 def snapshot(data):
+    if not isinstance(data, dict):
+        raise ValueError('input must be an object')
     now = timestamp(data['as_of'])
     day = data['trading_day']
     result = {'as_of_beijing': now.isoformat(), 'trading_day': day, 'phase': phase(now, day)}
@@ -138,8 +165,11 @@ def snapshot(data):
         if not isinstance(branch, dict):
             result[key] = {'gaps': ['unavailable']}
             continue
-        out = dict(branch)
-        out['gaps'] = list(branch.get('gaps', []))
+        allowed = ('source', 'quote_time', 'collected_at', 'coverage', 'universe_id', 'sample_count',
+                   'indices', 'breadth', 'limit_up', 'limit_down', 'turnover', 'turnover_window',
+                   'turnover_comparison', 'gaps')
+        out = scalar_fields(branch, allowed)
+        out['gaps'] = []
         try:
             quote = timestamp(branch['quote_time'])
             collected = timestamp(branch['collected_at'])
@@ -152,34 +182,58 @@ def snapshot(data):
         if not branch.get('source'):
             out['gaps'].append('missing_source')
         if key == 'market':
+            out['indices'] = [scalar_fields(item, ('name', 'change_pct'))
+                              for item in branch.get('indices', []) if isinstance(item, dict)]
+            out['breadth'] = scalar_fields(branch.get('breadth', {}), ('up', 'down', 'flat', 'median_pct', 'up_ratio'))
             for field in ('indices', 'breadth', 'limit_up', 'limit_down', 'turnover'):
                 if field not in branch:
                     out['gaps'].append('missing_' + field)
             comparison = branch.get('turnover_comparison')
-            if comparison and (comparison.get('window') != branch.get('turnover_window') or not branch.get('turnover_window')):
+            if comparison and (not isinstance(comparison, dict) or comparison.get('window') != branch.get('turnover_window') or not branch.get('turnover_window')):
                 out.pop('turnover_comparison', None)
                 out['gaps'].append('incomparable_turnover_window')
+            else:
+                out['turnover_comparison'] = scalar_fields(comparison, ('window', 'value')) if isinstance(comparison, dict) else None
             out['daily_bar_status'] = 'intraday_unclosed' if phase(now, day) in ('auction', 'continuous_morning', 'lunch_break', 'continuous_afternoon') else 'not_verified_as_close'
         else:
-            out.setdefault('coverage', 'unknown')
+            coverage = branch.get('coverage', 'unknown')
+            out['coverage'] = coverage if isinstance(coverage, str) else 'unknown'
             if out['coverage'] != 'complete':
                 out['ranking_scope'] = 'covered_sample'
-            previous = data.get('previous', {}).get(key, {})
-            comparable = bool(previous and previous.get('source') == branch.get('source') and branch.get('source') and previous.get('coverage') == branch.get('coverage') and branch.get('coverage') and previous.get('universe_id') and previous.get('universe_id') == branch.get('universe_id'))
-            if previous and previous.get('source') != branch.get('source'):
+            previous = data.get('previous', {}).get(key, {}) if isinstance(data.get('previous'), dict) else {}
+            comparable = bool(isinstance(previous, dict) and previous.get('source') == branch.get('source')
+                              and branch.get('source') and previous.get('coverage') == coverage and coverage
+                              and previous.get('universe_id') and previous.get('universe_id') == branch.get('universe_id'))
+            if previous and isinstance(previous, dict) and previous.get('source') != branch.get('source'):
                 out['gaps'].append('source_changed')
             elif previous and not comparable:
                 out['gaps'].append('baseline_not_comparable')
-            previous_ranks = {x['name']: x['rank'] for x in previous.get('items', []) if 'name' in x and 'rank' in x} if comparable else {}
-            items = sorted(branch.get('items', []), key=lambda x: x['change_pct'], reverse=True)
-            out['items'] = []
-            for rank, item in enumerate(items, 1):
-                item = dict(item, rank=rank, rank_change=previous_ranks[item['name']] - rank if item.get('name') in previous_ranks else None)
-                out['items'].append(item)
+            old_ranks = {x['name']: x['rank'] for x in previous.get('items', [])
+                         if isinstance(x, dict) and isinstance(x.get('name'), str) and number(x.get('rank'))} if comparable else {}
+            items = [ranking_item(item, key) for item in branch.get('items', [])] if isinstance(branch.get('items', []), list) else []
+            items.sort(key=lambda x: x['change_pct'], reverse=True)
+            ranked = [dict(item, rank=rank, rank_change=old_ranks[item['name']] - rank if item['name'] in old_ranks else None)
+                      for rank, item in enumerate(items, 1)]
+            out['items'] = ranked
+            out['top10'] = ranked[:10]
             if not items:
                 out['gaps'].append('missing_ranking')
+            ranked_momentum = [item for item in items if number(item.get('momentum_change_pct'))]
+            provenance_ok = bool(branch.get('source') and branch.get('quote_time') and coverage
+                                 and branch.get('universe_id') and branch.get('sample_count') is not None
+                                 and len(ranked_momentum) == len(items) and items
+                                 and all(item.get('source', branch['source']) == branch['source']
+                                         and item.get('quote_time', branch['quote_time']) == branch['quote_time'] for item in items))
+            if provenance_ok:
+                out['momentum_ranking'] = {'status': 'available', 'items': sorted(
+                    [{'name': item['name'], 'momentum_change_pct': item['momentum_change_pct']}
+                     for item in items], key=lambda x: x['momentum_change_pct'], reverse=True)}
+            else:
+                out['momentum_ranking'] = {'status': 'unavailable', 'items': [], 'gaps': ['missing_or_inconsistent_momentum_provenance']}
         result[key] = out
     if 'momentum' in data:
+        if not isinstance(data['momentum'], dict):
+            raise ValueError('momentum must be an object')
         result['momentum'] = momentum(data['momentum'], now, day)
     result['limitations'] = ['缺失数据不代表没有风险', '仅供理论学习和理论练习使用，不构成投资建议']
     return result
@@ -187,9 +241,9 @@ def snapshot(data):
 
 def main():
     try:
-        print(json.dumps(snapshot(json.load(sys.stdin)), ensure_ascii=False, indent=2))
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        print(f'❌ Invalid input: {exc}', file=sys.stderr)
+        print(json.dumps(snapshot(json.load(sys.stdin)), ensure_ascii=False, indent=2, allow_nan=False))
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError, OverflowError):
+        print('❌ Invalid input; gaps: invalid_snapshot_input (check fields, finite numbers, and timestamps)', file=sys.stderr)
         return 1
     return 0
 

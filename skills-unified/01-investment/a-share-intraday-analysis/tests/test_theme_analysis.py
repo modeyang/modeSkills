@@ -30,6 +30,25 @@ class ThemeAnalysisTest(unittest.TestCase):
         self.assertEqual(theme['companies'][0]['board_resonance'], 'unverified')
         self.assertEqual(theme['companies'][0]['exposures'][0]['status'], 'unverified_missing_source')
 
+    def test_unknown_exposure_fields_are_not_serialized(self):
+        marker = 'ACCOUNT_SECRET_SENTINEL'
+        result = run({'themes': [{'name': 'x', 'companies': [{'code': 'A', 'exposures': [
+            {'level': 'direct_business', 'claim': 'public claim', 'source': 'filing',
+             'account_id': marker, 'nested': {'quantity': marker}}]}]}]})
+        self.assertNotIn(marker, json.dumps(result, ensure_ascii=False))
+        self.assertEqual(set(result['themes'][0]['companies'][0]['exposures'][0]),
+                         {'level', 'claim', 'source', 'status'})
+
+    def test_null_entries_are_rejected_without_traceback_or_echo(self):
+        for data in ({'themes': [None]}, {'themes': [{'name': 'x', 'constituents': [None]}]},
+                     {'themes': [{'name': 'x', 'companies': [None]}]}):
+            proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True,
+                                  capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotIn('Traceback', proc.stderr)
+            self.assertNotIn('AttributeError', proc.stderr)
+            self.assertIn('gaps: invalid_theme_input', proc.stderr)
+
     def test_broad_participation_and_generic_theme(self):
         result = run({'themes': [{'name': '自定义', 'source': 'S', 'coverage': 'complete', 'change_pct': 1, 'constituents': [{'code': 'A', 'change_pct': 1}, {'code': 'B', 'change_pct': 2}, {'code': 'C', 'change_pct': -1}], 'companies': [{'code': 'A'}]}]})
         self.assertEqual(result['themes'][0]['participation']['assessment'], 'broad_participation')

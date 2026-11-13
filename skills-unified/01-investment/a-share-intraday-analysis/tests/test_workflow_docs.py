@@ -52,6 +52,18 @@ class WorkflowDocsTest(unittest.TestCase):
             self.assertIn(token, text)
         self.assertNotIn("已验证分钟级完整覆盖", text)
 
+    def test_direct_tool_flow_privacy_and_report_template_are_documented(self) -> None:
+        skill = read('SKILL.md')
+        readme = read('README.md')
+        template = read('references/report-template.md')
+        for token in ('get_trading_phase(CN)', 'get_market_review(A)', 'portfolio-sync',
+                      'momentum_ranking', 'attention_order', 'news_unavailable'):
+            self.assertIn(token, skill)
+            self.assertIn(token, readme)
+        for token in ('一次性完整报告', '增量更新', '市场', '行业与概念', '主题与个股',
+                      '动量', '变化', '持仓', '不得进入公开服务'):
+            self.assertIn(token, template)
+
     def test_deployment_verification_is_recorded(self) -> None:
         text = read("README.md")
         for token in ("registry validate", "lock check", "profile resolve project/modeskills",

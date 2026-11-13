@@ -28,7 +28,8 @@ def observation(**overrides: Any) -> dict[str, Any]:
         'themes': [{'name': '机器人', 'change_pct': 1.2, 'coverage': 'partial',
                     'participation': {'assessment': 'broad_participation', 'up': 6, 'down': 2}}],
         'holdings': [{'code': '600000', 'quantity': 1000, 'cost': 9.9}],
-        'account': {'cash': 123456, 'asset': 999999},
+        'account': {'account_id': 'ACCOUNT_SECRET_SENTINEL', 'quantity': 'QUANTITY_SECRET_SENTINEL',
+                    'cost_basis': 'COST_SECRET_SENTINEL', 'cash': 123456, 'asset': 999999},
     }
     data.update(overrides)
     return data
@@ -78,7 +79,8 @@ class SnapshotStoreTest(unittest.TestCase):
                         'sample_scope', 'phase', 'market', 'themes'):
                 self.assertIn(key, stored)
             text = json.dumps(payload, ensure_ascii=False)
-            for forbidden in ('holdings', 'account', 'quantity', 'cost', 'cash', 'asset', '123456', '999999'):
+            for forbidden in ('holdings', 'account', 'ACCOUNT_SECRET_SENTINEL', 'QUANTITY_SECRET_SENTINEL',
+                              'COST_SECRET_SENTINEL', 'quantity', 'cost', 'cash', 'asset', '123456', '999999'):
                 self.assertNotIn(forbidden, text)
 
     def test_same_day_followup_reads_previous_valid_snapshot(self):
@@ -129,6 +131,7 @@ class SnapshotStoreTest(unittest.TestCase):
             proc = execute(stale, tmp)
             self.assertEqual(proc.returncode, 1)
             self.assertIn('quote_time', proc.stderr)
+            self.assertNotIn('ACCOUNT_SECRET_SENTINEL', proc.stderr)
 
     def test_incomparable_baselines_report_specific_gaps_without_changes(self):
         def later(**overrides):
@@ -157,19 +160,46 @@ class SnapshotStoreTest(unittest.TestCase):
                 self.assertEqual(result['counterexamples'], [])
                 self.assertTrue(any(expected in gap for gap in result['gaps']), result['gaps'])
 
-    def test_invalid_baseline_is_not_used(self):
+    def test_invalid_baseline_is_preserved_and_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / '2026-11-13.json'
-            path.write_text(json.dumps({'version': 1, 'trading_day': '2026-11-13',
-                                        'observations': [{'as_of': 'bad', 'source': 'X'}]}), encoding='utf-8')
-            result = run(observation(), tmp)
-            self.assertIs(result['available'], False)
-            self.assertIn('missing baseline', result['gaps'])
-            self.assertEqual(result['changes'], [])
-            self.assertTrue(any('invalid_baseline_ignored' in gap for gap in result['gaps']))
-            stored = json.loads(path.read_text(encoding='utf-8'))['observations']
-            self.assertEqual(len(stored), 1)
-            self.assertEqual(stored[0]['as_of'], observation()['as_of'])
+            original = json.dumps({'version': 1, 'trading_day': '2026-11-13',
+                                   'observations': [{'as_of': 'bad', 'source': 'X'}]}).encode()
+            path.write_bytes(original)
+            proc = execute(observation(), tmp)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertNotIn('bad', proc.stderr)
+
+    def test_corrupt_or_invalid_store_is_never_overwritten(self):
+        for contents in (b'{broken', b'{"version":2}', b'{"version":1,"trading_day":"2026-11-13","observations":[{}]}'):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / '2026-11-13.json'
+                path.write_bytes(contents)
+                proc = execute(observation(), tmp)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(path.read_bytes(), contents)
+
+    def test_utc_dates_and_constituent_fingerprint_are_beijing_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            utc = observation(as_of='2026-11-13T02:30:00Z',
+                              quote_time='2026-11-13T02:29:00Z',
+                              trading_day='2026-11-13')
+            run(utc, tmp)
+            later = observation(as_of='2026-11-13T10:45:00+08:00',
+                                quote_time='2026-11-13T10:44:00+08:00',
+                                sample_scope={'universe_id': 'v1', 'coverage': 'complete',
+                                              'members': [' 000001 ', '600000']})
+            result = run(later, tmp)
+            self.assertTrue(result['available'])
+            self.assertEqual(result['baseline']['as_of'], utc['as_of'])
+            changed_members = observation(as_of='2026-11-13T11:00:00+08:00',
+                                          quote_time='2026-11-13T10:59:00+08:00',
+                                          sample_scope={'universe_id': 'v1', 'coverage': 'complete',
+                                                        'members': ['600000', '000003']})
+            result = run(changed_members, tmp)
+            self.assertFalse(result['available'])
+            self.assertTrue(any('sample_scope_changed' in gap for gap in result['gaps']))
 
     def test_default_dir_is_user_runtime_and_env_cannot_target_repo(self):
         with tempfile.TemporaryDirectory() as home:

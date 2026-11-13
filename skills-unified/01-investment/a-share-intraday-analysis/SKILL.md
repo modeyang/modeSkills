@@ -10,7 +10,7 @@ description: A 股盘中盘面、行业概念强弱、日内动量变化与个�
 - **触发**：盘中/日内盘面、指数分化与市场宽度、行业或概念强弱、个股相对强度、日内动量或连续观察变化、Top10 排行、点名细分主题（机器人减速器、丝杠、执行器、电机/伺服、灵巧手、传感器、本体；物理 AI 仿真、感知、端侧计算、执行等），以及完整报告后的持仓联动观察。
 - **完整报告**默认包含持仓分支。用户点名主题或 Top10 时只聚焦所问分支，与持仓直接相关时补充联动提醒，不重复整篇报告。
 - **普通问答**只按问题作答：不默认持续监控、不启动定时任务、不写 INVESTRAG 静态持仓文件，也不改为盘后复盘流程。变化更新只在用户再次询问同一交易日观察时执行。
-- 采集由调用方负责：按 `portfolio-sync` 标准只读 SQLite / Supabase 契约取持仓，公开行情工具取行情。仅证券代码发往行情服务；账户、数量、成本、现金、可卖数量等私人字段不得发往公开服务，不得进入版本库、共享日志或测试夹具（测试只用合成数据）。
+- 采集由 Agent 使用现有行情工具完成，脚本只接收标准化 JSON。持仓仅经 `portfolio-sync` 本地 SQLite / Supabase 只读契约取得；仅证券代码可发往公开行情工具，账户、数量、成本、现金、可卖数量等私人字段不得发往行情服务，也不得进入公开服务、共享日志或测试（测试只用合成数据）。
 - 不生成自动委托或持续执行的交易指令；行情来源如实标注，恒生聚源数据库（HSJY）仅在实际使用时标注。
 
 ## 事实与时间门
@@ -19,12 +19,14 @@ description: A 股盘中盘面、行业概念强弱、日内动量变化与个�
 
 ## 完整工作流
 
-1. **市场**：运行 `python3 scripts/intraday_metrics.py < snapshot.json`。报告指数分化、上涨/下跌/平盘家数与涨跌幅中位数、涨跌停、成交；`limit_up` / `limit_down` 口径不一致时不计算封板率，截断的连板展示列表不用于总体晋级率。输出保留 `market`、`industry`、`concept` 各分支的来源、时间、覆盖、`gaps` 与 `daily_bar_status`。
-2. **板块**：行业与概念分开输出涨幅 Top10 和可用范围内的动量变化排名，标注 `coverage`、`universe_id`、`ranking_scope: covered_sample`、名次变化、成交与持续性证据；目录或来源不足时明确为「已覆盖样本排名」。点名细分主题时用 `python3 scripts/theme_analysis.py < themes.json` 同口径观察：`participation.assessment`（`concentrated_move` / `broad_participation` / `mixed` / `unavailable`）、样本中位数与覆盖数，区分 `theme_association`、`direct_business`、`revenue_realization` 三层 `exposures`（`sourced_claim` 仅表示有出处）；样本均值不得冒充官方板块指数。契约见 `references/theme-analysis.md`。
+一次性完整报告与增量更新的最小结构见 [references/report-template.md](references/report-template.md)。
+
+1. **市场**：先调用现有工具 `get_trading_phase(CN)` 核实交易日与阶段，再调用 `get_market_review(A)` 获取市场截面；行业排名和概念排名分别使用现有对应排名工具采集，分支单独保留来源、行情时间、覆盖和样本范围。然后运行 `python3 scripts/intraday_metrics.py < snapshot.json` 汇总指数分化、市场宽度、涨跌停与成交。`limit_up` / `limit_down` 口径不一致时不计算封板率，截断的连板展示列表不用于总体晋级率；输出各分支 `gaps` 与 `daily_bar_status`。
+2. **板块**：行业与概念分别输出涨幅 `top10` 和有同源、同时间、同样本信息时的 `momentum_ranking`；缺少实际 `momentum_change_pct` 或可比来源元数据时输出 unavailable/gap，不合成动量值。标注 `coverage`、`universe_id`、`ranking_scope: covered_sample`、名次变化；目录或来源不足时只称「已覆盖样本排名」。点名细分主题时用 `python3 scripts/theme_analysis.py < themes.json` 同口径观察：`participation.assessment`（`concentrated_move` / `broad_participation` / `mixed` / `unavailable`）、样本中位数与覆盖数，区分三层 `exposures`；`sourced_claim` 只表示有出处。样本均值不得冒充官方板块指数。契约见 `references/theme-analysis.md`。
 3. **个股**：`theme_analysis.py` 的 `companies` 分别列出板块共振（`board_resonance: unverified`）、相对强度、回撤、成交与产业证据；独立异动先列待验证，不直接归因主题。板块上涨但已知成分过半下跌为集中拉升，过半上涨为广泛参与；判断只适用于有涨跌数据的样本，不外推缺失成分。
-4. **动量**：在同一 `intraday_metrics.py` 输入的可选 `momentum` 分支按 `references/momentum.md` 计算：`returns_pct`（5/15/30）、`acceleration_5m_pp`、`relative_pct`、`drawdown_pct`、`vwap` / `vwap_deviation_pct`、`turnover_change_pct`、`breadth`、`label`、`evidence` 与 `gaps`。标签（增强、减弱、持平、修复、分歧）是描述性证据，不是已验证盈利信号；日线 MA/MACD 不替代分钟动量。
+4. **动量**：在同一 `intraday_metrics.py` 输入的可选 `momentum` 分支按 `references/momentum.md` 计算：`returns_pct`（5/15/30）、`acceleration_5m_pp`、`relative_pct`、`drawdown_pct`、`vwap` / `vwap_deviation_pct`、`turnover_change_pct`、`breadth`、`label`、`evidence` 与 `gaps`。当前实现的标签为增强、减弱、持平，均是描述性证据，不是已验证盈利信号；日线 MA/MACD 不替代分钟动量。VWAP 仅在从连续阶段起点到当前的分钟序列完整且单位有效时计算；单次/连续快照不输出 VWAP。
 5. **变化更新**：运行 `python3 scripts/snapshot_store.py < observation.json`。按交易日存于用户运行目录（默认 `~/.a-share-intraday-analysis/snapshots/`，可由 `A_SHARE_INTRADAY_SNAPSHOT_DIR` 覆盖，不进仓库）。`available: true` 时只报告 `changes`、`counterexamples`、`invalidation` 与 `next_check`，优先新增变化、反例、失效条件和下一验证点，不重复整篇报告；首次调用或不可比时原样输出 `gaps`（如 `missing baseline`、`source_changed`、`caliber_changed`、`sample_scope_changed`、`phase_changed`、`time_not_ordered`、`quote_time_not_advanced`），不计算变化。契约见 `references/snapshot-store.md`。
-6. **持仓**：独立附加部分，运行 `python3 scripts/holdings_analysis.py < holdings.json`。输入 `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`account_fields`、`trading_fields`；输出逐股主题匹配、个股强弱 × 板块强弱、相对上一观察点的动量变化、证据、条件性观察、失效点、关注顺序（优先复核风险 / 等待确认 / 保持跟踪），以及 `portfolio` 的权重、主题重叠、集中度与风险贡献代理（分母明确为 `supplied_holdings_market_value`）。显示账户快照时间与行情时间；旧快照标 `previous_known`，不冒充当前持仓。缺现金/融资不推断总仓位或杠杆；缺可卖数量、交易限制、交易单位或费用只做条件性观察，不判断做 T 可行性。契约见 `references/holdings-analysis.md`。
+6. **持仓**：独立附加部分，先按 `portfolio-sync` 本地只读契约取数，再运行 `python3 scripts/holdings_analysis.py < holdings.json`；绝不把账户数据发给行情服务。输入 `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`news`、`account_fields`、`trading_fields`；输出逐股主题匹配、强弱、动量变化、安全投影证据、条件性观察、失效点、`attention_order`（优先复核风险 / 等待确认 / 保持跟踪），以及组合权重、主题重叠、集中度与风险贡献代理（分母 `supplied_holdings_market_value`）。缺新闻时组合层给 `news_unavailable`；缺行情仍逐股给 gap。只有账户与行情时间均有效且日期、阶段一致时标 `current`；错位/未来/无时区数据标 `previous_known` 或 `unknown` 并给 gap。缺现金/融资不推断总仓位或杠杆；缺可卖数量、交易限制、交易单位或费用只做条件性观察，不判断做 T 可行性。契约见 `references/holdings-analysis.md`。
 
 ## 三级能力降级（分钟 / 连续快照 / 单次快照）
 
@@ -41,6 +43,8 @@ description: A 股盘中盘面、行业概念强弱、日内动量变化与个�
 新闻、行情或账户任一分支失败时，其余可用分支继续交付，报告开头明确列出缺口与限制：`intraday_metrics.py` 缺失分支给 `{"gaps": ["unavailable"]}`，`holdings_analysis.py` 的 `status != ok` 给 `market_unavailable` / `themes_unavailable` / `momentum_unavailable` 等缺口，`snapshot_store.py` 不可比时只给 `gaps` 且 `changes` 为空。缺失数据不代表没有风险，不把缺数视为无风险。板块上涨但多数成分下跌时识别集中拉升；涨幅高但近期收益转负时标注动量减弱（`acceleration_5m_pp < 0`，`label: 减弱`）。
 
 ## 脚本与参考
+
+完整报告与变化更新模板：`references/report-template.md`。
 
 | 脚本 | 作用 | 契约 |
 | --- | --- | --- |

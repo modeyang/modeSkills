@@ -55,11 +55,12 @@ class HoldingsAnalysisTest(unittest.TestCase):
             'account_fields': {}, 'trading_fields': {}
         })
         self.assertEqual(result['snapshot_status'], 'previous_known')
+        self.assertTrue(any('snapshot_or_market_time_misaligned' in gap for gap in result['gaps']))
         self.assertIn('cash_unavailable', result['gaps'])
         self.assertIn('financing_unavailable', result['gaps'])
         for field in ('available_quantity', 'restrictions', 'lot_size', 'fees'):
             self.assertIn(field + '_unavailable', result['gaps'])
-        self.assertEqual(result['positions'][0]['invalidations'], ['板块或主题证据变化'])
+        self.assertIn('板块或主题证据变化', result['positions'][0]['invalidations'])
         self.assertIn('不得判断做T可行性', result['positions'][0]['conditional_observation'])
         self.assertNotIn('leverage', result)
         self.assertNotIn('total_position_pct', result['portfolio'])
@@ -78,6 +79,44 @@ class HoldingsAnalysisTest(unittest.TestCase):
         self.assertIn('行情分支不可用', position['invalidations'])
         self.assertEqual(result['portfolio']['market_value_denominator'], 300)
         self.assertNotIn('synthetic offline failure', repr(result))
+
+    def test_private_evidence_is_projected_and_attention_and_news_are_reported(self):
+        marker = 'ACCOUNT_SECRET_SENTINEL'
+        result = analyze({
+            'account_snapshot': {'as_of': '2026-11-12T10:00:00+08:00', 'status': 'current'},
+            'market': {'as_of': '2026-11-12T10:00:00+08:00', 'status': 'ok',
+                       'items': [{'code': '600001.SH', 'change_pct': 1,
+                                  'evidence': [{'account_id': marker, 'detail': marker}]}]},
+            'themes': {'status': 'ok', 'items': []},
+            'momentum': {'status': 'ok', 'items': [{'code': '600001.SH',
+                       'evidence': [{'quantity': marker, 'detail': marker}]}]},
+            'news': {'status': 'failed', 'error': marker},
+            'holdings': [{'code': '600001.SH', 'quantity': 12345, 'cost_basis': 67,
+                          'market_value': 100}],
+        })
+        payload = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn(marker, payload)
+        self.assertNotIn('12345', payload)
+        self.assertNotIn('67', payload)
+        self.assertEqual(result['positions'][0]['attention_order'], '等待确认')
+        self.assertIn('news_unavailable', result['gaps'])
+        self.assertIn('news_unavailable', result['portfolio']['gaps'])
+
+    def test_invalid_or_misaligned_times_cannot_be_current(self):
+        result = analyze({'account_snapshot': {'as_of': '2026-11-12T04:00:00Z', 'status': 'current'},
+                          'market': {'as_of': '2026-11-12T10:00:00+08:00', 'items': []},
+                          'holdings': [{'code': 'X', 'market_value': 1}]})
+        self.assertEqual(result['snapshot_status'], 'unknown')
+        self.assertTrue(any('snapshot_or_market' in gap for gap in result['gaps']))
+        no_zone = analyze({'account_snapshot': {'as_of': '2026-11-12T10:00:00', 'status': 'current'},
+                           'market': {'as_of': '2026-11-12T10:00:00+08:00', 'items': []},
+                           'holdings': []})
+        self.assertEqual(no_zone['snapshot_status'], 'unknown')
+        self.assertIn('snapshot_or_market_time_invalid', no_zone['gaps'])
+        invalid = analyze({'account_snapshot': {'as_of': 'ACCOUNT_SECRET_SENTINEL', 'status': 'current'},
+                           'market': {'as_of': '2026-11-12T10:00:00+08:00', 'items': []},
+                           'holdings': []})
+        self.assertNotIn('ACCOUNT_SECRET_SENTINEL', json.dumps(invalid))
 
     def test_zero_or_missing_market_values_do_not_invent_weights(self):
         result = analyze({'holdings': [

@@ -7,26 +7,30 @@
 - **触发**：盘中/日内盘面、指数与市场宽度、行业或概念强弱、个股相对强度、日内动量或连续观察变化、Top10 排行、点名主题（机器人、物理 AI 及任意细分方向），以及完整报告后的持仓观察。
 - **完整报告**默认包含持仓分支；用户点名主题或 Top10 时聚焦所问分支，与持仓直接相关时补充联动提醒，不重复整篇报告。
 - **普通问答**只按问题作答，不默认持续监控、不写 INVESTRAG 静态持仓文件、不改为盘后复盘；变化更新只在再次询问同一交易日观察时执行。
-- 隐私：仅证券代码发往行情服务；账户、数量、成本、现金、可卖数量等字段不得外发、入库或进入测试夹具，测试只用合成数据。行情来源如实标注，恒生聚源数据库（HSJY）仅在实际使用时标注。
+- 隐私：行情由 Agent 使用现有工具采集后交给离线脚本；持仓只经 `portfolio-sync` 本地只读契约读取。仅证券代码可发往行情服务；账户、数量、成本、现金、可卖数量不得发送给公开服务，不得进入快照、共享日志或测试夹具，测试只用合成数据。行情来源如实标注，恒生聚源数据库（HSJY）仅在实际使用时标注。
 - 仅供理论学习和理论练习使用，不构成投资建议；不生成自动委托或持续执行的交易指令。
+
+## 执行起点与报告模板
+
+Agent 先调用现有工具 `get_trading_phase(CN)` 和 `get_market_review(A)` 核实阶段与市场截面，再分别使用现有行业排名工具、概念排名工具采集两类排名，保留各自来源、行情时间和样本范围后组装 JSON。运行完整流程、增量更新结构见 [references/report-template.md](references/report-template.md)。持仓仅通过 `portfolio-sync` 本地 SQLite / Supabase 只读契约获取，账户数据不发往行情服务。分钟序列没有验证时明确降级，不宣称分钟覆盖。
 
 ## 脚本接口
 
 | 命令 | 输入要点 | 输出要点 |
 | --- | --- | --- |
-| `python3 scripts/intraday_metrics.py < snapshot.json` | `as_of`（带时区）、`trading_day`，可选 `market` / `industry` / `concept`（各带 `source`、`quote_time`、`collected_at`）、`previous`、`momentum` | `as_of_beijing`、`trading_day`、`phase`、各分支 `gaps` 与 `daily_bar_status`、`ranking_scope`、`items[].rank` / `rank_change`；`momentum` 见下 |
-| `python3 scripts/intraday_metrics.py`（`momentum` 分支，契约见 `references/momentum.md`） | `source`、`current`（`time`、`price`、`high`、`low`、`cumulative_amount`、`cumulative_volume`）、`minutes`、`previous`、`members` / `previous_members`、`benchmarks`、`amount_unit`、`volume_unit` | `mode`、`returns_pct` 的 5/15/30、`acceleration_5m_pp`、`relative_pct`、`drawdown_pct`、`vwap` / `vwap_deviation_pct`、`turnover_change_pct`、`breadth`、`change_status`、`label`、`evidence`、`gaps` |
+| `python3 scripts/intraday_metrics.py < snapshot.json` | `as_of`（带时区）、`trading_day`，可选 `market` / `industry` / `concept`（各带 `source`、`quote_time`、`collected_at`）、`previous`、`momentum` | `as_of_beijing`、`trading_day`、`phase`、白名单字段、各分支 `gaps` 与 `daily_bar_status`；行业/概念分别有涨幅 `top10` 和依赖实际 `momentum_change_pct`、一致来源/时间/样本的 `momentum_ranking`（否则 unavailable/gap） |
+| `python3 scripts/intraday_metrics.py`（`momentum` 分支，契约见 `references/momentum.md`） | `source`、`current`（`time`、`price`、`high`、`low`、`cumulative_amount`、`cumulative_volume`）、`minutes`、`previous`、`members` / `previous_members`、`benchmarks`、`amount_unit`、`volume_unit` | `mode`、`returns_pct` 的 5/15/30、`acceleration_5m_pp`、`relative_pct`、`drawdown_pct`、完整有效分钟序列时的 `vwap` / `vwap_deviation_pct`、`turnover_change_pct`、`breadth`、`change_status`、`label`、`evidence`、`gaps`；单次快照不生成 VWAP |
 | `python3 scripts/theme_analysis.py < themes.json`（`references/theme-analysis.md`） | `themes[]`：`name`、`source`、`quote_time`、`coverage`、`change_pct`、`constituents`、`companies[].exposures` | `themes[].participation`（`assessment`、`up` / `down` / `flat`、`observed` / `supplied`、中位数）、`companies`（`board_resonance: unverified`、`mapping_status`、`exposures[].status`）、`ranking_scope` |
-| `python3 scripts/snapshot_store.py < observation.json`（`references/snapshot-store.md`） | `as_of`、`quote_time`、`trading_day`、`phase`、`source`、`caliber`、`sample_scope`（`universe_id`、`coverage`）、可选 `market` / `themes` | `available`、`baseline`、`changes`、`counterexamples`、`invalidation`、`next_check`、`gaps`、`cross_day`、`store`；账户与持仓字段被 allowlist 丢弃 |
-| `python3 scripts/holdings_analysis.py < holdings.json`（`references/holdings-analysis.md`） | `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`account_fields`、`trading_fields` | `snapshot_status`、`account_snapshot_as_of` / `market_as_of`、`positions`（主题匹配、强弱、动量变化、证据、条件性观察、失效点、权重）、`portfolio`（分母 `supplied_holdings_market_value`、主题重叠、集中度、风险贡献代理）、`gaps`、`limitations` |
+| `python3 scripts/snapshot_store.py < observation.json`（`references/snapshot-store.md`） | `as_of`、`quote_time`、`trading_day`、`phase`、`source`、`caliber`、`sample_scope`（`universe_id`、`coverage`、`members` 或 `constituent_codes`，内部保存 SHA-256 成员指纹）、可选 `market` / `themes` | `available`、`baseline`、`changes`、`counterexamples`、`invalidation`、`next_check`、`gaps`、`cross_day`、`store`；账户与持仓字段被 allowlist 丢弃 |
+| `python3 scripts/holdings_analysis.py < holdings.json`（`references/holdings-analysis.md`） | `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`news`、`account_fields`、`trading_fields` | `snapshot_status`、有效的 `account_snapshot_as_of` / `market_as_of`、`positions`（主题匹配、强弱、动量变化、安全投影证据、条件性观察、失效点、三档 `attention_order`、权重与 gaps）、`portfolio`（分母 `supplied_holdings_market_value`、主题重叠、集中度、风险贡献代理、`news_unavailable` gap）、`gaps`、`limitations` |
 
-离线测试：`python3 -m unittest discover -s tests`。全部输入为调用方标准化数据；脚本不验证日历、不采集实时行情、不读取 `portfolio-sync` 私有数据库。
+离线测试：`python3 -m unittest discover -s tests`。全部输入为 Agent 采集后的标准化数据；脚本不验证日历、不采集实时行情、不读取 `portfolio-sync` 私有数据库。私有账户字段不会进入公开服务、共享日志、快照存储或测试。
 
 ## 三级能力降级
 
 | 能力 | 条件 | 能报告 | 不能报告 |
 | --- | --- | --- | --- |
-| 分钟序列 | `momentum.minutes` 逐分钟完整、同日同连续阶段、同来源，单位 `CNY` / `shares` | `mode: minutes`；5/15/30 分钟收益、相邻 5 分钟收益差、相对收益、成交额变化、回撤、VWAP、板块宽度变化及有证据的转折 | 由开高低现价推断高低点顺序、精确转折时间或资金身份；窗口缺口时仍报精确窗口收益 |
+| 分钟序列 | `momentum.minutes` 从连续阶段起点到当前逐分钟完整、同日同阶段同来源，单位 `CNY` / `shares` | `mode: minutes`；5/15/30 分钟收益、相邻 5 分钟收益差、相对收益、成交额变化、回撤、VWAP、板块宽度变化及有证据的转折 | 由开高低现价推断高低点顺序、精确转折时间或资金身份；窗口缺口时仍报精确窗口收益 |
 | 连续快照 | 无 `minutes`，但 `momentum.previous` 同日、同阶段、同来源且时间有序 | `mode: snapshots`；实际 `interval_minutes` 与 `observation_return_pct` | 间隔不匹配时称为 5/15/30 分钟收益；把任意间隔当固定窗口 |
 | 单次快照 | 只有 `momentum.current` | `mode: single_snapshot`；当前强弱、涨幅、有效 `high` 时距日内高点 `drawdown_pct`；`change_status: unavailable` | 窗口动量、VWAP、虚构日内时间线 |
 

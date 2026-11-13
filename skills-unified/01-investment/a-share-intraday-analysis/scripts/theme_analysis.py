@@ -7,57 +7,88 @@ import sys
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def validate_list(value, field):
+    if not isinstance(value, list):
+        raise ValueError(f'{field} must be a list')
+    if any(not isinstance(item, dict) for item in value):
+        raise ValueError(f'{field} entries must be objects')
+    return value
 
 
 def analyze(data):
+    if not isinstance(data, dict):
+        raise ValueError('input must be an object')
+    themes = validate_list(data.get('themes', []), 'themes')
     output = []
-    for theme in data.get('themes', []):
-        source = theme.get('source')
-        coverage = theme.get('coverage', 'unknown') if source else 'unknown'
-        members = theme.get('constituents', [])
+    for theme in themes:
+        members = validate_list(theme.get('constituents', []), 'constituents')
+        companies = validate_list(theme.get('companies', []), 'companies')
         values = [m['change_pct'] for m in members if number(m.get('change_pct'))]
         up = sum(v > 0 for v in values)
         down = sum(v < 0 for v in values)
-        board_change = theme.get('change_pct')
+        source = theme.get('source') if isinstance(theme.get('source'), str) else None
+        coverage = theme.get('coverage', 'unknown') if source and isinstance(theme.get('coverage', 'unknown'), str) else 'unknown'
+        board_change = theme.get('change_pct') if number(theme.get('change_pct')) else None
         assessment = 'unavailable'
-        if source and values and number(board_change):
+        if source and values and board_change is not None:
             if board_change > 0 and down > len(values) / 2:
                 assessment = 'concentrated_move'
             elif board_change > 0 and up > len(values) / 2:
                 assessment = 'broad_participation'
             else:
                 assessment = 'mixed'
-        companies = []
-        for company in theme.get('companies', []):
-            exposures = []
-            for evidence in company.get('exposures', []):
-                item = dict(evidence)
-                if item.get('level') not in ('theme_association', 'direct_business', 'revenue_realization'):
-                    item['status'] = 'unverified_unknown_level'
-                elif not item.get('source') or not item.get('claim'):
-                    item['status'] = 'unverified_missing_source' if not item.get('source') else 'unverified_missing_claim'
+        safe_companies = []
+        for company in companies:
+            exposures = validate_list(company.get('exposures', []), 'exposures')
+            safe_exposures = []
+            for evidence in exposures:
+                level = evidence.get('level')
+                claim = evidence.get('claim')
+                evidence_source = evidence.get('source')
+                if level not in ('theme_association', 'direct_business', 'revenue_realization'):
+                    status = 'unverified_unknown_level'
+                elif not evidence_source or not claim:
+                    status = 'unverified_missing_source' if not evidence_source else 'unverified_missing_claim'
                 else:
-                    item['status'] = 'sourced_claim'
-                exposures.append(item)
-            companies.append({'code': company.get('code'), 'change_pct': company.get('change_pct'),
-                              'relative_strength': company.get('relative_strength'), 'drawdown_pct': company.get('drawdown_pct'),
-                              'turnover': company.get('turnover'), 'quote_source': company.get('quote_source'),
-                              'quote_time': company.get('quote_time'), 'board_resonance': 'unverified',
-                              'exposures': exposures, 'mapping_status': 'provided' if any(e['status'] == 'sourced_claim' for e in exposures) else 'unknown'})
-        output.append({'name': theme.get('name'), 'source': source, 'quote_time': theme.get('quote_time'),
-                       'coverage': coverage, 'ranking_scope': 'covered_sample' if coverage != 'complete' else 'provided_universe',
-                       'change_pct': board_change, 'participation': {'assessment': assessment, 'up': up, 'down': down,
-                       'flat': len(values) - up - down, 'observed': len(values), 'supplied': len(members),
-                       'sample_median_change_pct': statistics.median(values) if values else None}, 'companies': companies})
+                    status = 'sourced_claim'
+                safe = {key: evidence[key] for key in ('level', 'claim', 'source', 'url', 'date')
+                        if isinstance(evidence.get(key), str)}
+                safe['status'] = status
+                safe_exposures.append(safe)
+            numeric_company = {key: company[key] for key in ('change_pct', 'relative_strength', 'drawdown_pct', 'turnover')
+                               if number(company.get(key))}
+            name = {key: company[key] for key in ('code', 'quote_source', 'quote_time')
+                    if isinstance(company.get(key), str)}
+            safe_companies.append({**name, **numeric_company, 'board_resonance': 'unverified',
+                                   'exposures': safe_exposures,
+                                   'mapping_status': 'provided' if any(e['status'] == 'sourced_claim' for e in safe_exposures) else 'unknown'})
+        theme_name = theme.get('name') if isinstance(theme.get('name'), str) else None
+        output.append({'name': theme_name, 'source': source,
+                       'quote_time': theme.get('quote_time') if isinstance(theme.get('quote_time'), str) else None,
+                       'coverage': coverage,
+                       'ranking_scope': 'covered_sample' if coverage != 'complete' else 'provided_universe',
+                       'change_pct': board_change,
+                       'participation': {'assessment': assessment, 'up': up, 'down': down,
+                                         'flat': len(values) - up - down, 'observed': len(values),
+                                         'supplied': len(members),
+                                         'sample_median_change_pct': statistics.median(values) if values else None},
+                       'companies': safe_companies})
     return {'themes': output, 'limitations': ['成分统计仅代表所提供的样本；业务映射需核验来源和时效', '仅供理论学习和理论练习使用，不构成投资建议']}
 
 
 def main():
     try:
         print(json.dumps(analyze(json.load(sys.stdin)), ensure_ascii=False, indent=2, allow_nan=False))
-    except (ValueError, KeyError, TypeError) as exc:
-        print(f'❌ Invalid input: {exc}', file=sys.stderr)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        print('❌ Invalid input; gaps: invalid_theme_input', file=sys.stderr)
         return 1
     return 0
 

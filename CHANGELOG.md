@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 双轴 code-review 修复（父需求 [Issue #121](https://github.com/modeyang/modeSkills/issues/121)）
+
+- **需求与实现**：收紧 `intraday_metrics.py`、`theme_analysis.py`、`holdings_analysis.py` 的输出白名单；为持仓证据使用安全标量投影。`snapshot_store.py` 对损坏/schema 错误/夹杂无效观测的既存文件拒绝写入，按北京时间比较交易日，并把标准化成员集合 SHA-256 指纹纳入 scope。持仓时间错位时降为 `previous_known` / `unknown` 并给 gap，补齐三档 `attention_order` 与组合 `news_unavailable`。榜单分开输出涨幅 Top10 与基于实际同源/同时间/同样本值的动量排名；单次/连续快照不计算 VWAP。更新工具调用流程、降级边界和报告模板。
+- **验证**：重要边界测试先红后绿；技能完整离线测试 35 项通过，相关 harness registration 测试 6 项通过；`registry validate` 0 错误 / 0 警告，`lock check` 0 差异，`profile resolve project/modeskills` 通过（7 项、7398/8000 tokens），`git diff --check` 通过。所有测试只使用合成数据。
+- **限制**：本修复未验证分钟数据源覆盖；分钟序列不可用或不完整时报告降级。未运行部署写入，不推送或关闭 Issue。
+
 ### a-share-intraday-analysis — 技能工作流、部署验收与实时能力记录（[Issue #127](https://github.com/modeyang/modeSkills/issues/127)，父需求 [#121](https://github.com/modeyang/modeSkills/issues/121)，关联 [#122](https://github.com/modeyang/modeSkills/issues/122)、[#123](https://github.com/modeyang/modeSkills/issues/123)、[#124](https://github.com/modeyang/modeSkills/issues/124)、[#125](https://github.com/modeyang/modeSkills/issues/125)、[#126](https://github.com/modeyang/modeSkills/issues/126)）
 
 - **需求与实现**：重写 `SKILL.md` 与 `README.md`，把 #122–#126 的离线分支整合为可独立部署的按需工作流：触发条件、事实与时间门、先市场→再板块→再个股→动量→变化更新→持仓的完整顺序，以及分钟序列 / 连续快照 / 单次快照三级能力降级；普通问答不默认持续监控、不写 INVESTRAG，点名主题或 Top10 时聚焦所问分支，新闻/行情/账户任一分支失败时其余分支继续并列出缺口；保持与 `intraday_metrics.py`（含 `momentum`）、`theme_analysis.py`、`snapshot_store.py`、`holdings_analysis.py` 的实际接口一致。新增 `references/live-smoke-20261113.md` 记录 2026-11-13 实测来源、行情/采集时间、覆盖范围与降级结论。登记 `mode/a-share-intraday-analysis`（`01-investment`、`on_demand`、`active`、`first_party`、`metadata_hash` 由 `hash_skill_tree` 导出、`source.path` 指向技能 `SKILL.md`），加入 `project/modeskills` 与 `agent/global` 的 `include_skills`，用 `lock update --write` 重建 `control-plane/skills.lock.json`；按双轨映射增设 `skills/a-share-intraday-analysis` 相对软链接。`teamai.yaml` 四角色为显式 opt-in 白名单，无需新增角色声明。新增 `tests/skill_harness/test_intraday_analysis_registration.py`（参照竞价技能登记测试）与技能内 `tests/test_workflow_docs.py`，测试先行。

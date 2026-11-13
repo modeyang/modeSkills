@@ -34,6 +34,33 @@ class MomentumTest(unittest.TestCase):
         self.assertIsNone(result['returns_pct']['5'])
         self.assertIn('incomplete_5_minute_window', result['gaps'])
 
+    def test_single_snapshot_has_no_vwap_and_bad_items_fail_cleanly(self):
+        data = {'source': 'A', 'current': {'time': '2026-11-13T10:00:00+08:00', 'price': 10,
+                'high': 11, 'cumulative_amount': 1000, 'cumulative_volume': 100}}
+        result = self.run_report(data)
+        self.assertIsNone(result['vwap'])
+        malformed = {'as_of': '2026-11-13T10:00:00+08:00', 'trading_day': True,
+                     'industry': {'source': 'A', 'quote_time': '2026-11-13T09:59:00+08:00',
+                                  'collected_at': '2026-11-13T10:00:00+08:00',
+                                  'items': [{'name': 'bad', 'change_pct': float('nan')}]}}
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(malformed), text=True,
+                              capture_output=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertNotIn('Traceback', proc.stderr)
+        malformed['industry']['items'][0]['change_pct'] = float('inf')
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(malformed), text=True,
+                              capture_output=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertNotIn('Traceback', proc.stderr)
+        huge = {'as_of': '2026-11-13T10:00:00+08:00', 'trading_day': True,
+                'industry': {'source': 'A', 'quote_time': '2026-11-13T09:59:00+08:00',
+                             'collected_at': '2026-11-13T10:00:00+08:00',
+                             'items': [{'name': 'bad', 'change_pct': 10 ** 400}]}}
+        proc = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(huge), text=True,
+                              capture_output=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertNotIn('Traceback', proc.stderr)
+
     def test_snapshot_boundaries_and_units(self):
         current = {'time': '2026-11-13T10:00:00+08:00', 'price': 10, 'high': 11, 'cumulative_amount': 1000, 'cumulative_volume': 100}
         data = {'source': 'A', 'current': current, 'previous': {'source': 'A', 'time': '2026-11-13T09:53:00+08:00', 'price': 9}}
