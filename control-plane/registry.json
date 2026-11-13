@@ -45,6 +45,33 @@
       "risk_level": "low"
     },
     {
+      "id": "mode/a-share-intraday-analysis",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "01-investment",
+        "display_name": "a-share-intraday-analysis",
+        "skill_name": "a-share-intraday-analysis"
+      },
+      "metadata_hash": "sha256:ce9b03c54e64e12a48f82adad30fed3759fb142fbd33afaafbf2794b5dcb70bb",
+      "source": {
+        "path": "skills-unified/01-investment/a-share-intraday-analysis/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "0.0.0+local",
+      "description": "按需生成带来源、时间与覆盖范围的 A 股盘中盘面、日内动量变化与附加持仓观察；分钟/连续快照/单次快照三级降级，普通问答不默认持续监控，不写 INVESTRAG，不构成投资建议。",
+      "tags": [
+        "investment",
+        "intraday",
+        "a-share",
+        "momentum",
+        "holdings"
+      ],
+      "risk_level": "low"
+    },
+    {
       "id": "mode/a-share-stock-dossier",
       "kind": "skill",
       "load_policy": "on_demand",
