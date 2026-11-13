@@ -1,0 +1,39 @@
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'theme_analysis.py'
+
+
+def run(data):
+    result = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(data), text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+class ThemeAnalysisTest(unittest.TestCase):
+    def test_concentrated_board_and_sourced_exposures(self):
+        result = run({'themes': [{'name': '机器人', 'source': 'board-source', 'coverage': 'partial', 'change_pct': 2, 'constituents': [{'code': 'A', 'change_pct': 5}, {'code': 'B', 'change_pct': -1}, {'code': 'C', 'change_pct': -2}], 'companies': [{'code': 'A', 'relative_strength': 3, 'drawdown_pct': -1, 'turnover': 100, 'exposures': [{'level': 'theme_association', 'claim': '概念关联', 'source': 'catalog'}, {'level': 'direct_business', 'claim': '生产电机', 'source': 'filing'}, {'level': 'revenue_realization', 'claim': '收入已确认', 'source': 'annual report'}]}]}]})
+        theme = result['themes'][0]
+        self.assertEqual(theme['participation']['assessment'], 'concentrated_move')
+        self.assertEqual(theme['participation']['up'], 1)
+        self.assertEqual(theme['ranking_scope'], 'covered_sample')
+        self.assertEqual([e['level'] for e in theme['companies'][0]['exposures']], ['theme_association', 'direct_business', 'revenue_realization'])
+        self.assertEqual(theme['companies'][0]['relative_strength'], 3)
+
+    def test_unknown_mapping_and_independent_move_are_explicit(self):
+        result = run({'themes': [{'name': '物理AI', 'constituents': [], 'companies': [{'code': 'X', 'change_pct': 8, 'exposures': [{'level': 'direct_business', 'claim': '传感器'}]}]}]})
+        theme = result['themes'][0]
+        self.assertEqual(theme['coverage'], 'unknown')
+        self.assertEqual(theme['participation']['assessment'], 'unavailable')
+        self.assertEqual(theme['companies'][0]['board_resonance'], 'unverified')
+        self.assertEqual(theme['companies'][0]['exposures'][0]['status'], 'unverified_missing_source')
+
+    def test_broad_participation_and_generic_theme(self):
+        result = run({'themes': [{'name': '自定义', 'source': 'S', 'coverage': 'complete', 'change_pct': 1, 'constituents': [{'code': 'A', 'change_pct': 1}, {'code': 'B', 'change_pct': 2}, {'code': 'C', 'change_pct': -1}], 'companies': [{'code': 'A'}]}]})
+        self.assertEqual(result['themes'][0]['participation']['assessment'], 'broad_participation')
+        self.assertEqual(result['themes'][0]['companies'][0]['mapping_status'], 'unknown')
+
+if __name__ == '__main__':
+    unittest.main()
