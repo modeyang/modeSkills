@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 市场与板块快照（[Issue #122](https://github.com/modeyang/modeSkills/issues/122)）
+
+- **需求与实现**：新增标准化 JSON 快照处理，保留分支来源、行情与采集时间、市场数据、行业和概念排名及覆盖；标记缺失、时间异常、来源切换和成交窗口不匹配。
+- **验证**：离线合成数据测试覆盖部分分支、来源切换、时间异常、成交窗口与可比排名变化。
+- **限制**：调用方负责采集、交易日历和前一观察点的时间与口径验证；不提供实时采集、分钟动量、持仓建议或部署登记，后续父需求另行实现。
+
+
 ### teamai — T4 postPull 钩子与部署脚本废弃（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #116](https://github.com/modeyang/modeSkills/issues/116)）
 
 - **需求**：接入 TeamAI `postPull` 自动化钩子，在拉取资源后自检本地环境与注册表可用性；将原部署入口 `deploy_skills.py` 标注废弃并引导至 `teamai init / pull`；更新文档。
