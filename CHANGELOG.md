@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 个人持仓分析（[Issue #126](https://github.com/modeyang/modeSkills/issues/126)）
+
+- **需求与实现**：新增离线 `holdings_analysis.py`，接收调用方标准化持仓、行情、主题/板块和动量数据，输出逐股主题匹配、相对强弱、观察变化、证据、条件性观察及失效点，以及以持仓市值为分母的组合权重、主题重叠、集中度和行情风险贡献代理；账户和交易字段缺失产生 gaps，旧快照标为上次已知。
+- **验证**：先新增 4 项合成数据测试并确认缺模块时失败；实现后聚焦测试通过，技能全量离线测试 14 项通过；`git diff --check` 通过。
+- **限制**：不读库、不联网、不持久化或回显数量、成本等账户字段；不推断总仓位/杠杆或做 T 可行性，不生成交易指令。风险贡献仅为行情涨跌幅代理。
+
 ### a-share-intraday-analysis — 日内动量（[Issue #123](https://github.com/modeyang/modeSkills/issues/123)）
 
 - **需求与实现**：增加分钟窗口收益、相对收益、相邻窗口变化、成交额、回撤、VWAP、板块宽度和快照降级；契约见 `references/momentum.md`。
