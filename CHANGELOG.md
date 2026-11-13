@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 日内动量（[Issue #123](https://github.com/modeyang/modeSkills/issues/123)）
+
+- **需求与实现**：增加分钟窗口收益、相对收益、相邻窗口变化、成交额、回撤、VWAP、板块宽度和快照降级；契约见 `references/momentum.md`。
+- **验证**：合成数据离线测试覆盖窗口缺口、快照、来源、跨日、时段、单位和成分变化。
+- **限制**：调用方负责数据来源与单位可信性；未验证实时分钟覆盖，持仓和实时采集不在本任务范围。
+
 ### a-share-intraday-analysis — 市场与板块快照（[Issue #122](https://github.com/modeyang/modeSkills/issues/122)）
 
 - **需求与实现**：新增标准化 JSON 快照处理，保留分支来源、行情与采集时间、市场数据、行业和概念排名及覆盖；标记缺失、时间异常、来源切换和成交窗口不匹配。
