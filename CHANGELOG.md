@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 技能工作流、部署验收与实时能力记录（[Issue #127](https://github.com/modeyang/modeSkills/issues/127)，父需求 [#121](https://github.com/modeyang/modeSkills/issues/121)，关联 [#122](https://github.com/modeyang/modeSkills/issues/122)、[#123](https://github.com/modeyang/modeSkills/issues/123)、[#124](https://github.com/modeyang/modeSkills/issues/124)、[#125](https://github.com/modeyang/modeSkills/issues/125)、[#126](https://github.com/modeyang/modeSkills/issues/126)）
+
+- **需求与实现**：重写 `SKILL.md` 与 `README.md`，把 #122–#126 的离线分支整合为可独立部署的按需工作流：触发条件、事实与时间门、先市场→再板块→再个股→动量→变化更新→持仓的完整顺序，以及分钟序列 / 连续快照 / 单次快照三级能力降级；普通问答不默认持续监控、不写 INVESTRAG，点名主题或 Top10 时聚焦所问分支，新闻/行情/账户任一分支失败时其余分支继续并列出缺口；保持与 `intraday_metrics.py`（含 `momentum`）、`theme_analysis.py`、`snapshot_store.py`、`holdings_analysis.py` 的实际接口一致。新增 `references/live-smoke-20261113.md` 记录 2026-11-13 实测来源、行情/采集时间、覆盖范围与降级结论。登记 `mode/a-share-intraday-analysis`（`01-investment`、`on_demand`、`active`、`first_party`、`metadata_hash` 由 `hash_skill_tree` 导出、`source.path` 指向技能 `SKILL.md`），加入 `project/modeskills` 与 `agent/global` 的 `include_skills`，用 `lock update --write` 重建 `control-plane/skills.lock.json`；按双轨映射增设 `skills/a-share-intraday-analysis` 相对软链接。`teamai.yaml` 四角色为显式 opt-in 白名单，无需新增角色声明。新增 `tests/skill_harness/test_intraday_analysis_registration.py`（参照竞价技能登记测试）与技能内 `tests/test_workflow_docs.py`，测试先行。
+- **验证**：先加测试确认失败（登记测试 6 项 error、文档契约测试 7 项 failure / 1 项 error）；实现后技能离线测试 `python3 -m unittest discover -s skills-unified/01-investment/a-share-intraday-analysis/tests` 26 项通过，登记测试 6 项通过，`python3 -m unittest discover -s tests/skill_harness -p 'test_*.py'` 65 项通过（含原 `test_teamai_manifest` 基线失败，已由双轨软链接修复）；`python3 scripts/skill_harness.py registry validate` 0 错误 0 警告、`lock check` 0 差异、`profile resolve project/modeskills` 通过（7 项、7299/8000 tokens、含本技能）；`git diff --check` 通过。
+- **限制**：实时冒烟只确认 `get_quote(000001)`（source=sina，`data_as_of=2026-11-13T16:11:00+08:00`，`fetched_at=2026-11-13T09:51:05Z`）、`get_market_review(A)` 的截面与行业/概念排名，以及 `get_market_capabilities(A)` 未列出分钟行情工具；工具目录未提供分钟序列接口，本次只能走快照/降级路径，未验证分钟级完整覆盖，不承诺 5/15/30 分钟收益、VWAP 或分钟成交额变化已实测。未在线联调 `portfolio-sync` 持仓分支，未执行部署写入、定时任务或 INVESTRAG 写入，未关闭或推送 Issue。根 CHANGELOG 保留 #122/#123/#125/#126 既有条目，并按 integration 分支实际实现补齐 #124 条目。
+
 ### a-share-intraday-analysis — 个人持仓分析（[Issue #126](https://github.com/modeyang/modeSkills/issues/126)）
 
 - **需求与实现**：新增离线 `holdings_analysis.py`，接收调用方标准化持仓、行情、主题/板块和动量数据，输出逐股主题匹配、相对强弱、观察变化、证据、条件性观察及失效点，以及以持仓市值为分母的组合权重、主题重叠、集中度和行情风险贡献代理；账户和交易字段缺失产生 gaps，旧快照标为上次已知。
@@ -15,6 +21,12 @@
 - **需求与实现**：新增 `scripts/snapshot_store.py`，按交易日将允许的行情/主题元数据存入用户运行目录，支持环境变量覆盖；同日读取前一有效快照，投影共有数值字段的变化、反向变化、失效条件和下一验证点。来源、口径、样本、阶段或时间不匹配时返回具体 gap 且不计算变化；跨日文件隔离。账户与持仓字段不在存储 allowlist 中。
 - **验证**：先新增并运行离线合成测试，确认缺少实现时失败；实现后覆盖首次调用、同日更新、跨日、无效基线、来源/口径/范围/时间不可比、私有字段隔离及仓库外存储路径约束。
 - **限制**：变化为共同数值字段的机械差值，语义解释仍需结合行情证据；调用方需提供真实且标准化的来源、口径、样本范围及时间元数据。本工具不联网、不定时运行、不读静态持仓。
+
+### a-share-intraday-analysis — 主题与业务暴露分析（[Issue #124](https://github.com/modeyang/modeSkills/issues/124)，父需求 [#121](https://github.com/modeyang/modeSkills/issues/121)）
+
+- **需求与实现**：新增 `scripts/theme_analysis.py`、契约 `references/theme-analysis.md` 与 `tests/test_theme_analysis.py`（提交 `2981891`）。按有来源的业务映射区分主题关联、直接业务、收入兑现三层暴露，分别输出板块参与判断：板块上涨且已知样本过半下跌为集中拉升，过半上涨为广泛参与；未知映射、覆盖不明、独立异动与缺失指标均显式保留为 `unavailable` / `unknown` / `unverified`，不把样本统计冒充官方板块指数。
+- **验证**：3 项合成数据离线测试（集中拉升与三层暴露、未知映射与独立异动、广泛参与与通用主题）通过；技能全量离线测试通过。
+- **限制**：调用方须提供真实且可核验的来源映射与成分；样本均值不得冒充官方板块指数；本模块不联网、不采集行情、不执行交易。
 
 ### a-share-intraday-analysis — 日内动量（[Issue #123](https://github.com/modeyang/modeSkills/issues/123)）
 

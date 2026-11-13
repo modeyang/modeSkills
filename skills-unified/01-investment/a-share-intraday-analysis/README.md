@@ -1,11 +1,52 @@
-# 盘中市场快照（#122）
+# a-share-intraday-analysis
 
-执行 `python3 scripts/intraday_metrics.py < input.json`，输出标准化 JSON。数据采集由调用方负责，本切片不联网、不保存快照。输入 `as_of`、`trading_day`，可分别提供 `market`、`industry`、`concept`；每个分支包含 `source`、带时区的 `quote_time` 和 `collected_at`。交易日由可靠交易日历确定。市场字段可包含 `indices`、`breadth`、`limit_up`、`limit_down`、`turnover`；成交对比仅在双方 `window` 相同时保留。行业与概念分别提供 `coverage`、`universe_id`、`items`（名称、涨幅、上涨数及总数）。排序范围为提供的全部样本，调用方可截取前十。
+按需运行的 A 股盘中盘面、日内动量变化与个人持仓联动研究技能（父需求 [#121](https://github.com/modeyang/modeSkills/issues/121)，工作流与部署验收 [#127](https://github.com/modeyang/modeSkills/issues/127)）。完整触发条件、时间门和「先市场 → 再板块 → 再个股 → 动量 → 变化更新 → 持仓」工作流见 [SKILL.md](SKILL.md)。数据采集由调用方负责；四个脚本全部离线，只读标准输入 JSON 并输出标准输出 JSON，不联网、不读库、不写 INVESTRAG、不启动定时任务。
 
-`previous` 可提供上次行业或概念结果；只有来源、覆盖和明确的样本版本一致才计算名次变化。输入需由调用方确认上次观察点的时间与样本一致性。缺失分支、时间异常及不可比情况在 `gaps` 中报告，不能将异常行情作为当前统一截面。该模块不验证日历、采集实时行情或提供分钟动量及持仓建议。行情来源应在数据中如实注明；恒生聚源数据库（HSJY）仅在实际使用时标注。
+## 触发与边界
 
-## 可比变化与持久化观察（#125）
+- **触发**：盘中/日内盘面、指数与市场宽度、行业或概念强弱、个股相对强度、日内动量或连续观察变化、Top10 排行、点名主题（机器人、物理 AI 及任意细分方向），以及完整报告后的持仓观察。
+- **完整报告**默认包含持仓分支；用户点名主题或 Top10 时聚焦所问分支，与持仓直接相关时补充联动提醒，不重复整篇报告。
+- **普通问答**只按问题作答，不默认持续监控、不写 INVESTRAG 静态持仓文件、不改为盘后复盘；变化更新只在再次询问同一交易日观察时执行。
+- 隐私：仅证券代码发往行情服务；账户、数量、成本、现金、可卖数量等字段不得外发、入库或进入测试夹具，测试只用合成数据。行情来源如实标注，恒生聚源数据库（HSJY）仅在实际使用时标注。
+- 仅供理论学习和理论练习使用，不构成投资建议；不生成自动委托或持续执行的交易指令。
 
-离线运行 `python3 scripts/snapshot_store.py < observation.json`。输入必须包含带时区的 `as_of`、`quote_time`、与 `as_of` 同日的 `trading_day`、`phase`、`source`、`caliber` 和对象形式的 `sample_scope`；`market` 与 `themes` 是可选的行情/主题观测元数据。脚本只从这些字段的 allowlist 保存数据，忽略账户、持仓、数量、成本和现金等其它字段。
+## 脚本接口
 
-默认快照目录为 `~/.a-share-intraday-analysis/snapshots/`，可用 `A_SHARE_INTRADAY_SNAPSHOT_DIR` 覆盖。目录必须位于仓库外；文件按交易日命名并设置私有目录/文件权限。首次调用返回 `available: false` 和 `missing baseline`；同日后续调用读取上次有效观察并只投影双方共有的数值字段变化。来源、分析口径、样本范围、阶段或行情时间不可比时，返回具体 `gaps`，变化列表为空。不同日期文件彼此隔离，并在 `cross_day.ignored_days` 提示忽略日期。`counterexamples` 列出符号反转，`invalidation` 与 `next_check` 提供可复核条件。字段 allowlist、gap 名称与存储布局见 `references/snapshot-store.md`。该工具只在被调用时读写，不联网、不启动定时任务，也不读取静态持仓文件。
+| 命令 | 输入要点 | 输出要点 |
+| --- | --- | --- |
+| `python3 scripts/intraday_metrics.py < snapshot.json` | `as_of`（带时区）、`trading_day`，可选 `market` / `industry` / `concept`（各带 `source`、`quote_time`、`collected_at`）、`previous`、`momentum` | `as_of_beijing`、`trading_day`、`phase`、各分支 `gaps` 与 `daily_bar_status`、`ranking_scope`、`items[].rank` / `rank_change`；`momentum` 见下 |
+| `python3 scripts/intraday_metrics.py`（`momentum` 分支，契约见 `references/momentum.md`） | `source`、`current`（`time`、`price`、`high`、`low`、`cumulative_amount`、`cumulative_volume`）、`minutes`、`previous`、`members` / `previous_members`、`benchmarks`、`amount_unit`、`volume_unit` | `mode`、`returns_pct` 的 5/15/30、`acceleration_5m_pp`、`relative_pct`、`drawdown_pct`、`vwap` / `vwap_deviation_pct`、`turnover_change_pct`、`breadth`、`change_status`、`label`、`evidence`、`gaps` |
+| `python3 scripts/theme_analysis.py < themes.json`（`references/theme-analysis.md`） | `themes[]`：`name`、`source`、`quote_time`、`coverage`、`change_pct`、`constituents`、`companies[].exposures` | `themes[].participation`（`assessment`、`up` / `down` / `flat`、`observed` / `supplied`、中位数）、`companies`（`board_resonance: unverified`、`mapping_status`、`exposures[].status`）、`ranking_scope` |
+| `python3 scripts/snapshot_store.py < observation.json`（`references/snapshot-store.md`） | `as_of`、`quote_time`、`trading_day`、`phase`、`source`、`caliber`、`sample_scope`（`universe_id`、`coverage`）、可选 `market` / `themes` | `available`、`baseline`、`changes`、`counterexamples`、`invalidation`、`next_check`、`gaps`、`cross_day`、`store`；账户与持仓字段被 allowlist 丢弃 |
+| `python3 scripts/holdings_analysis.py < holdings.json`（`references/holdings-analysis.md`） | `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`account_fields`、`trading_fields` | `snapshot_status`、`account_snapshot_as_of` / `market_as_of`、`positions`（主题匹配、强弱、动量变化、证据、条件性观察、失效点、权重）、`portfolio`（分母 `supplied_holdings_market_value`、主题重叠、集中度、风险贡献代理）、`gaps`、`limitations` |
+
+离线测试：`python3 -m unittest discover -s tests`。全部输入为调用方标准化数据；脚本不验证日历、不采集实时行情、不读取 `portfolio-sync` 私有数据库。
+
+## 三级能力降级
+
+| 能力 | 条件 | 能报告 | 不能报告 |
+| --- | --- | --- | --- |
+| 分钟序列 | `momentum.minutes` 逐分钟完整、同日同连续阶段、同来源，单位 `CNY` / `shares` | `mode: minutes`；5/15/30 分钟收益、相邻 5 分钟收益差、相对收益、成交额变化、回撤、VWAP、板块宽度变化及有证据的转折 | 由开高低现价推断高低点顺序、精确转折时间或资金身份；窗口缺口时仍报精确窗口收益 |
+| 连续快照 | 无 `minutes`，但 `momentum.previous` 同日、同阶段、同来源且时间有序 | `mode: snapshots`；实际 `interval_minutes` 与 `observation_return_pct` | 间隔不匹配时称为 5/15/30 分钟收益；把任意间隔当固定窗口 |
+| 单次快照 | 只有 `momentum.current` | `mode: single_snapshot`；当前强弱、涨幅、有效 `high` 时距日内高点 `drawdown_pct`；`change_status: unavailable` | 窗口动量、VWAP、虚构日内时间线 |
+
+标签与变化是描述性证据，不是已验证盈利信号；日线 MA/MACD 不替代分钟动量。2026-11-13 实测的工具目录未提供分钟序列接口，本次只能走快照/降级路径，未验证分钟级完整覆盖，详见 [references/live-smoke-20261113.md](references/live-smoke-20261113.md)。
+
+## 分支失败与缺口
+
+新闻、行情或账户任一分支失败时，其余可用分支继续交付，报告开头列出缺口与限制：`intraday_metrics.py` 缺失分支 `{"gaps": ["unavailable"]}`，`holdings_analysis.py` 失败分支产生 `*_unavailable`，`snapshot_store.py` 无基线或不可比时 `changes` 为空并给出具体 `gaps`。缺失数据不代表没有风险，不把缺数视为无风险。炸板/涨停口径不一致时不计算封板率；截断的连板列表不用于总体晋级率。板块上涨但多数成分下跌时标记 `concentrated_move`；涨幅高但近期收益转负时标注动量减弱。
+
+## 登记、部署与验收（#127）
+
+控制面以 `mode/a-share-intraday-analysis` 登记：`control-plane/registry.json` 中 `01-investment`、`on_demand`、`active`、`first_party`、`source.path` 指向本技能 `SKILL.md`，`metadata_hash` 由 `tools/skill_harness/core.py::hash_skill_tree` 从最终技能树导出；`control-plane/profiles/projects/modeskills.json` 与 `control-plane/profiles/agents/global.json` 的 `include_skills` 均包含该 id。`control-plane/skills.lock.json` 由 `python3 scripts/skill_harness.py lock update --write` 重建，未手工编辑 hash。TeamAI `teamai.yaml` 的四个角色是显式 opt-in 白名单，本技能无需新增角色声明；为保持双轨分发映射，`skills/a-share-intraday-analysis` 增加相对软链接指向本技能目录（由 `tests/skill_harness/test_teamai_manifest.py` 校验）。
+
+部署验收命令与结果（本分支，工作目录为仓库根）：
+
+- `python3 scripts/skill_harness.py registry validate`：通过，0 错误、0 警告。
+- `python3 scripts/skill_harness.py lock check`：通过，0 差异。
+- `python3 scripts/skill_harness.py profile resolve project/modeskills`：通过，`ok: true`，选中技能包含 `mode/a-share-intraday-analysis` 且未超 `max_tokens`。
+- 离线自包含测试与 `tests/skill_harness` 注册/TeamAI 测试通过；逐项命令与结果记录于根 `CHANGELOG.md` 的 #127 条目。
+
+本技能仅做 dry-run/控制面验证，未执行部署写入。实时冒烟只记录来源、时间与覆盖范围，不构成分钟能力承诺。
+
+仅供理论学习和理论练习使用，不构成投资建议。
