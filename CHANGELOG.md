@@ -4,6 +4,12 @@
 
 ## 未发布
 
+### a-share-intraday-analysis — 可比观察快照变化（[Issue #125](https://github.com/modeyang/modeSkills/issues/125)，父需求 [#121](https://github.com/modeyang/modeSkills/issues/121)）
+
+- **需求与实现**：新增 `scripts/snapshot_store.py`，按交易日将允许的行情/主题元数据存入用户运行目录，支持环境变量覆盖；同日读取前一有效快照，投影共有数值字段的变化、反向变化、失效条件和下一验证点。来源、口径、样本、阶段或时间不匹配时返回具体 gap 且不计算变化；跨日文件隔离。账户与持仓字段不在存储 allowlist 中。
+- **验证**：先新增并运行离线合成测试，确认缺少实现时失败；实现后覆盖首次调用、同日更新、跨日、无效基线、来源/口径/范围/时间不可比、私有字段隔离及仓库外存储路径约束。
+- **限制**：变化为共同数值字段的机械差值，语义解释仍需结合行情证据；调用方需提供真实且标准化的来源、口径、样本范围及时间元数据。本工具不联网、不定时运行、不读静态持仓。
+
 ### a-share-intraday-analysis — 日内动量（[Issue #123](https://github.com/modeyang/modeSkills/issues/123)）
 
 - **需求与实现**：增加分钟窗口收益、相对收益、相邻窗口变化、成交额、回撤、VWAP、板块宽度和快照降级；契约见 `references/momentum.md`。
