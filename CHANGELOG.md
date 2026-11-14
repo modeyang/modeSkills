@@ -14,7 +14,7 @@
 ### a-share-intraday-analysis — daily-flash 独立复核剩余问题（无独立 Issue/PR）
 
 - **需求与实现**：按字段类型收紧 snapshot 标量 allowlist，类型错误拒绝 observation 且不改写现存文件；主题涨幅及公司数值指标的缺失/无效值输出字段级 gaps，非对象输入使用固定错误；持仓市值或风险代理运算溢出时输出 null 和 gaps 并保留其他持仓。同步修正持仓快照状态与主题输出契约文档，删除未被 allowlist 支持的收入金额声明，并写明主题判断状态条件。
-- **验证**：技能测试 46 项由前一实例报告通过；本次 `registry validate` 0 错误/0 警告、`lock check` 0 差异、`profile resolve project/modeskills` 通过（7 项、7398 tokens；保留 3 个未登记技能的 dropped 记录），`git diff --check` 通过。未重跑长测试套件。
+- **验证**：技能完整离线测试 46 项通过；相关 harness registration 测试 6 项通过；`registry validate` 0 错误/0 警告、`lock check` 0 差异、`profile resolve project/modeskills` 通过（7 项、7398 tokens；保留 3 个未登记技能的 dropped 记录），`git diff --check` 通过。
 - **限制**：只修改离线分析器、对应测试与契约文档；不推送、不关闭 issue。
 - **交付文件**：`skills-unified/01-investment/a-share-intraday-analysis/scripts/snapshot_store.py`、`scripts/theme_analysis.py`、`scripts/holdings_analysis.py`、对应测试与两份 references、`CHANGELOG.md`。
 
