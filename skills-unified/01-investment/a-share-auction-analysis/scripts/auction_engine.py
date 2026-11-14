@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import json
+import math
 import sys
 import threading
 import time
@@ -39,7 +40,8 @@ def failure(code, message, status):
 
 def budget(started):
     """Engine data-stage wall time, honestly marked over budget instead of rounded down."""
-    elapsed_ms = int((time.monotonic() - started) * 1000)
+    # Ceiling keeps any measurable run at >=1ms, so a 0ms budget cannot round the overrun away.
+    elapsed_ms = math.ceil((time.monotonic() - started) * 1000)
     return {'elapsed_ms': elapsed_ms, 'budget_ms': BUDGET_MS,
             'budget_status': 'over' if elapsed_ms > BUDGET_MS else 'ok'}
 

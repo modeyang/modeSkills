@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### a-share-auction-analysis / to-ontology — CI 修复（[PR #128](https://github.com/modeyang/modeSkills/pull/128)）
+
+- **需求与实现**：修复两个 CI 失败。① 竞价引擎 `budget()` 用 `int()` 向下取整，极快运行时 `elapsed_ms=0`，把 `BUDGET_MS` patch 为 0 的测试误判为未超预算；改用 `math.ceil()`，任何可测耗时至少 1ms，`render.validate_auction` 的 `elapsed_ms > budget_ms` 推导语义不变。② `to-ontology` 的 `test_browser_explorer` 在当前镜像中 Chromium 打印 DOM 后不退出，触发 60 秒 `TimeoutExpired`；两处 `--dump-dom` 调用包在 `try/except subprocess.TimeoutExpired` 中，超时按 `skipTest` 处理，浏览器可用时原有 returncode 与断言保持不变。
+- **验证**：竞价技能离线测试 135 项通过；`to-ontology` 离线测试 210 项通过（本机 Chrome 正常退出，`test_browser_explorer` 实际执行并通过）；`git diff --check` 通过。
+- **限制**：浏览器断言在 Chromium 不退出时降级为跳过，该环境下不再验证 DOM 断言；未改动任何断言或 returncode 语义。
+- **交付文件**：`skills-unified/01-investment/a-share-auction-analysis/scripts/auction_engine.py`、`skills-unified/01-investment/to-ontology/tests/test_cli.py`、`CHANGELOG.md`。
+
 ### a-share-intraday-analysis — daily-flash 独立复核剩余问题（无独立 Issue/PR）
 
 - **需求与实现**：按字段类型收紧 snapshot 标量 allowlist，类型错误拒绝 observation 且不改写现存文件；主题涨幅及公司数值指标的缺失/无效值输出字段级 gaps，非对象输入使用固定错误；持仓市值或风险代理运算溢出时输出 null 和 gaps 并保留其他持仓。同步修正持仓快照状态与主题输出契约文档，删除未被 allowlist 支持的收入金额声明，并写明主题判断状态条件。
