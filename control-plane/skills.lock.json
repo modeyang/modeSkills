@@ -1,5 +1,5 @@
 {
-  "hash": "e633006cf7199ef41db30cf1576d303c3b990a8f2673795221d48630ef03180e",
+  "hash": "b4ce5adf5eaf5c9b1da6068ba323781ac0af1be5e4e4faefd4ca205da94fa85f",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,94 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "234d6ff370458faec3e0a21aabb66075c6c2bd7eb3fb0af51a571a8ca931915e",
-      "selected_count": 8,
-      "skills": [
-        {
-          "active_core": true,
-          "core": true,
-          "hash": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53",
-          "id": "mode/skill-harness",
-          "install_name": "skill-harness",
-          "path": "skills-unified/03-agent-framework/skill-harness",
-          "token_estimate": 45,
-          "tree_sha256": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
-          "id": "mode/setup-glab-env",
-          "install_name": "setup-glab-env",
-          "path": "skills-unified/06-utilities/setup-glab-env",
-          "token_estimate": 415,
-          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
-          "id": "mode/agent-archive",
-          "install_name": "agent-archive",
-          "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 527,
-          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b",
-          "id": "mode/git-task-sync",
-          "install_name": "git-task-sync",
-          "path": "skills-unified/06-utilities/git-task-sync",
-          "token_estimate": 2792,
-          "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
-          "id": "mode/invest-review",
-          "install_name": "invest-review",
-          "path": "skills-unified/01-investment/invest-review",
-          "token_estimate": 767,
-          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232",
-          "id": "mode/portfolio-sync",
-          "install_name": "portfolio-sync",
-          "path": "skills-unified/01-investment/portfolio-sync",
-          "token_estimate": 167,
-          "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
-          "id": "mode/agent-contract-architect",
-          "install_name": "agent-contract-architect",
-          "path": "skills-unified/03-agent-framework/agent-contract-architect",
-          "token_estimate": 334,
-          "tree_sha256": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0"
-        },
-        {
-          "active_core": false,
-          "core": false,
-          "hash": "254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184",
-          "id": "mode/a-share-intraday-analysis",
-          "install_name": "a-share-intraday-analysis",
-          "path": "skills-unified/01-investment/a-share-intraday-analysis",
-          "token_estimate": 1395,
-          "tree_sha256": "254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184"
-        }
-      ],
-      "total_tokens": 6442
-    },
-    "agent/xiaoyuzhou-podcast": {
-      "hash": "814576757dcea25b338d794f3b892da445e8d32371449cc76d5ec93880f398b8",
+      "hash": "f88fecc2031b138a095b0ca8bbc18c3463fbb456d68ba1da6be4942cf54f4c87",
       "selected_count": 9,
       "skills": [
         {
@@ -179,12 +92,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232",
+          "hash": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747",
           "id": "mode/portfolio-sync",
           "install_name": "portfolio-sync",
           "path": "skills-unified/01-investment/portfolio-sync",
-          "token_estimate": 167,
-          "tree_sha256": "08b310d47b7c143246b2e4b2565c862ab1a833f57569d227f769c7b7d5203232"
+          "token_estimate": 190,
+          "tree_sha256": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747"
         },
         {
           "active_core": false,
@@ -209,6 +122,113 @@
         {
           "active_core": false,
           "core": false,
+          "hash": "cd6af6a914623220356ac3adb419c9e825a69c2560aac4cfcb31bb5ca0f43303",
+          "id": "mode/a-share-auction-analysis",
+          "install_name": "a-share-auction-analysis",
+          "path": "skills-unified/01-investment/a-share-auction-analysis",
+          "token_estimate": 292,
+          "tree_sha256": "cd6af6a914623220356ac3adb419c9e825a69c2560aac4cfcb31bb5ca0f43303"
+        }
+      ],
+      "total_tokens": 6757
+    },
+    "agent/xiaoyuzhou-podcast": {
+      "hash": "2e4085acbef39145fc77f0331a232312bce9f23760b63941932359b55f77fc19",
+      "selected_count": 10,
+      "skills": [
+        {
+          "active_core": true,
+          "core": true,
+          "hash": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53",
+          "id": "mode/skill-harness",
+          "install_name": "skill-harness",
+          "path": "skills-unified/03-agent-framework/skill-harness",
+          "token_estimate": 45,
+          "tree_sha256": "89116d86459defc8b533f7d1ba4a78f95ca083fccd0f336857557fe3cb8bca53"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
+          "id": "mode/setup-glab-env",
+          "install_name": "setup-glab-env",
+          "path": "skills-unified/06-utilities/setup-glab-env",
+          "token_estimate": 415,
+          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2",
+          "id": "mode/agent-archive",
+          "install_name": "agent-archive",
+          "path": "skills-unified/03-agent-framework/agent-archive",
+          "token_estimate": 527,
+          "tree_sha256": "cdef3acd12eaf73019a9adcffc1ae5f6d918d65ebee9b005c91e40defa6b33c2"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b",
+          "id": "mode/git-task-sync",
+          "install_name": "git-task-sync",
+          "path": "skills-unified/06-utilities/git-task-sync",
+          "token_estimate": 2792,
+          "tree_sha256": "ab7ff6e6bc8197f12e8b717498c9105daffbbd90b688e330ee9417fd9777575b"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
+          "id": "mode/invest-review",
+          "install_name": "invest-review",
+          "path": "skills-unified/01-investment/invest-review",
+          "token_estimate": 767,
+          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747",
+          "id": "mode/portfolio-sync",
+          "install_name": "portfolio-sync",
+          "path": "skills-unified/01-investment/portfolio-sync",
+          "token_estimate": 190,
+          "tree_sha256": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0",
+          "id": "mode/agent-contract-architect",
+          "install_name": "agent-contract-architect",
+          "path": "skills-unified/03-agent-framework/agent-contract-architect",
+          "token_estimate": 334,
+          "tree_sha256": "d934455cf5fafb3520b1f154abba7180fce0b91e06abe8993ad110ed4a2f1ed0"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184",
+          "id": "mode/a-share-intraday-analysis",
+          "install_name": "a-share-intraday-analysis",
+          "path": "skills-unified/01-investment/a-share-intraday-analysis",
+          "token_estimate": 1395,
+          "tree_sha256": "254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184"
+        },
+        {
+          "active_core": false,
+          "core": false,
+          "hash": "cd6af6a914623220356ac3adb419c9e825a69c2560aac4cfcb31bb5ca0f43303",
+          "id": "mode/a-share-auction-analysis",
+          "install_name": "a-share-auction-analysis",
+          "path": "skills-unified/01-investment/a-share-auction-analysis",
+          "token_estimate": 292,
+          "tree_sha256": "cd6af6a914623220356ac3adb419c9e825a69c2560aac4cfcb31bb5ca0f43303"
+        },
+        {
+          "active_core": false,
+          "core": false,
           "hash": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042",
           "id": "mode/xiaoyuzhou-podcast",
           "install_name": "xiaoyuzhou-podcast",
@@ -217,7 +237,7 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 6984
+      "total_tokens": 7299
     },
     "project/modeskills": {
       "hash": "40dddd7368f1ca7e7ecb635602a36261e6fc55da8f06c5d3a77a2b95fb801d55",
@@ -297,6 +317,6 @@
       "total_tokens": 7398
     }
   },
-  "registry_hash": "0c75f33ce66ba865228c9bf96bca899b594bd9dd779882fa88ecf87d518d1f0a",
+  "registry_hash": "14924e284a60916170ce6641a789349f156a84130729c0878f78a1942dc040e3",
   "version": 1
 }

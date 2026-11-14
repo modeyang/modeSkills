@@ -15,7 +15,8 @@
     "mode/invest-review",
     "mode/portfolio-sync",
     "mode/agent-contract-architect",
-    "mode/a-share-intraday-analysis"
+    "mode/a-share-intraday-analysis",
+    "mode/a-share-auction-analysis"
   ],
   "defaults": {
     "lockfile": "control-plane/skills.lock.json",

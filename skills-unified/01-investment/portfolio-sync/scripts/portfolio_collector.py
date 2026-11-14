@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-"""Private, fail-closed collection from the opencli investment ledger."""
+"""Private, fail-closed collection from the THS investment ledger.
+
+Raw responses come from Kaze's browser MCP REPL (preferred) or the OpenCLI
+browser bridge (fallback); only channel setup may fall back, never a run mid-way.
+"""
 import argparse
+import atexit
+import contextlib
 import datetime as dt
 import hashlib
 import json
 import os
+import queue
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -27,6 +38,250 @@ OPENCLI_REASONS = {'ADAPTER_LOAD': 'adapter_missing', 'unknown_command': 'adapte
                    'TIMEOUT': 'upstream_timeout'}
 EXIT_REASONS = {2: 'adapter_missing', 69: 'browser_unavailable', 75: 'upstream_timeout',
                 77: 'auth_required', 78: 'adapter_missing'}
+# Kaze browser channel: MCP stdio to Kaze's browser REPL, same endpoints as the OpenCLI adapter.
+# Override the bridge with PORTFOLIO_KAZE_MCP; a missing bridge path forces the OpenCLI fallback.
+KAZE_MCP_DEFAULT = str(Path.home() / 'Library' / 'Application Support' / 'Kite' / 'bin' / 'kaze-mcp')
+KAZE_INIT_DEADLINE = 90.0
+KAZE_FETCH_DEADLINE = 120.0
+FETCH_SOURCE = 'kaze'
+FETCH_CHANNEL = None
+_KAZE_STATE = None
+
+
+class ChannelUnavailable(Exception):
+    """The Kaze channel cannot be established or died; only setup failure may fall back."""
+
+
+# Mirrors scripts/opencli/tzzb_raw.mjs: same endpoints, parameters and account resolution.
+KAZE_OPEN_JS = "let t = await browser.tabs.new('https://tzzb.10jqka.com.cn/robots.txt'); ({opened: true});"
+KAZE_FETCH_JS = """
+let p = __ARG__;
+let r = await t.evaluate(async (payload) => {
+  const prefix = 'https://tzzb.10jqka.com.cn/caishen_httpserver/tzzb';
+  const cookie = document.cookie.split('; ').find(x => x.startsWith('userid='));
+  const userid = cookie ? decodeURIComponent(cookie.slice(7)) : '';
+  const request = async (path, params) => {
+    const form = new URLSearchParams({terminal:'1', version:'0.0.0', ...params});
+    if (userid) { form.set('userid', userid); form.set('user_id', userid); }
+    const response = await fetch(prefix + path, {method:'POST', credentials:'include',
+      headers:{'content-type':'application/x-www-form-urlencoded;charset=UTF-8'}, body:form});
+    return {status: response.status, body: await response.text()};
+  };
+  if (payload.kind === 'accounts') return request('/caishen_fund/pc/account/v1/account_list', {});
+  const accounts = await request('/caishen_fund/pc/account/v1/account_list', {});
+  // Surface a WAF block on the inner account-list call as an upstream status, not a JS error.
+  if (accounts.status !== 200) return {status: accounts.status, body: accounts.body};
+  const root = JSON.parse(accounts.body);
+  if (String(root.error_code ?? root.code) !== '0' || !root.ex_data) throw Error('account response invalid');
+  const data = root.ex_data, rows = [];
+  for (const type of ['manual','common','rzrq','fund']) {
+    if (!Array.isArray(data[type])) throw Error('account list incomplete');
+    for (const item of data[type]) rows.push({type, item});
+  }
+  const selected = rows[payload.account];
+  if (!selected) throw Error('account unavailable');
+  const item = selected.item, type = selected.type;
+  const fields = ['manual_id','manualid','fund_key','fundid','custid'];
+  for (const k of fields) {
+    const value = item[k];
+    if (value == null) continue;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) item[k] = String(value);
+    else if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(value)) throw Error('unsafe account identifier');
+  }
+  const params = {manual_id:item.manual_id || item.manualid || '',
+    fund_key:type === 'common' ? item.fund_key || '' : '',
+    rzrq_fund_key:type === 'rzrq' ? item.fund_key || '' : '',
+    fundid:type === 'fund' ? item.fundid || '' : '', custid:type === 'rzrq' ? item.custid || '' : ''};
+  if (payload.kind === 'positions') params.is_merge = '0';
+  else Object.assign(params, {start_date:'', end_date:'', page:String(payload.page), count:'200', sort_type:'', sort_order:'', h5id:''});
+  return request(payload.kind === 'positions' ? '/caishen_fund/pc/asset/v1/stock_position' : '/caishen_fund/pc/account/v2/get_money_history', params);
+}, {arg: p, timeoutMs: 90000});
+let fsp = await import('node:fs/promises');
+let crypto = await import('node:crypto');
+await fsp.writeFile(p.dir + '/body.json', r.body, {mode: 0o600});
+({status: r.status, bytes: Buffer.byteLength(r.body, 'utf8'), sha: crypto.createHash('sha256').update(r.body, 'utf8').digest('hex')});
+"""
+
+
+class KazeChannel:
+    """One MCP session against Kaze's browser REPL; raw bodies move through a private 0600 file."""
+
+    def __init__(self, command):
+        self.command = command
+        self.proc = None
+        self.replies = queue.Queue()
+        self.next_id = 1
+        self.workdir = None
+        self.served = False
+
+    def _send(self, message):
+        proc = self.proc
+        stream = proc.stdin if proc is not None else None
+        if stream is None:
+            raise ChannelUnavailable() from None
+        try:
+            stream.write(json.dumps(message) + '\n')
+            stream.flush()
+        except (OSError, ValueError):
+            raise ChannelUnavailable() from None
+
+    def _call(self, method, params=None, deadline=30.0):
+        message = {'jsonrpc': '2.0', 'id': self.next_id, 'method': method}
+        self.next_id += 1
+        if params is not None:
+            message['params'] = params
+        self._send(message)
+        end = time.monotonic() + deadline
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(method)
+            try:
+                item = self.replies.get(timeout=min(remaining, 0.5))
+            except queue.Empty:
+                continue
+            if item is None:
+                raise ChannelUnavailable()
+            if item.get('id') == message['id']:
+                return item
+
+    def _notify(self, method):
+        self._send({'jsonrpc': '2.0', 'method': method})
+
+    def _read(self):
+        proc = self.proc
+        stream = proc.stdout if proc is not None else None
+        try:
+            if stream is not None:
+                for line in stream:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        self.replies.put(json.loads(line))
+                    except ValueError:
+                        continue
+        finally:
+            self.replies.put(None)
+
+    def _js(self, code, deadline):
+        reply = self._call('tools/call', {'name': 'js', 'arguments': {'code': code, 'timeoutMs': int(deadline * 1000)}},
+                           deadline=deadline + 30)
+        result = reply.get('result')
+        if not isinstance(result, dict) or reply.get('error') is not None:
+            raise ChannelUnavailable()
+        if result.get('isError') is True:
+            raise ValueError('invalid_upstream_response')
+        content = result.get('content') or []
+        text = content[0].get('text') if content and isinstance(content[0], dict) else None
+        if not isinstance(text, str):
+            raise ValueError('invalid_upstream_response')
+        try:
+            payload = json.loads(text)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            raise ValueError('invalid_upstream_response') from None
+        if not isinstance(payload, dict) or payload.get('ok') is not True or not isinstance(payload.get('value'), dict):
+            raise ValueError('invalid_upstream_response')
+        return payload['value']
+
+    def start(self):
+        try:
+            self.proc = subprocess.Popen([self.command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        except OSError:
+            raise ChannelUnavailable() from None
+        threading.Thread(target=self._read, daemon=True).start()
+        try:
+            reply = self._call('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
+                                              'clientInfo': {'name': 'portfolio-sync', 'version': '1'}},
+                               deadline=KAZE_INIT_DEADLINE)
+            if not isinstance(reply.get('result'), dict):
+                raise ChannelUnavailable()
+            self._notify('notifications/initialized')
+            self._js(KAZE_OPEN_JS, deadline=KAZE_INIT_DEADLINE)
+        except (TimeoutError, ValueError, ChannelUnavailable):
+            self.close()
+            raise ChannelUnavailable() from None
+        self.workdir = Path(tempfile.mkdtemp(prefix='portfolio-kaze-'))
+        return self
+
+    def _fetch_once(self, code):
+        value = self._js(code, deadline=KAZE_FETCH_DEADLINE)
+        status, sha, size = value.get('status'), value.get('sha'), value.get('bytes')
+        if not isinstance(status, int) or not isinstance(sha, str) or not isinstance(size, int):
+            raise ValueError('invalid_upstream_response')
+        if self.workdir is None:
+            raise ChannelUnavailable()
+        body_path = self.workdir / 'body.json'
+        try:
+            body = body_path.read_bytes()
+        except OSError:
+            raise ValueError('invalid_upstream_response') from None
+        body_path.unlink(missing_ok=True)
+        if len(body) != size or hashlib.sha256(body).hexdigest() != sha:
+            raise ValueError('invalid_upstream_response')
+        try:
+            return status, body.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('invalid_upstream_response') from None
+
+    def fetch(self, kind, account, page):
+        # Site pitfall: WAF 403 and inner account-list failures are transient; short bounded backoff.
+        argument = json.dumps({'kind': kind, 'account': int(account), 'page': int(page), 'dir': str(self.workdir)})
+        code = KAZE_FETCH_JS.replace('__ARG__', argument)
+        for attempt in range(3):
+            if attempt:
+                time.sleep(2 * attempt)
+            try:
+                status, body = self._fetch_once(code)
+            except ValueError:
+                if attempt == 2:
+                    raise
+                continue
+            except TimeoutError:
+                self.close()
+                raise ValueError('upstream_timeout') from None
+            if attempt < 2 and (status == 403 or 'Nginx forbidden' in body or '请求失败，请稍后重试' in body):
+                continue
+            return status, body
+        raise ValueError('invalid_upstream_response')
+
+    def close(self):
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            with contextlib.suppress(ChannelUnavailable, TimeoutError, ValueError):
+                self._call('tools/call', {'name': 'session_finish', 'arguments': {}}, deadline=15.0)
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if self.workdir is not None:
+            try:
+                shutil.rmtree(self.workdir, ignore_errors=True)
+            except OSError:
+                self.workdir = None
+                return
+            self.workdir = None
+
+
+def _shutdown_kaze_channel():
+    global _KAZE_STATE
+    if isinstance(_KAZE_STATE, KazeChannel):
+        _KAZE_STATE.close()
+    _KAZE_STATE = False
+
+
+def _kaze_channel():
+    global _KAZE_STATE
+    if _KAZE_STATE is None:
+        command = os.environ.get('PORTFOLIO_KAZE_MCP') or KAZE_MCP_DEFAULT
+        try:
+            _KAZE_STATE = KazeChannel(command).start()
+            atexit.register(_shutdown_kaze_channel)
+        except (ChannelUnavailable, OSError):
+            _KAZE_STATE = False
+    return _KAZE_STATE or None
 
 
 class JsonNumber(str):
@@ -74,7 +329,25 @@ def opencli_failure(proc):
     return (OPENCLI_REASONS.get(code) if isinstance(code, str) else None) or EXIT_REASONS.get(proc.returncode, 'adapter_failed')
 
 
-def fetch_raw(kind, account=0, page=1):
+def _ledger_ex_data(status, body):
+    """Validate one raw ledger response; numeric text stays intact for evidence hashes."""
+    if status == 403 or 'UPSTREAM_BLOCK' in body:
+        raise ValueError('upstream_blocked')
+    if status != 200:
+        raise ValueError('invalid_upstream_response')
+    try:
+        parsed = json.loads(body, parse_float=JsonNumber, parse_int=JsonNumber)
+        if not isinstance(parsed, dict) or str(parsed.get('error_code', parsed.get('code', ''))) != '0':
+            raise ValueError
+        data = parsed['ex_data']
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        raise ValueError('invalid_upstream_response') from None
+
+
+def fetch_raw_opencli(kind, account=0, page=1):
     try:
         proc = subprocess.run(['opencli', 'tzzb-raw', 'read', '--kind', kind,
                                '--account', str(account), '--page', str(page), '--format', 'json'],
@@ -92,20 +365,33 @@ def fetch_raw(kind, account=0, page=1):
             raise ValueError
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         raise ValueError('invalid_upstream_response') from None
-    if result['status'] == 403 or 'UPSTREAM_BLOCK' in result['body']:
-        raise ValueError('upstream_blocked')
-    if result['status'] != 200:
-        raise ValueError('invalid_upstream_response')
-    try:
-        body = json.loads(result['body'], parse_float=JsonNumber, parse_int=JsonNumber)
-        if not isinstance(body, dict) or str(body.get('error_code', body.get('code', ''))) != '0':
-            raise ValueError
-        data = body['ex_data']
-        if not isinstance(data, dict):
-            raise ValueError
-        return data
-    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
-        raise ValueError('invalid_upstream_response') from None
+    return _ledger_ex_data(result['status'], result['body'])
+
+
+def fetch_raw(kind, account=0, page=1):
+    global FETCH_CHANNEL
+    if FETCH_SOURCE == 'kaze':
+        channel = _kaze_channel()
+        if channel is not None:
+            FETCH_CHANNEL = 'kaze'
+            try:
+                status, body = channel.fetch(kind, account, page)
+                data = _ledger_ex_data(status, body)
+            except ChannelUnavailable:
+                if channel.served:
+                    raise ValueError('browser_unavailable') from None
+                data = None
+            except ValueError:
+                if channel.served:
+                    raise
+                data = None
+            else:
+                channel.served = True
+                return data
+            # Only a first-fetch failure may switch channels: no run mixes two browser profiles.
+            _shutdown_kaze_channel()
+    FETCH_CHANNEL = 'opencli'
+    return fetch_raw_opencli(kind, account=account, page=page)
 
 
 def scalar_fields(row, mapping):
@@ -240,6 +526,8 @@ def account_identity(kind, row):
 
 
 def collect(db, selected_account=None):
+    global FETCH_CHANNEL
+    FETCH_CHANNEL = None
     fetched = dt.datetime.now(dt.UTC).isoformat()
     staged = []
     reason = 'upstream_completeness_unproven'
@@ -470,14 +758,20 @@ def collect(db, selected_account=None):
                                             'execution_identity': 'oid_vid_best_effort' if 'oid' in item else 'history_id_best_effort', 'complete': True,
                                             'source_consistency': 'best_effort'}, 'execution': execution}
                         db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record, ensure_ascii=False, sort_keys=True),))
-            print(json.dumps({'status': 'complete', 'source_consistency': 'best_effort', 'source_atomicity': 'unknown', 'trade_conflicts': conflicts}))
+            result = {'status': 'complete', 'source_consistency': 'best_effort', 'source_atomicity': 'unknown', 'trade_conflicts': conflicts}
+            if FETCH_CHANNEL:
+                result['channel'] = FETCH_CHANNEL
+            print(json.dumps(result))
             return 0
         except ValueError as exc:
             reason = str(exc)
     with db:
         run = db.execute('INSERT INTO runs(fetched_at,status) VALUES (?,?)', (fetched, reason)).lastrowid
         db.executemany('INSERT INTO staged VALUES (?,?,?,?)', [(run, kind, account, json.dumps(row, ensure_ascii=False)) for kind, account, row in staged])
-    print(json.dumps({'status': 'incomplete', 'reason': reason}))
+    result = {'status': 'incomplete', 'reason': reason}
+    if FETCH_CHANNEL:
+        result['channel'] = FETCH_CHANNEL
+    print(json.dumps(result))
     return 1
 
 

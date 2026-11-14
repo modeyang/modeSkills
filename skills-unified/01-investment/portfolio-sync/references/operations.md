@@ -4,6 +4,16 @@
 
 以下路径相对本技能目录。需要 Python 3.11+、Node.js、OpenCLI 和已登录的浏览器桥；直连需 libpq 和目标数据库私有凭据。先只读检查 `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`。适配器由 `scripts/opencli/tzzb_raw.js` 和 `.mjs` 安装至 OpenCLI 的 `tzzb-raw` 目录，覆盖前检查现有文件。
 
+## 采集通道（Kaze 优先，OpenCLI 兜底）
+
+`portfolio_collector.py collect` 默认优先走 Kaze 浏览器：直接以 MCP stdio（`~/Library/Application Support/Kite/bin/kaze-mcp`）驱动 Kaze 的 `js` REPL，在页面上下文请求同一组 `tzzb` 只读端点，把**原始响应文本**写入私有目录（0700/0600）后由 Python 读取并校验 sha256；工具结果只回传状态与摘要，原始响应不进入 agent 上下文。需 Kaze 已安装、Settings > External Agents 已开启且登录态有效。用 `PORTFOLIO_KAZE_MCP` 覆盖桥路径；指向不存在的路径可强制使用 OpenCLI。
+
+- 只有**通道建立阶段或本次首次取数失败**才回退 OpenCLI，且整次采集都用 OpenCLI；一旦 Kaze 成功取过一次数据，后续失败一律 fail-closed，不混用两个浏览器画像。
+- 上游 WAF 返回 403 `Nginx forbidden` / `请求失败，请稍后重试` 时，单次取数最多短退避重试 2 次（2s、4s）；仍失败则给出 `upstream_blocked` 或 `invalid_upstream_response`，不推进任何发布。
+- `collect` 的输出新增 `channel: kaze|opencli`，标明本次实际服务的通道；`source_consistency`、`source_atomicity` 与发布契约不变。
+- 原始文本必须保持未解析（`JsonNumber` 保留数字字面量），不得改用 `fetchJson()` 或已解析对象：数字文本变化会改变证据摘要、成交身份与快照 revision。
+- 详见站点画像 [`sites/tzzb.10jqka.com.cn/site.md`](../../../../sites/tzzb.10jqka.com.cn/site.md)。
+
 私有 SQLite、密钥、字段白名单配置以及导出的 SQL 必须在 Git 工作树之外的 0700 目录中，文件为 0600。下面变量仅在私有环境设置，不写进仓库或对话：`PORTFOLIO_DB`、`PORTFOLIO_KEY`、`PORTFOLIO_CONFIG`、`PORTFOLIO_ACCOUNT`、`PORTFOLIO_SQL`。白名单配置例如：
 
 ```json
@@ -98,7 +108,7 @@ python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" latest --account "$P
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
 ```
 
-采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
+采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数，并记录 `channel`。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
 
 无数据库密码时可离线渲染并通过已授权的 linked CLI 或 SQL 工具执行：
 

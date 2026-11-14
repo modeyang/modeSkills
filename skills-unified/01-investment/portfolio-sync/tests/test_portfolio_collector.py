@@ -13,9 +13,174 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'portfolio_collector.py'
+# The default collection channel must never reach the real Kaze browser during tests.
+os.environ['PORTFOLIO_KAZE_MCP'] = '/nonexistent-kaze-mcp-for-tests'
+
+# Raw upstream bodies (as strings, so numeric lexemes survive unchanged).
+KAZE_FIXTURES = {
+    'accounts': '{"error_code":0,"ex_data":{"manual":[{"manual_id":"synthetic","upload_time":"1767225600"}],"common":[],"rzrq":[],"fund":[]}}',
+    'positions': '{"error_code":0,"ex_data":{"upload_time":"1767225600","position":[{"code":"000001","count":"1","price":3.1400}]}}',
+    'trades': '{"error_code":0,"ex_data":{"total":"1","page":"1","max_page":"1","count":"200","list":[{"history_id":"k1","oid":"o","vid":"v","entry_date":"2026-01-01","code":"000001","entry_price":2.00}]}}',
+}
+
+# Minimal MCP stdio server: answers initialize, opens a REPL session, and returns
+# {status, bytes, sha} for each js call while writing the raw body to the private file.
+FAKE_KAZE_MCP = r'''#!/usr/bin/env python3
+import hashlib, json, os, re, sys
+
+mode = os.environ.get('FAKE_KAZE_MODE', 'ok')
+fixtures = json.loads(os.environ['FAKE_KAZE_FIXTURES'])
+
+def reply(message, payload):
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': payload}) + '\n')
+    sys.stdout.flush()
+
+fetches = 0
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    method = message.get('method')
+    if method == 'initialize':
+        reply(message, {'protocolVersion': '2025-06-18', 'capabilities': {},
+                        'serverInfo': {'name': 'fake-kaze', 'version': '0'}})
+    elif method == 'notifications/initialized':
+        continue
+    elif method == 'tools/call':
+        params = message['params']
+        if params['name'] == 'session_finish':
+            reply(message, {'content': [{'type': 'text', 'text': json.dumps({'ok': True, 'value': {'finished': True}})}], 'isError': False})
+            continue
+        code = params['arguments']['code']
+        if 'tabs.new' in code:
+            if mode == 'die_at_setup':
+                sys.exit(0)
+            value = {'opened': True}
+        else:
+            fetches += 1
+            if mode == 'die_after_first' and fetches > 1:
+                sys.exit(0)
+            kind = re.search(r'"kind": "(\w+)"', code).group(1)
+            directory = re.search(r'"dir": "([^"]+)"', code).group(1)
+            body = fixtures[kind].encode()
+            with open(directory + '/body.json', 'wb') as handle:
+                handle.write(body)
+            os.chmod(directory + '/body.json', 0o600)
+            sha = hashlib.sha256(body).hexdigest()
+            status = 200
+            if mode == 'bad_sha' and fetches >= 2:
+                sha = '0' * 64
+            if mode == 'forbidden' and fetches >= 2:
+                status = 403
+            if mode == 'waf_forever' or (mode == 'waf_then_ok' and fetches == 1):
+                status = 403
+            value = {'status': status, 'bytes': len(body), 'sha': sha}
+        reply(message, {'content': [{'type': 'text', 'text': json.dumps({'ok': True, 'value': value})}], 'isError': False})
+'''
 
 
 class CollectorTest(unittest.TestCase):
+    def kaze_env(self, root, mode='ok'):
+        bridge = root / 'fake-kaze-mcp'
+        bridge.write_text(FAKE_KAZE_MCP)
+        bridge.chmod(0o700)
+        return dict(os.environ, PORTFOLIO_KAZE_MCP=str(bridge), FAKE_KAZE_MODE=mode,
+                    FAKE_KAZE_FIXTURES=json.dumps(KAZE_FIXTURES))
+
+    def test_kaze_channel_collects_complete_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            db = root / 'private' / 'portfolio.sqlite'
+            run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect'],
+                                 env=self.kaze_env(root), capture_output=True, text=True)
+            result = json.loads(run.stdout)
+            self.assertEqual(result['status'], 'complete', run.stdout + run.stderr)
+            self.assertEqual(result['channel'], 'kaze')
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute('SELECT count(*) FROM observed_trades').fetchone()[0], 1)
+                self.assertEqual(conn.execute('SELECT count(*) FROM publication_outbox').fetchone()[0], 2)
+                snapshot = json.loads(conn.execute('SELECT payload FROM observed_snapshots').fetchone()[0])
+                self.assertEqual(snapshot['positions'][0]['price'], '3.1400')
+                trade = json.loads(conn.execute('SELECT payload FROM observed_trades').fetchone()[0])
+                self.assertEqual(trade['price'], '2.00')
+
+    def test_kaze_channel_fails_closed_on_corrupt_blocked_or_dead_channel(self):
+        for mode, expected in [('bad_sha', 'invalid_upstream_response'),
+                               ('forbidden', 'upstream_blocked'),
+                               ('die_after_first', 'browser_unavailable')]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                db = root / 'private' / 'portfolio.sqlite'
+                run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect'],
+                                     env=self.kaze_env(root, mode), capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                result = json.loads(run.stdout)
+                self.assertEqual(result['reason'], expected)
+                self.assertEqual(result['status'], 'incomplete')
+                self.assertEqual(result['channel'], 'kaze')
+
+    def test_kaze_channel_retries_transient_waf_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            db = root / 'private' / 'portfolio.sqlite'
+            run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect'],
+                                 env=self.kaze_env(root, 'waf_then_ok'), capture_output=True, text=True)
+            result = json.loads(run.stdout)
+            self.assertEqual(result['status'], 'complete', run.stdout + run.stderr)
+            self.assertEqual(result['channel'], 'kaze')
+
+    def test_first_failure_switches_channels_without_mixing_a_run(self):
+        for mode in ('waf_forever', 'die_at_setup'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                fake = root / 'opencli'
+                fake.write_text('''#!/usr/bin/env python3
+import json, sys
+args = sys.argv
+kind = args[args.index('--kind') + 1]
+fixtures = {
+    'accounts': '{"error_code":0,"ex_data":{"manual":[{"manual_id":"synthetic","upload_time":"1767225600"}],"common":[],"rzrq":[],"fund":[]}}',
+    'positions': '{"error_code":0,"ex_data":{"upload_time":"1767225600","position":[{"code":"000001","count":"1"}]}}',
+    'trades': '{"error_code":0,"ex_data":{"total":"0","page":"1","max_page":"1","count":"200","list":[]}}',
+}
+print(json.dumps({'ok': True, 'data': {'status': 200, 'body': fixtures[kind]}}))
+''')
+                fake.chmod(0o700)
+                db = root / 'private' / 'portfolio.sqlite'
+                env = dict(self.kaze_env(root, mode), PATH=f'{root}:' + os.environ['PATH'])
+                run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect'],
+                                     env=env, capture_output=True, text=True)
+                result = json.loads(run.stdout)
+                self.assertEqual(result['status'], 'complete', run.stdout + run.stderr)
+                self.assertEqual(result['channel'], 'opencli')
+
+    def test_missing_kaze_bridge_falls_back_to_opencli(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake = root / 'opencli'
+            fake.write_text('''#!/usr/bin/env python3
+import json, sys
+args = sys.argv
+kind = args[args.index('--kind') + 1]
+fixtures = json.loads(os.environ['FAKE_KAZE_FIXTURES']) if False else {
+    'accounts': '{"error_code":0,"ex_data":{"manual":[{"manual_id":"synthetic","upload_time":"1767225600"}],"common":[],"rzrq":[],"fund":[]}}',
+    'positions': '{"error_code":0,"ex_data":{"upload_time":"1767225600","position":[{"code":"000001","count":"1"}]}}',
+    'trades': '{"error_code":0,"ex_data":{"total":"0","page":"1","max_page":"1","count":"200","list":[]}}',
+}
+print(json.dumps({'ok': True, 'data': {'status': 200, 'body': fixtures[kind]}}))
+''')
+            fake.chmod(0o700)
+            db = root / 'private' / 'portfolio.sqlite'
+            env = dict(os.environ, PORTFOLIO_KAZE_MCP=str(root / 'missing-kaze-mcp'),
+                       PATH=f'{root}:' + os.environ['PATH'])
+            run = subprocess.run([sys.executable, str(SCRIPT), '--db', str(db), 'collect'],
+                                 env=env, capture_output=True, text=True)
+            result = json.loads(run.stdout)
+            self.assertEqual(result['status'], 'complete', run.stdout + run.stderr)
+            self.assertEqual(result['channel'], 'opencli')
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute('SELECT count(*) FROM observed_snapshots').fetchone()[0], 1)
     def test_unproven_pagination_cannot_promote_snapshot(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -107,6 +272,7 @@ print(json.dumps({'ok':True, 'data':{'status':200, 'body':body}}))
         import contextlib
         import io
         spec = importlib.util.spec_from_file_location('collector_numeric', SCRIPT)
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,6 +323,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_json_numeric_account_identifiers_are_validated(self):
         spec = importlib.util.spec_from_file_location('collector_json_numbers', SCRIPT)
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for raw, expected in [('42', '42'), ('0', '0'), ('1.0', None), ('1e2', None),
@@ -274,6 +441,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_oid_vid_trade_identity_preserves_history_and_is_idempotent(self):
         spec = importlib.util.spec_from_file_location('collector_identity', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -303,6 +471,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_oid_vid_conflicts_and_missing_fields_are_not_promoted(self):
         spec = importlib.util.spec_from_file_location('collector_conflict', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -339,6 +508,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_trade_entry_time_sets_publication_source_time(self):
         spec = importlib.util.spec_from_file_location('collector_trade_time', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -409,6 +579,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_entry_time_upgrade_keeps_the_superseded_payload_as_evidence(self):
         spec = importlib.util.spec_from_file_location('collector_time_upgrade', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -446,6 +617,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_legacy_history_identity_requires_review_before_pair_promotion(self):
         spec = importlib.util.spec_from_file_location('collector_legacy_identity', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -468,6 +640,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_history_identity_after_pair_identity_requires_review(self):
         spec = importlib.util.spec_from_file_location('collector_reverse_identity', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:
@@ -493,6 +666,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_best_effort_execution_proof_is_accepted_by_sync(self):
         spec = importlib.util.spec_from_file_location('sync_identity', SCRIPT.parent / 'portfolio_sync.py')
+        assert spec is not None and spec.loader is not None
         sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync)
         record = {'kind':'execution', 'account_id':'synthetic', 'source_id':'oid_vid:abc', 'revision':1,
@@ -507,6 +681,7 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
 
     def test_large_pagination_and_explicit_limit(self):
         spec = importlib.util.spec_from_file_location('collector_pages', SCRIPT)
+        assert spec is not None and spec.loader is not None
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
         with tempfile.TemporaryDirectory() as d:

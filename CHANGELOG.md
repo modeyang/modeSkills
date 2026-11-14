@@ -60,6 +60,28 @@
 - **验证**：离线合成数据测试覆盖部分分支、来源切换、时间异常、成交窗口与可比排名变化。
 - **限制**：调用方负责采集、交易日历和前一观察点的时间与口径验证；不提供实时采集、分钟动量、持仓建议或部署登记，后续父需求另行实现。
 
+### portfolio-sync — Kaze 浏览器优先采集通道（[Kaze Issue #62](https://github.com/jackwener/Kaze/issues/62)）
+
+- **需求**：把同花顺投资账本持仓与成交的采集优先切到 Kaze 浏览器，OpenCLI 保留为兜底；不改动 raw 文本、证据摘要、成交身份与发布契约。
+- **实现**：`scripts/portfolio_collector.py` 新增 `KazeChannel`（MCP stdio → Kaze `js` REPL → 同一组只读端点 POST → 原始响应写入 0700/0600 私有文件 → sha256 校验 → `JsonNumber` 解析），`fetch_raw` 负责分发；通道建立或本次首次取数失败才整次回退 OpenCLI，之后失败一律 fail-closed，不混用两个浏览器画像；WAF 403 短退避重试 2 次；`collect` 输出新增 `channel`。`tests/test_portfolio_collector.py` 用合成 MCP server 覆盖完整采集、数字字面量保真、WAF 重试、首取回退、损坏/403/通道死亡，并统一钉住测试通道避免触碰真实 Kaze；`references/operations.md`、`README.md`、`SKILL.md` 与 [`sites/tzzb.10jqka.com.cn/site.md`](sites/tzzb.10jqka.com.cn/site.md) 同步。
+- **验证**：`python3 -m unittest discover -s tests -v` 74 项全过；真实账本 smoke 在 Kaze 会话被 WAF 拦截时由首取回退 OpenCLI 完成（1 快照 / 185 成交 / 186 outbox / 0 冲突）；早前用 Kaze 原始响应喂给采集器同样得到 `complete`。两通道均已端到端验证（不同时点）。
+- **限制**：当前 Kaze 画像处于上游 WAF 持续拦截期，未取得一次 `channel=kaze` 的实时完整采集；401 登出态映射、单页超长响应、Kaze 外部 Agent 关闭时的错误码未实测；JS 模板由交互式 Kaze 实测与合成 MCP 测试覆盖，未做 Node 单测。发布侧、游标、发布域、字段白名单均未改动。
+- **交付文件**：`skills-unified/01-investment/portfolio-sync/scripts/portfolio_collector.py`、`tests/test_portfolio_collector.py`、`references/operations.md`、`README.md`、`SKILL.md`、`sites/tzzb.10jqka.com.cn/site.md`、`CHANGELOG.md`。
+
+### sites — 新增同花顺投资账本站点画像（[Kaze Issue #62](https://github.com/jackwener/Kaze/issues/62)）
+
+- **需求**：把 tzzb.10jqka.com.cn 的 Page map、最佳取数路径、Endpoints 与 Pitfalls 沉淀为可复用的 `site.md`，避免每次冷启动重新摸索。
+- **实现**：新增 `sites/README.md`（目录约定与写作规则）与 `sites/tzzb.10jqka.com.cn/site.md`；内容由 Kaze 浏览器实测（页面 hash 路由、13 个接口、参数契约与 403/400 报错形态）加 opencli `tzzb`/`tzzb-raw` 适配器交叉整理，每行标注确认日期。
+- **验证**：账户、持仓、汇总、趋势、盈亏对比、清仓、流水、自选、股票/基金搜索接口均返回 `error_code="0"`；裸表单缺 `userid`/`user_id` 复现 403；`cleared_position` 缺日期复现 400 Whitelabel HTML。
+- **限制**：已实测手工账户与融资融券账户读取；`common`/`fund` 账户参数与自选写入接口按适配器约定记录，未实测；未验证未登录态 401。画像不含账户 ID、金额或凭据。
+- **交付文件**：`sites/README.md`、`sites/tzzb.10jqka.com.cn/site.md`、`CHANGELOG.md`。
+
+### a-share-auction-analysis — 纳入 agent/global 并分发到 ~/.agents/skills
+
+- **需求**：集合竞价技能此前只在 `project/modeskills` 与 TeamAI `trader` 角色中，默认全局目标 `~/.agents/skills` 不可见。
+- **实现**：把 `mode/a-share-auction-analysis` 加入 `agent/global`，刷新锁文件，并用 harness deploy 只新增软链接（计划无删除、无冲突）。
+- **限制**：09:30 之后执行的产物按技能规则是事后回放（`degraded`），不是 09:26 定时报告。未投递飞书。
+- **交付文件**：`control-plane/profiles/agents/global.json`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
 
 ### teamai — T4 postPull 钩子与部署脚本废弃（[Issue #112](https://github.com/modeyang/modeSkills/issues/112)、[Ticket #116](https://github.com/modeyang/modeSkills/issues/116)）
 
