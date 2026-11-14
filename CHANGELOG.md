@@ -4,9 +4,9 @@
 
 ## 未发布
 
-### agent-archive — Grok Bot 自动归档与双重复盘守护（[规格 #129](https://github.com/modeyang/modeSkills/issues/129)）
+### agent-archive — Grok Bot 自动归档与双重复盘守护（[规格 #129](https://github.com/modeyang/modeSkills/issues/129)，[PR #130](https://github.com/modeyang/modeSkills/pull/130)）
 
-- **需求与实现**：确认 07:20 主任务 `agent-archive-daily-yesterday` 默认带入 Grok Bot `sand-client-persistence` 根目录、导出后执行 checksum 校验，并在 `successPrompt` 接线阶段一复盘；07:45 独立 `daily-archive-retro-guard` 在归档或复盘缺失时补齐，两者齐备时单行结束。复盘 playbook 已明确幂等追加、交易事实需核对账本/发布事件、工程交付需 Git/PR/CI 证据，归档需 manifest checksum 验证。全局软链指向本仓库 canonical skill；消费者知识库索引和 playbook 已指向 canonical 路径，旧脚本目录仅剩 Python 缓存。
+- **需求与实现**：#129 所需的 Grok Bot `value.entries` 解析、凭据脱敏、原子归档与 checksum 验证已存在于 canonical skill；36 项合成测试覆盖该实现。本 PR 不改动归档代码或本机运行态配置，只核验并记录既有闭环：07:20 主任务 `agent-archive-daily-yesterday` 默认带入 Grok Bot `sand-client-persistence` 根目录、导出后执行 checksum 校验，并在 `successPrompt` 接线阶段一复盘；07:45 独立 `daily-archive-retro-guard` 在归档或复盘缺失时补齐，两者齐备时单行结束。复盘 playbook 已明确幂等追加、交易事实需核对账本/发布事件、工程交付需 Git/PR/CI 证据，归档需 manifest checksum 验证。全局软链指向本仓库 canonical skill；消费者知识库索引和 playbook 已指向 canonical 路径，旧脚本目录仅剩 Python 缓存。
 - **验证**：检查 scheduler 配置确认两个任务均启用，cron 分别为 07:20 和 07:45；主任务命令含 Grok Bot root 与 `--verify-checksums`，成功提示含阶段一复盘；guard 提示含缺档/缺复盘处理及齐备后单行退出。`PYTHONPATH=.:scripts uv run --with pytest pytest tests -q`：36 passed；registry validate：0 error / 0 warning；`git diff --check` 通过。`lock check` 仍报 registry、agent/global、agent/xiaoyuzhou-podcast 三项既有哈希差异。
 - **限制**：主任务最近一次记录为 `Scheduled task was interrupted before completion`，当前 guard 尚未首次运行（runCount=0）；配置检查不能证明下一轮调度成功，须以后续真实运行及其 manifest/checksum/复盘文件核验。旧目录只剩 `__pycache__`，未把缓存当作可执行副本。
 - **交付文件**：`CHANGELOG.md`；运行态配置位于本机 Pi scheduler，canonical 实现位于 `skills-unified/03-agent-framework/agent-archive/`。
