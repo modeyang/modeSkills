@@ -14,7 +14,8 @@
     "mode/git-task-sync",
     "mode/invest-review",
     "mode/portfolio-sync",
-    "mode/agent-contract-architect"
+    "mode/agent-contract-architect",
+    "mode/a-share-intraday-analysis"
   ],
   "defaults": {
     "lockfile": "control-plane/skills.lock.json",

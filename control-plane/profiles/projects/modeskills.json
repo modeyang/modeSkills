@@ -12,7 +12,8 @@
     "mode/mx-stockpick",
     "mode/a-share-stock-dossier",
     "mode/git-task-sync",
-    "mode/a-share-auction-analysis"
+    "mode/a-share-auction-analysis",
+    "mode/a-share-intraday-analysis"
   ],
   "max_skills": 80,
   "max_tokens": 8000,
