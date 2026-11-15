@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### agent-archive — 同步主机归档守护 quick reference
+
+- **需求与实现**：更新 agent-archive 的本机 quick reference，引用已启用的 checksum + 复盘标题校验任务，并更正旧扁平脚本目录已删除的状态。此提交只更新技能说明；Pi scheduler 配置单独保存在主机运行态。
+- **验证**：确认全局 skill symlink 指向本 canonical 目录、旧路径不存在，scheduler 中新 shell guard 已启用；归档 checksum 与复盘标题的手工验证通过。
+- **限制**：说明描述当前主机配置，其他主机需按本地 scheduler 状态调整；新 guard 下一次定时运行尚未观察。
+- **交付文件**：`skills-unified/03-agent-framework/agent-archive/SKILL.md`、`CHANGELOG.md`。
+
 ### agent-archive — Grok Bot 自动归档与双重复盘守护（[规格 #129](https://github.com/modeyang/modeSkills/issues/129)，[PR #130](https://github.com/modeyang/modeSkills/pull/130)）
 
 - **需求与实现**：#129 所需的 Grok Bot `value.entries` 解析、凭据脱敏、原子归档与 checksum 验证已存在于 canonical skill；36 项合成测试覆盖该实现。本 PR 不改动归档代码或本机运行态配置，只核验并记录既有闭环：07:20 主任务 `agent-archive-daily-yesterday` 默认带入 Grok Bot `sand-client-persistence` 根目录、导出后执行 checksum 校验，并在 `successPrompt` 接线阶段一复盘；07:45 独立 `daily-archive-retro-guard` 在归档或复盘缺失时补齐，两者齐备时单行结束。复盘 playbook 已明确幂等追加、交易事实需核对账本/发布事件、工程交付需 Git/PR/CI 证据，归档需 manifest checksum 验证。全局软链指向本仓库 canonical skill；消费者知识库索引和 playbook 已指向 canonical 路径，消费者旧路径无源码，仅有的 `__pycache__` 已清理。
