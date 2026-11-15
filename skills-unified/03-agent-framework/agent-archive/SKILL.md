@@ -14,3 +14,9 @@ Use when asked to preserve local MemHub or native conversations (Pi, Codex, Work
 4. Verify an existing date offline with `PYTHONPATH=scripts python3 -m agent_archive.cli --date YYYY-MM-DD --output-dir PATH --verify-checksums`.
 
 The archive is a private derivative. Redaction covers only the prototype's known patterns and cannot guarantee removal of all secrets. Exports are verified in staging before an atomic directory exchange; see [README.md](README.md) for platform and interruption limits.
+
+## Machine quick reference (this host)
+
+- Daily automation: `agent-archive-daily-yesterday` archives yesterday at 07:20 (memhub + pi/codex/workbuddy/qoder/grokbot roots) and `daily-archive-retro-guard-verified` checks archive checksums and the reflection marker at 07:45 (see `~/.pi/agent/state/scheduler/tasks.json`). Invoke this skill manually only for ad-hoc dates or backfill.
+- Concrete params on this host: MemHub DB `~/.one-memory/one-memory.sqlite3`; Grok Bot root `~/Library/Application Support/Grok Bot/sand-client-persistence`. A bare run without `--native-root grokbot=...` will still report the "Grok Bot not configured" gap by design (only explicitly approved sources are read).
+- Canonical copy: this skill directory is a symlink to `~/opensrc/modeSkills/skills-unified/03-agent-framework/agent-archive/` (git-tracked there). The former `~/agent_tech/scripts/agent_archive/` flat-layout copy has been removed; keep the canonical skill as the only source.
