@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### control-plane — 修复 PR #131 lockfile 漂移
+
+- **需求与实现**：PR #131 的 `Skill Lifecycle & Harness Integrity` 因 `agent/global`、`agent/xiaoyuzhou-podcast` 及 registry 哈希与当前 registry/profile 输入不一致而失败。使用 `skill_harness.py lock update --write` 从当前源配置重建 `control-plane/skills.lock.json`，未修改 registry 或 profile。
+- **验证**：`python3 scripts/skill_harness.py lock check` 返回 `ok: true`、0 diff；registry validate 保持通过。
+- **限制**：锁文件为当前 registry/profile 的生成快照；未来源配置变更仍需同步刷新。
+- **交付文件**：`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### agent-archive — 同步主机归档守护 quick reference
 
 - **需求与实现**：更新 agent-archive 的本机 quick reference，引用已启用的 checksum + 复盘标题校验任务，并更正旧扁平脚本目录已删除的状态。此提交只更新技能说明；Pi scheduler 配置单独保存在主机运行态。
