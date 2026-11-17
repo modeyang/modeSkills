@@ -189,7 +189,7 @@ facets:
 
 ## 新增行业的最小步骤
 
-只改配置和内容，不改 Python。`examples/demo-*` 是虚构数据；`examples/pcb-industry` 是真实主题的未核验草图，且刻意不复用知识库里的旧 PCB 本体。
+只改配置和内容，不改 Python。`examples/demo-*` 是虚构数据；`examples/pcb-industry` 与 `examples/high-speed-interconnect` 是真实主题的未核验草图，前者按工序展开、后者按可竞争交付物展开，且都刻意不复用知识库里的旧 PCB 本体。
 
 1. 复制一个示例，保留原示例：
 
@@ -209,6 +209,6 @@ facets:
 
    构建先校验，失败不写产物；默认输出到 `paths.output/index.html`，也可用 `--out` 指定本体目录内的单文件。不同本体使用不同输出路径。
 
-参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 则是无来源、无公司卡的真实主题草图。
+参考 `examples/demo-ontology` 与 `examples/demo-energy` 的完整配置、公司卡与证据；`examples/pcb-industry` 与 `examples/high-speed-interconnect` 则是无来源、无公司卡的真实主题草图，两种不同的节点展开方式各有一个样本。
 
 使用 `query <ontology_dir> --theses [--json]` 查看假说；`critical_path` 仅为用户声明的节点顺序，校验只确认节点存在，未验证边连通或因果关系。

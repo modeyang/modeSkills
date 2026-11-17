@@ -21,6 +21,7 @@
 | `coverage` 部分类别是启发式 | `unresolved`/`invalidEvidence` 靠错误文本归类 | 已知债务：结构化错误分类未做 |
 | 节点/边证据是可选字段 | 不填 evidence 也能 `validate`/`build` 通过 | `coverage.missingEvidence` 显式报缺证节点/边数与清单；校验只查路径存在、相对且不越界，不判断来源是否支持结论 |
 | 中文优先文档 | 非中文读者门槛高 | 首版不做完整本地化 |
+| 第二个真实主题仍是结构草图 | `examples/high-speed-interconnect` 只有 18 节点 / 18 条低置信度边，无来源、无公司卡，不能当业务映射版使用 | 升级为业务映射版需要逐节点补一手来源、填 `evidence` 并用 exposure 承接公司业务；本轮未做 |
 | INVESTRAG legacy 卡只读 | 旧卡片没有证据链接、不会迁移 | 报告中标 `unmigratedCards`，需人工迁移 |
 | 浏览器测试依赖本机 Chrome 路径探测 | CI 里可能跳过而非失败 | 静态检查兜底，见 [references/acceptance.md](references/acceptance.md) |
 
@@ -41,7 +42,7 @@
 
 ## 安全与隐私
 
-- `examples/demo-*` 是虚构公司、虚构代码、虚构证据；`examples/pcb-industry` 是真实主题但无来源、无公司映射的草图。两者都不含真实研报原文、持仓、账户或个人信息。
+- `examples/demo-*` 是虚构公司、虚构代码、虚构证据；`examples/pcb-industry` 与 `examples/high-speed-interconnect` 是真实主题但无来源、无公司映射的草图。两者都不含真实研报原文、持仓、账户或个人信息。高速电互连示例的概念卡含有真实上市公司名称与代码，仅作为标注为“仅名单/待核”的研究待办候选，不是业务归属或推荐清单。
 - 证据和配置中的显式路径必须通过目录边界等严格校验；证据链接仅接受本体目录内存在的相对文件。
 - 导出元数据的自由文本检查是启发式：识别常见系统根目录、从边界开始的多层绝对路径、Windows 盘符和 UNC 路径，并跳过 HTTP(S) URL。路径与普通标签可能形似：未知根目录的单层路径可能漏检，多层标签也可能误报；不要依赖该检查清除所有敏感路径，发布前应人工审查内容。
 - 不要把你的私有知识库原文提交进本技能仓库；接入私有库请放在本仓库外的目录，用 `adapter: generic` 或 `adapter: investrag` 指向它。

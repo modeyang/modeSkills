@@ -3,7 +3,7 @@
 把行业研究从叙事推进到可校验结构：可追溯来源 → 环节/节点/关系 → 公司业务 Exposure → 校验通过的离线单文件图谱。
 
 - 图谱只表达结构关系，**不含行情**，不证明利润传导，不构成投资建议。
-- `examples/demo-*` 为**虚构合成**数据；`examples/pcb-industry` 是真实 PCB 主题的未核验结构草图（无来源、无公司映射）；许可为 MIT。
+- `examples/demo-*` 为**虚构合成**数据；`examples/pcb-industry` 与 `examples/high-speed-interconnect` 是两个真实产业主题的未核验结构草图（无来源、无公司映射）；许可为 MIT。
 
 ## 快速开始
 
@@ -48,6 +48,7 @@ uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 - `examples/demo-ontology`：3 节点 / 2 关系，含 direct、adjacent 与一个无公司映射节点（缺口示例）。
 - `examples/demo-energy`：第二个行业，仅靠配置与内容扩展，不改代码。
 - `examples/pcb-industry`：真实 PCB 主题的未核验结构草图，4 环节 / 20 节点 / 17 条低置信度关系，无来源、无公司映射；关系判断与已删除边见其 `concept.md`。
+- `examples/high-speed-interconnect`：真实 AI 服务器高速电互连主题的未核验结构草图，5 环节 / 18 节点 / 18 条低置信度关系，按可竞争交付物展开、4 族正交 facet、1 条故意留空的替代临界条件，无来源、无公司映射；公司候选发现队列与跨本体边界见其 `concept.md`。
 - `assets/templates/`：`init` 使用的本体配置、概念卡、公司卡、关系边与来源索引模板。
 
 知识库里另有一套旧 PCB 本体（`02_knowledge/concepts/concept_PCB产业链本体.md` 与 `pcb-ontology-graph.html` 产物）。`examples/pcb-industry` **刻意不复用、不对齐**该旧模型，只作为独立 MVP 的草图，避免出现第三套并列的 PCB 模型。

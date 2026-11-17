@@ -13,7 +13,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMOS = ('examples/demo-ontology', 'examples/demo-energy', 'examples/pcb-industry')
+DEMOS = ('examples/demo-ontology', 'examples/demo-energy', 'examples/pcb-industry',
+         'examples/high-speed-interconnect')
 REQUIRED_DOCS = ('SKILL.md', 'README.md', 'QUICKSTART.md', 'LIMITATIONS.md', 'CHANGELOG.md',
                  'DATA-NOTICE.md', 'ACCEPTANCE.md', 'references/method.md',
                  'references/visualization.md', 'references/adapters.md',
