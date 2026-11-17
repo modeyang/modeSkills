@@ -17,181 +17,177 @@ facets:
   - {id: 'form:subsystem', label: 算力与网络子系统}
   - {id: 'form:application', label: 终端应用}
   - {id: 'arch:backplane', label: 背板架构}
-  - {id: 'arch:direct_mate', label: 正交直插架构}
+  - {id: 'arch:orthogonal', label: 正交直插架构}
   - {id: 'arch:flyover', label: 飞线跳线架构}
   - {id: 'rate:56g_nrz', label: 56G NRZ}
   - {id: 'rate:112g_pam4', label: 112G PAM4}
   - {id: 'rate:224g_pam4', label: 224G PAM4}
   - {id: 'medium:copper', label: 直连铜互连}
-  - {id: 'medium:optical', label: 光互连}
 nodes:
   - id: interconnect.materials.copper_alloy
-    name: 高性能铜合金棒带材
+    name: 高弹性铜合金带材
     segment: materials
-    summary: 来源缺失 · 铍铜、磷青铜及钛铜合金带材，高速连接器端子核心导电与弹性基材。
-    bottleneck: 高抗拉强度（抗屈服）与高导电率平衡、残余应力各向异性及耐应力松弛性能
+    summary: 来源缺失 · 铍铜、磷青铜与钛铜带材，端子的导电与弹性基材；不是成品端子。
+    bottleneck: 抗拉强度与导电率的平衡、残余应力各向异性、长期插拔下的接触力衰减
     facets:
       - 'form:material'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.materials.engineering_plastic
-    name: 耐高温特种工程塑料
+  - id: interconnect.materials.dielectric_resin
+    name: 高频低介电绝缘胶粒
     segment: materials
-    summary: 来源缺失 · LCP（液晶高分子）及高耐热 PPS 树脂，用于绝缘胶芯与外壳注塑。
-    bottleneck: 超薄壁（0.15mm级）成型流动性、回流焊耐热变形一致性及低介电损耗（Low-Df）
+    summary: 来源缺失 · LCP 与高耐热 PPS 注塑料，用于绝缘胶芯与外壳；不是通用工程塑料。
+    bottleneck: 0.15mm 级薄壁成型流动性、回流焊耐热变形一致性、介电损耗 Df 一致性
     facets:
       - 'form:material'
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.materials.plating_chemistry
-    name: 精密电镀化学品与贵金属
+    name: 镀层与贵金属化工材料
     segment: materials
-    summary: 来源缺失 · 镀金、镀镍及低摩擦微硬度硬金复合电镀药水，保护端子接触区。
-    bottleneck: 微米级无缝镀层均匀性、长期插拔耐磨损（抗微动腐蚀）及电迁移抑制
+    summary: 来源缺失 · 镀金、镀镍与硬金复合药水，端子接触区的表面处理材料；不是整条电镀产线。
+    bottleneck: 微米级镀层均匀性、抗微动腐蚀与插拔耐磨寿命
     facets:
       - 'form:material'
       - 'rate:56g_nrz'
       - 'medium:copper'
-  - id: interconnect.materials.raw_twinax_cable
-    name: 极细同轴及差分跳线裸线
+  - id: interconnect.materials.pcb_substrate
+    name: 高速高频 PCB 基材
     segment: materials
-    summary: 来源缺失 · 银镀层铜导线加膨体 PTFE 或发泡 PE 绝缘包覆，极低损耗差分铜缆。
-    bottleneck: 线对内部物理对称度、发泡层介电均匀性与高频差分延迟差（Skew < 5ps/m）
+    summary: 来源缺失 · 承载走线与过孔的高速覆铜板；它的材料树属 PCB 本体范围，本体内只作相邻节点，不复制第二套材料树。
+    bottleneck: 高速板材的 Dk/Df 一致性与厚板过孔加工能力
     facets:
       - 'form:material'
-      - 'rate:224g_pam4'
+      - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.tooling.precision_mold
-    name: 超精密模具设计与加工
+  - id: interconnect.tooling.stamping_mold
+    name: 超精密多工位高速冲压模具
     segment: tooling
-    summary: 来源缺失 · 纳米级加工中心与慢走丝线切割制备的多腔级进冲压与微注塑模具。
-    bottleneck: 微米级模具型腔寿命、多腔注塑热平衡控制及精密刃口抗崩磨损
+    summary: 来源缺失 · 制备端子几何形貌的多腔级进冲压模具；不是通用五金冲模。
+    bottleneck: 微米级型腔精度与刃口耐磨寿命、多工位步距累积误差
     facets:
       - 'form:process'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.tooling.high_speed_stamping
-    name: 高速精密冲压与成型
+  - id: interconnect.tooling.insert_mold
+    name: 低介电塑件成型模具
     segment: tooling
-    summary: 来源缺失 · 连续高速冲床冲切端子鱼眼引脚、簧片与接触触点几何形貌。
-    bottleneck: 细微端子冲压毛刺控制、回弹补偿精度及冲制后接触力衰减控制
+    summary: 来源缺失 · 成型绝缘胶芯与外壳的精密注塑模具；与冲压模具是两条不同工艺路线。
+    bottleneck: 多腔热平衡控制与薄壁填充、脱模变形
     facets:
       - 'form:process'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.tooling.high_frequency_testing
-    name: 高频电磁仿真与信号完整性测试
+  - id: interconnect.tooling.si_test
+    name: 高频信号完整性测试
     segment: tooling
-    summary: 来源缺失 · 3D 全波电磁场仿真与矢量网络分析仪（VNA）频域/时域（TDR）参数验证。
-    bottleneck: 224G 夹具去嵌精确度、阻抗失配点精确定位与共模噪声抑制验证
+    summary: 来源缺失 · 矢量网络分析与时域反射测量的验证环节，含仿真与夹具去嵌；不是产品本身。
+    bottleneck: 224G 下夹具去嵌残差与阻抗失配点定位精度
     facets:
       - 'form:process'
       - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.contact_terminal
+    name: 精密接触端子
+    segment: components
+    summary: 来源缺失 · 冲压成型的簧片、鱼眼与触点零件，是连接器的内部零件；不是可独立插拔的成品连接器。
+    bottleneck: 接触力一致性、回弹补偿与冲压毛刺控制
+    facets:
+      - 'form:component'
+      - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.components.backplane_connector
     name: 高速背板连接器
     segment: components
-    summary: 来源缺失 · 部署于机箱背板与业务子卡间的高密度差分对连接器，承载纵向主干互连。
-    bottleneck: 56G/112G 下多层背板厚板过孔 Stub 效应、差分串扰及插拔导向对准容差
+    summary: 来源缺失 · 机箱背板与业务子卡之间的高密度差分对连接器，承载纵向主干互连；与板内飞线跳线是不同交付物。
+    bottleneck: 厚背板过孔残桩效应、差分串扰与导向对插容差
     facets:
       - 'form:component'
       - 'arch:backplane'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.components.flyover_cable_assembly
-    name: 板内飞线跳线组件
+  - id: interconnect.components.flyover_cable
+    name: 板内高速飞线跳线组件
     segment: components
-    summary: 来源缺失 · Near-Chip 架构直接用差分铜缆跳过 PCB 走线将 ASIC 信号引出至面板或背板。
-    bottleneck: 极细差分裸线与连接器端子自动激光焊接良率、端接区阻抗连续性及弯折疲劳
+    summary: 来源缺失 · 用差分铜缆跳过 PCB 走线、把芯片侧信号直接引到面板或背板的线缆总成；卖的是总成而不是单颗连接器。
+    bottleneck: 极细差分线与端子的自动化端接良率、端接区阻抗连续性、弯折疲劳
     facets:
       - 'form:component'
       - 'arch:flyover'
       - 'rate:224g_pam4'
       - 'medium:copper'
-  - id: interconnect.components.orthogonal_connector
-    name: 正交直接对插连接器
+  - id: interconnect.components.io_cage
+    name: 高速 I-O 模块与笼子
     segment: components
-    summary: 来源缺失 · 业务板与交换板以 90 度直接相交对插，取消中间传统背板。
-    bottleneck: 正交对插插入力与共面度配合公差、机框系统风道阻挡及散热风阻
-    facets:
-      - 'form:component'
-      - 'arch:direct_mate'
-      - 'rate:112g_pam4'
-      - 'medium:copper'
-  - id: interconnect.components.io_cage_connector
-    name: 高速 I/O 笼子与连接器
-    segment: components
-    summary: 来源缺失 · QSFP-DD、OSFP 及 PCIe CEM 等标准化外设面板插槽屏蔽笼与接口。
-    bottleneck: 112G/224G 散热片导热接触热阻、微动磨损导致的接触电阻跳变与 EMI 屏蔽效能
+    summary: 来源缺失 · OSFP、QSFP-DD 与 PCIe CEM 等面板端口的屏蔽笼与插座；与内部背板连接器不同用途。
+    bottleneck: 高功率模块的导热接触热阻、微动磨损导致的接触电阻跳变、EMI 屏蔽效能
     facets:
       - 'form:component'
       - 'rate:224g_pam4'
       - 'medium:copper'
-  - id: interconnect.components.external_dac_cable
-    name: 外部无源直连铜缆（DAC）
+  - id: interconnect.components.cable_assembly
+    name: 高速线缆组件
     segment: components
-    summary: 来源缺失 · 机架内短距（1-3米）服务器与交换机互联的双绞/同轴无源铜缆成品总成。
-    bottleneck: 长度增加带来的高频插入损耗（Insertion Loss）剧增与线缆弯折半径限制
+    summary: 来源缺失 · 机架内短距互联的成品线缆总成（含无源直连铜缆）；与飞线跳线区别在于跨机箱而非板内。
+    bottleneck: 长度增加带来的插损剧增与弯折半径限制
     facets:
       - 'form:component'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.components.optical_transceiver
-    name: 光模块互连
-    segment: components
-    summary: 来源缺失 · 将电信号转换为光信号的长距离数据中心通信器件。
-    bottleneck: 激光器功耗、发热、单比特成本与封装气密性
-    facets:
-      - 'form:component'
-      - 'rate:224g_pam4'
-      - 'medium:optical'
-  - id: interconnect.subsystems.ai_accelerator_board
-    name: AI 算力加速基板（OAM / UBB）
+  - id: interconnect.subsystems.ai_board
+    name: AI 加速板与 UBB
     segment: subsystems
-    summary: 来源缺失 · 承载多颗 AI 训练芯片与互联拓扑的机内高密加速卡子系统。
-    bottleneck: 芯片间全互联（All-to-All）高密拓扑布线极限与百瓦级散热热流密度
+    summary: 来源缺失 · 承载多颗加速芯片与板上互联拓扑的机内子系统；不是整机柜。
+    bottleneck: 芯片间全互联拓扑的布线密度极限与百瓦级散热热流密度
     facets:
       - 'form:subsystem'
       - 'arch:flyover'
       - 'rate:224g_pam4'
       - 'medium:copper'
-  - id: interconnect.subsystems.scaleup_switch_box
-    name: Scale-Up 互联交换机与背板
+  - id: interconnect.subsystems.switch_fabric
+    name: 交换机 Fabric 与背板系统
     segment: subsystems
-    summary: 来源缺失 · 负责机柜内算力节点私有总线低时延聚合的专属高速交换设备。
-    bottleneck: 交换矩阵巨量差分端口布线拥塞、端口间延迟抖动与整机框供电散热
+    summary: 来源缺失 · 机柜内算力节点私有总线与交换矩阵的聚合子系统；不是南北向以太网接入。
+    bottleneck: 巨量差分端口的布线拥塞、端口间时延抖动与整框供电散热
     facets:
       - 'form:subsystem'
-      - 'arch:backplane'
+      - 'arch:orthogonal'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.subsystems.top_of_rack_switch
-    name: 机柜顶交换机（ToR Switch）
+  - id: interconnect.subsystems.rack_interconnect
+    name: 机柜级整机互连
     segment: subsystems
-    summary: 来源缺失 · 数据中心机架顶部负责服务器南北向网络接入的以太网/InfiniBand 交换机。
-    bottleneck: 面板高密端口散热风道气流分配与高密度插拔可靠性
+    summary: 来源缺失 · 机柜内服务器、交换机与配线之间的整机级线缆与走线系统；不是机内板级互连。
+    bottleneck: 高密走线的可维护性、气流遮挡与整柜交付一致性
     facets:
       - 'form:subsystem'
-      - 'rate:224g_pam4'
+      - 'arch:orthogonal'
+      - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.applications.hyperscale_ai_cluster
-    name: 超大规模 AI 智算中心
+  - id: interconnect.applications.ai_cluster
+    name: AI 算力集群
     segment: applications
-    summary: 来源缺失 · 万卡级大模型预训练集群，对通信时延敏感、吞吐及可靠性要求极高。
-    bottleneck: 集群有效吞吐算力比（MFU）、长尾时延（Tail Latency）与单节点故障恢复代价
+    summary: 来源缺失 · 万卡级大模型训练集群，对时延与可靠性要求最高；是需求侧，不是供给业务。
+    bottleneck: 集群有效算力比、长尾时延与单节点故障恢复代价
     facets:
       - 'form:application'
       - 'rate:224g_pam4'
-      - 'medium:copper'
-  - id: interconnect.applications.enterprise_data_center
-    name: 企业级数据中心与云计算中心
+  - id: interconnect.applications.enterprise_dc
+    name: 企业级数据中心
     segment: applications
-    summary: 来源缺失 · 传统公有云、金融与企业混合算力基础设施。
-    bottleneck: 全生命周期 TCO、通用兼容性与标准化运维
+    summary: 来源缺失 · 公有云、金融与企业混合算力基础设施；对兼容性与运维重于极限速率。
+    bottleneck: 全生命周期成本、通用兼容性与标准化运维
     facets:
       - 'form:application'
-      - 'rate:56g_nrz'
-      - 'medium:copper'
+      - 'rate:112g_pam4'
+  - id: interconnect.applications.telecom_router
+    name: 电信骨干路由器
+    segment: applications
+    summary: 来源缺失 · 运营商骨干与城域网路由设备；可靠性等级与数据中心不同。
+    bottleneck: 长生命周期供货保障与电信级可用性
+    facets:
+      - 'form:application'
+      - 'rate:112g_pam4'
 paths:
   sources: sources
   extracted: extracted

@@ -1,133 +1,20 @@
-{
- "edges": [
-  {
-   "from": "interconnect.materials.copper_alloy",
-   "to": "interconnect.tooling.high_speed_stamping",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.materials.plating_chemistry",
-   "to": "interconnect.tooling.high_speed_stamping",
-   "relation": "uses",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.tooling.precision_mold",
-   "to": "interconnect.tooling.high_speed_stamping",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.materials.engineering_plastic",
-   "to": "interconnect.components.backplane_connector",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.tooling.high_speed_stamping",
-   "to": "interconnect.components.backplane_connector",
-   "relation": "processed_into",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.tooling.high_speed_stamping",
-   "to": "interconnect.components.orthogonal_connector",
-   "relation": "processed_into",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.tooling.high_speed_stamping",
-   "to": "interconnect.components.io_cage_connector",
-   "relation": "processed_into",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.materials.raw_twinax_cable",
-   "to": "interconnect.components.flyover_cable_assembly",
-   "relation": "processed_into",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.materials.raw_twinax_cable",
-   "to": "interconnect.components.external_dac_cable",
-   "relation": "processed_into",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.tooling.high_frequency_testing",
-   "to": "interconnect.components.backplane_connector",
-   "relation": "uses",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.components.optical_transceiver",
-   "to": "interconnect.components.external_dac_cable",
-   "relation": "adjacent_to",
-   "confidence": "low",
-   "facets": [
-    "medium:optical",
-    "medium:copper"
-   ]
-  },
-  {
-   "from": "interconnect.components.flyover_cable_assembly",
-   "to": "interconnect.components.backplane_connector",
-   "relation": "substitute_for",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.components.flyover_cable_assembly",
-   "to": "interconnect.subsystems.ai_accelerator_board",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.components.backplane_connector",
-   "to": "interconnect.subsystems.scaleup_switch_box",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.components.external_dac_cable",
-   "to": "interconnect.subsystems.top_of_rack_switch",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.components.io_cage_connector",
-   "to": "interconnect.subsystems.top_of_rack_switch",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.subsystems.ai_accelerator_board",
-   "to": "interconnect.applications.hyperscale_ai_cluster",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  },
-  {
-   "from": "interconnect.subsystems.top_of_rack_switch",
-   "to": "interconnect.applications.enterprise_data_center",
-   "relation": "feeds",
-   "confidence": "low",
-   "facets": []
-  }
- ]
-}
+{"edges": [
+  {"from": "interconnect.materials.copper_alloy", "to": "interconnect.components.contact_terminal", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.plating_chemistry", "to": "interconnect.components.contact_terminal", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.dielectric_resin", "to": "interconnect.components.backplane_connector", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.pcb_substrate", "to": "interconnect.components.backplane_connector", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.tooling.stamping_mold", "to": "interconnect.components.contact_terminal", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.tooling.insert_mold", "to": "interconnect.components.backplane_connector", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.tooling.si_test", "to": "interconnect.components.backplane_connector", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.contact_terminal", "to": "interconnect.components.backplane_connector", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.flyover_cable", "to": "interconnect.subsystems.ai_board", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.cable_assembly", "to": "interconnect.subsystems.rack_interconnect", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.io_cage", "to": "interconnect.subsystems.switch_fabric", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.flyover_cable", "to": "interconnect.components.backplane_connector", "relation": "substitute_for", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.backplane_connector", "to": "interconnect.subsystems.switch_fabric", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.subsystems.ai_board", "to": "interconnect.applications.ai_cluster", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.subsystems.switch_fabric", "to": "interconnect.applications.ai_cluster", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.subsystems.rack_interconnect", "to": "interconnect.applications.enterprise_dc", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.subsystems.switch_fabric", "to": "interconnect.applications.telecom_router", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.contact_terminal", "to": "interconnect.components.io_cage", "relation": "processed_into", "confidence": "low", "facets": []}
+]}

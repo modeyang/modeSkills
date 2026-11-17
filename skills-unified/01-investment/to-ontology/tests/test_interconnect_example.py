@@ -13,7 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / 'examples/high-speed-interconnect'
 SEGMENTS = ['materials', 'tooling', 'components', 'subsystems', 'applications']
-SUBSTITUTE = {'from': 'interconnect.components.flyover_cable_assembly',
+SUBSTITUTE = {'from': 'interconnect.components.flyover_cable',
               'to': 'interconnect.components.backplane_connector'}
 
 
@@ -69,11 +69,11 @@ class HighSpeedInterconnectExampleTest(unittest.TestCase):
         self.assertEqual({node['id'] for node in self.config()['nodes']} - connected, set())
         # processed_into is reserved for real material conversion, not process order.
         self.assertEqual({(e['from'], e['to']) for e in edges if e['relation'] == 'processed_into'}, {
-            ('interconnect.tooling.high_speed_stamping', 'interconnect.components.backplane_connector'),
-            ('interconnect.tooling.high_speed_stamping', 'interconnect.components.orthogonal_connector'),
-            ('interconnect.tooling.high_speed_stamping', 'interconnect.components.io_cage_connector'),
-            ('interconnect.materials.raw_twinax_cable', 'interconnect.components.flyover_cable_assembly'),
-            ('interconnect.materials.raw_twinax_cable', 'interconnect.components.external_dac_cable'),
+            ('interconnect.materials.copper_alloy', 'interconnect.components.contact_terminal'),
+            ('interconnect.materials.plating_chemistry', 'interconnect.components.contact_terminal'),
+            ('interconnect.materials.dielectric_resin', 'interconnect.components.backplane_connector'),
+            ('interconnect.components.contact_terminal', 'interconnect.components.backplane_connector'),
+            ('interconnect.components.contact_terminal', 'interconnect.components.io_cage'),
         })
 
     def test_example_has_no_company_mapping_and_states_source_gaps(self):
