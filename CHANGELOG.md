@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### to-ontology — 第二个真实主题示例：高速电互连产业本体（[规格 #133](https://github.com/modeyang/modeSkills/issues/133)）
+
+- **需求与实现**：技能此前只有一个真实产业主题示例（PCB，按工序展开）。新增 `examples/high-speed-interconnect`：AI 服务器与数据中心高速电互连（背板连接器 / 飞线跳线 / 大 I-O）的未核验结构草图，5 环节 / 18 节点 / 18 条低置信度关系 / 4 族正交 facet（`form:` / `arch:` / `rate:` / `medium:`）。节点粒度改按**可竞争交付物**展开，与 PCB 示例的工序展开形成对照，便于验证“节点粒度不能从现成分层拷来”。一条 `substitute_for` 边（飞线跳线 → 背板连接器）故意不填 `tipping_point`，让 `coverage.missingTippingPoints` 显式报出可见缺口；概念卡包含公司候选发现队列（华丰科技 688629.SH 为溯源起点，安费诺/泰科/中航光电/鼎通科技/博威合金等），逐条写角色、现状与入库前缺口，且**不写任何 exposure**。示例未改引擎、适配器、CLI 或渲染器代码。
+- **验证**：新增 `tests/test_interconnect_example.py` 断言结构契约、覆盖缺口（18 个未映射节点、18/18 缺证、唯一替代缺口索引 11）与产物安全（无外部资源、无宿主路径、含免责声明）；`scripts/acceptance.py` 示例清单扩为四套。技能离线测试 215 项全绿，`acceptance.py` 0 failure。
+- **限制**：该示例仍为结构草图（来源缺失、无公司卡），不可当作业务映射版或产业事实；发现队列中的真实公司名与代码仅为研究待办，不是归属主张；百节点以上渲染性能仍未测试。
+- **交付文件**：`skills-unified/01-investment/to-ontology/examples/high-speed-interconnect/`、`tests/test_interconnect_example.py`、`scripts/acceptance.py`、`SKILL.md`、`README.md`、`ACCEPTANCE.md`、`DATA-NOTICE.md`、`LIMITATIONS.md`、`CHANGELOG.md`、`references/{acceptance,method,visualization}.md`、根 `CHANGELOG.md`。
+
 ### control-plane — 修复 PR #131 lockfile 漂移
 
 - **需求与实现**：PR #131 的 `Skill Lifecycle & Harness Integrity` 因 `agent/global`、`agent/xiaoyuzhou-podcast` 及 registry 哈希与当前 registry/profile 输入不一致而失败。使用 `skill_harness.py lock update --write` 从当前源配置重建 `control-plane/skills.lock.json`，未修改 registry 或 profile。

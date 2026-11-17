@@ -1,6 +1,6 @@
 # 最终验收记录（T1–T10，#4–#13）
 
-本表只记录可重复的证据与当前限制；“通过”表示该 ticket 的验收点有对应实现和验证，并非功能无缺陷。`examples/demo-*` 为合成数据，`examples/pcb-industry` 为真实主题的未核验草图；静态图谱不含行情，不构成投资建议。
+本表只记录可重复的证据与当前限制；“通过”表示该 ticket 的验收点有对应实现和验证，并非功能无缺陷。`examples/demo-*` 为合成数据，`examples/pcb-industry` 与 `examples/high-speed-interconnect` 为真实主题的未核验草图；静态图谱不含行情，不构成投资建议。
 
 | Ticket | 范围 | 状态 | 验收证据 |
 | --- | --- | --- | --- |
@@ -23,6 +23,15 @@
 - `tests/test_pcb_example.py` 断言 PCB 示例保持「真实主题 + 来源缺失 + 全部低置信度 + 无公司卡」，`processed_into` 只保留内层→压合，构建产物无外部资源与宿主路径。
 - `tests/test_cli.py::test_node_and_edge_evidence_paths_are_validated_and_counted` 覆盖节点/边 `evidence` 的路径校验、`coverage.missingEvidence` 缺证计数与构建失败不写产物；测试项目已在 `tests/test_pcb_example.py` 中按实测更新为 17 条边。
 - `scripts/acceptance.py` 现在自检三套示例。
+
+## 本轮增量：第二个真实主题示例（#133）
+
+- 新增 [examples/high-speed-interconnect](examples/high-speed-interconnect)：真实 AI 服务器与数据中心高速电互连主题的未核验结构草图。5 环节（材料 / 工艺 / 器件 / 系统 / 应用）、18 节点、18 条低置信度关系、4 族正交 facet（`form:` / `arch:` / `rate:` / `medium:`）、无来源、无公司映射。
+- 节点粒度按可竞争交付物展开，与 `examples/pcb-industry` 的工序展开刻意不同：两者不复用、不对齐，高速 PCB 基材留在 PCB 本体。
+- 一条 `substitute_for` 边（板内飞线跳线 → 高速背板连接器）故意不填 `tipping_point`，`coverage` 预期将其报为 `missingTippingPoints`，索引 11；这是可见缺口而非遗漏。
+- 概念卡含公司候选发现队列（华丰科技 688629.SH 为溯源起点，含安费诺、泰科、中航光电、鼎通科技、博威合金等），逐条写角色、现状与入库前缺口；**不写任何 exposure**，队列成员标注为未核验候选。
+- `tests/test_interconnect_example.py` 断言结构契约（环节、18 节点、facet 家族、18 条 low 边、processed_into 只用于真实材料转化）、覆盖缺口（18 个未映射节点、18/18 缺证、唯一替代缺口索引 11）、产物安全（18 条低置信度边、无外部资源、无宿主路径、含免责声明）与内容约束（无公司卡、概念卡含来源缺失与发现队列）。
+- `scripts/acceptance.py` 的示例清单扩为四套；本轮实测：技能 215 测试全绿，`acceptance.py` 0 failure。
 
 ## #28 迁移状态（未完成）
 
@@ -77,7 +86,7 @@ python3 scripts/skill_harness.py lock check
 git diff --check
 ```
 
-`acceptance.py` 将三套示例复制到临时目录，在本体内构建并检查输出，避免改动已提交示例；CI 在干净 checkout 执行同一组检查。`coverage` 的示例预期缺口：`demo.act.motion`、`energy.capture.solar`，以及 `examples/pcb-industry` 的全部 20 个节点（全部缺公司映射，且 20 节点 / 17 边缺证）；三者均无 unresolved/error。
+`acceptance.py` 将四套示例复制到临时目录，在本体内构建并检查输出，避免改动已提交示例；CI 在干净 checkout 执行同一组检查。`coverage` 的示例预期缺口：`demo.act.motion`、`energy.capture.solar`，`examples/pcb-industry` 的全部 20 个节点（且 20 节点 / 17 边缺证），以及 `examples/high-speed-interconnect` 的全部 18 个节点（且 18 节点 / 18 边缺证、1 条替代临界条件缺失）；三者均无 unresolved/error。
 
 ## 尚未覆盖的 spec 能力
 

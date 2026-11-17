@@ -75,7 +75,7 @@ uv run --with pyyaml python -m ontology.cli coverage my-ontology --json
 uv run --with pyyaml python -m ontology.cli build my-ontology
 ```
 
-`validate` 与 `coverage` 非零退出表示结构或路径校验错误；`build` 先校验，失败不写半成品。`coverage` 的 `missingEvidence` 给出缺证节点/边数。机器校验通过不证明来源真实或图谱完整；独立 MVP 与 PCB 示例见 [references/acceptance.md](references/acceptance.md)。
+`validate` 与 `coverage` 非零退出表示结构或路径校验错误；`build` 先校验，失败不写半成品。`coverage` 的 `missingEvidence` 给出缺证节点/边数。机器校验通过不证明来源真实或图谱完整；两个真实主题示例（`examples/pcb-industry` 按工序展开、`examples/high-speed-interconnect` 按可竞争交付物展开）见 [references/acceptance.md](references/acceptance.md)。
 
 INVESTRAG 适配器与板块注册表在 `investrag/`，需显式设置仓库根目录：
 
@@ -91,4 +91,4 @@ INVESTRAG_ROOT=/path/to/INVESTRAG python3 investrag/build_ontology_view.py --ont
 - [adapters.md](references/adapters.md) · [acceptance.md](references/acceptance.md) · [LIMITATIONS.md](LIMITATIONS.md)
 - [ACCEPTANCE.md](ACCEPTANCE.md) · [CHANGELOG.md](CHANGELOG.md) · [DATA-NOTICE.md](DATA-NOTICE.md)
 
-MIT 许可；合成演示与来源缺失的 PCB 示例仅供参考，不构成投资建议。
+MIT 许可；合成演示与来源缺失的真实主题示例仅供参考，不构成投资建议。

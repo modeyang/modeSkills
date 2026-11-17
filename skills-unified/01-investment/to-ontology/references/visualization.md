@@ -55,10 +55,11 @@
 ## 本地验收命令
 
 ```sh
-# 构建三套示例
+# 构建四套示例
 uv run --with pyyaml python -m ontology.cli build examples/demo-ontology
 uv run --with pyyaml python -m ontology.cli build examples/demo-energy
 uv run --with pyyaml python -m ontology.cli build examples/pcb-industry
+uv run --with pyyaml python -m ontology.cli build examples/high-speed-interconnect
 
 # 无外部资源、无绝对路径
 grep -nE '<script[^>]+src=|<link[^>]+href=|https?://' examples/*/dist/index.html

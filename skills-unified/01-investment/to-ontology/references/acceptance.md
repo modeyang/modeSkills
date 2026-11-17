@@ -15,6 +15,17 @@ uv run --with pyyaml python -m ontology.cli build "${TMPDIR:-/tmp}/pcb-industry"
 
 目标目录应事先不存在；如已存在，选用新的空路径。`examples/pcb-industry` 是真实 PCB 主题的未核验结构草图：没有来源、没有公司映射，17 条关系全部为 `low`。预期所有 20 个节点都在 `unmappedNodes`，`missingEvidence` 报告 20 个节点、17 条边缺证，`unresolved`、`invalidEvidence`、`errors` 为空；这不代表对应产业中不存在公司或关系，只表示尚未研究。
 
+同一条命令可直接换成第二个真实主题：
+
+```sh
+cp -R examples/high-speed-interconnect "${TMPDIR:-/tmp}/high-speed-interconnect"
+uv run --with pyyaml python -m ontology.cli validate "${TMPDIR:-/tmp}/high-speed-interconnect"
+uv run --with pyyaml python -m ontology.cli coverage "${TMPDIR:-/tmp}/high-speed-interconnect" --json
+uv run --with pyyaml python -m ontology.cli build "${TMPDIR:-/tmp}/high-speed-interconnect"
+```
+
+`examples/high-speed-interconnect` 同样是来源缺失的结构草图，但按**可竞争交付物**而非工序展开：5 环节 / 18 节点 / 18 条低置信度关系。预期全部 18 个节点在 `unmappedNodes`，`missingEvidence` 报 18 个节点、18 条边缺证，`missingTippingPoints` 只剩索引 11 那条替代边，`unresolved`、`invalidEvidence`、`errors` 为空。
+
 构建新行业时：先收敛研究问题；独立收集并审计来源，在 `sources/` 和 `extracted/` 记录出处、日期与具体抽取；再按来源建立节点、关系和业务级 exposure，未知项留空或列入缺口。使用 `init` 可生成合成模板，必须替换或移除占位内容，不能将其当作真实证据。最后运行上述三个命令并检查离线 HTML。
 
 节点与边可选 `evidence`，写本体内相对来源文件；校验与公司卡同级（必须存在、相对、不越界）。没填证据会被 `coverage.missingEvidence` 显式计数，不能当作通过；有路径也不等于已核验。
@@ -125,8 +136,9 @@ cd skills-unified/01-investment/to-ontology
 # 1. 单元与 CLI 测试（含 fixture 级 adapter、init、覆盖回归）
 uv run --with pyyaml python -m unittest discover -s tests -v
 
-# 2. 三套示例：校验 + 构建 + 覆盖
-for demo in examples/demo-ontology examples/demo-energy examples/pcb-industry; do
+# 2. 四套示例：校验 + 构建 + 覆盖
+for demo in examples/demo-ontology examples/demo-energy examples/pcb-industry \
+            examples/high-speed-interconnect; do
   uv run --with pyyaml python -m ontology.cli validate "$demo"
   uv run --with pyyaml python -m ontology.cli build "$demo"
   uv run --with pyyaml python -m ontology.cli coverage "$demo" --json

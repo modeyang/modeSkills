@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- **第二个真实主题示例**（#133 / #134 / #135 / #136）：新增 `examples/high-speed-interconnect`，AI 服务器与数据中心高速电互连（连接器 / 飞线跳线 / 大 I-O）产业的未核验结构草图。5 环节 / 18 节点 / 18 条低置信度关系 / 4 族正交 facet（`form:` / `arch:` / `rate:` / `medium:`），无来源、无公司映射。节点粒度按**可竞争交付物**展开，与 `examples/pcb-industry` 的工序展开刻意不同。一条 `substitute_for` 边故意不填 `tipping_point`，`coverage.missingTippingPoints` 会显式报出；概念卡含公司候选发现队列（华丰科技 688629.SH 为溯源起点）但不写任何 exposure。测试：`tests/test_interconnect_example.py`，`scripts/acceptance.py` 示例清单扩为四套。
 - **完成度分层**：新增结构草图、业务映射版、投资研究版三层判据；交付须声明市场与节点范围。声明面向某市场但零映射属交付异常，海外主体不得充抵。
 - **技术证据分开**：业务归属、经济重要性、投资吸引力分别记录；业务成立而收入未单列时保留映射、占比记未知。
 - 指数成分可用于候选发现，不得当作业务归属证据。
