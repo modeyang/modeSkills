@@ -49,6 +49,13 @@
 
 关系（`edges.json`）同样是候选结构，共 18 条、全部标为 `low`，不得当作已核验的供应关系。关系语义以 [references/method.md](../../references/method.md) 第 7 节的受控词表为准，本文件不重新定义 `feeds`、`uses`、`processed_into` 等词。
 
+### 关系取舍说明
+
+- `processed_into` 只用于材料真的被加工成另一种交付物的情形（带材/塑件→接插件、裸线→线缆总成）；工序先后与设备供应一律用 `feeds` / `uses`。
+- 正交直插架构取消中间背板，但仍由同一套端子和塑件加工而来，因此保留 `high_speed_stamping → orthogonal_connector`；它消费的是同一个交换子系统，重复再连一条只会让同一笔需求被算两次，所以**不**单独建下游边，靠 `arch:direct_mate` facet 与文字说明区分。
+- 光模块与外部铜缆是同一面板端口下的不同介质选择，无直接供应关系，因此用 `adjacent_to`，不写成 `substitute_for`（本轮没有可观测的替代临界条件证据）。
+- 全部 18 个节点至少出现在一条关系里，不存在孤立节点；孤立节点会让覆盖报告看起来“完整”，实际却是漏水。左侧只有入边、没有出边的器件（如正交连接器、光模块）是草图口径，不表示它们没有下游。
+
 ## 缺口：替代临界条件未知
 
 `interconnect.components.flyover_cable_assembly` → `interconnect.components.backplane_connector` 是一条 `substitute_for` 边，但**故意不填** `tipping_point`。要填它，至少需要以下同口径证据：

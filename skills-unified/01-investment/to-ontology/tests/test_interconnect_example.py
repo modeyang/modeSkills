@@ -64,6 +64,9 @@ class HighSpeedInterconnectExampleTest(unittest.TestCase):
         substitutes = [edge for edge in edges if edge['relation'] == 'substitute_for']
         self.assertEqual([{key: edge[key] for key in ('from', 'to')} for edge in substitutes], [SUBSTITUTE])
         self.assertTrue(all('tipping_point' not in edge for edge in substitutes))
+        # No isolated nodes: an unconnected node makes coverage look complete while leaking.
+        connected = {edge['from'] for edge in edges} | {edge['to'] for edge in edges}
+        self.assertEqual({node['id'] for node in self.config()['nodes']} - connected, set())
         # processed_into is reserved for real material conversion, not process order.
         self.assertEqual({(e['from'], e['to']) for e in edges if e['relation'] == 'processed_into'}, {
             ('interconnect.tooling.high_speed_stamping', 'interconnect.components.backplane_connector'),
