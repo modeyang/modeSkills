@@ -1,0 +1,20 @@
+{"edges": [
+  {"from": "interconnect.materials.copper_alloy", "to": "interconnect.processes.high_speed_stamping", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.plating_chemistry", "to": "interconnect.processes.high_speed_stamping", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.precision_mold", "to": "interconnect.processes.high_speed_stamping", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.engineering_plastic", "to": "interconnect.components.backplane_connector", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.high_speed_stamping", "to": "interconnect.components.backplane_connector", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.high_speed_stamping", "to": "interconnect.components.orthogonal_connector", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.high_speed_stamping", "to": "interconnect.components.io_cage_connector", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.raw_twinax_cable", "to": "interconnect.components.flyover_cable_assembly", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.materials.raw_twinax_cable", "to": "interconnect.components.external_dac_cable", "relation": "processed_into", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.high_frequency_testing", "to": "interconnect.components.backplane_connector", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "interconnect.processes.high_frequency_testing", "to": "interconnect.components.flyover_cable_assembly", "relation": "uses", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.flyover_cable_assembly", "to": "interconnect.components.backplane_connector", "relation": "substitute_for", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.orthogonal_connector", "to": "interconnect.subsystems.scaleup_switch_box", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.flyover_cable_assembly", "to": "interconnect.subsystems.ai_accelerator_board", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.backplane_connector", "to": "interconnect.subsystems.scaleup_switch_box", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.io_cage_connector", "to": "interconnect.subsystems.top_of_rack_switch", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.components.external_dac_cable", "to": "interconnect.subsystems.top_of_rack_switch", "relation": "feeds", "confidence": "low", "facets": []},
+  {"from": "interconnect.subsystems.ai_accelerator_board", "to": "interconnect.applications.hyperscale_ai_cluster", "relation": "feeds", "confidence": "low", "facets": []}
+]}

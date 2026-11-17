@@ -1,0 +1,201 @@
+schema_version: 1
+id: high-speed-interconnect
+root: interconnect
+title: AI 服务器与数据中心高速电互连产业链（未核验结构草图）
+subtitle: 真实行业主题 · 来源缺失 · 无公司映射 · 关系均为低置信度
+adapter: generic
+segments:
+  - {id: materials, label: 上游材料, short: 材料}
+  - {id: processes, label: 精密模具与测试工艺, short: 工艺}
+  - {id: components, label: 互连器件, short: 器件}
+  - {id: subsystems, label: 算力与网络子系统, short: 系统}
+  - {id: applications, label: 终端应用, short: 应用}
+facets:
+  - {id: 'form:material', label: 原材料}
+  - {id: 'form:process', label: 工艺与测试}
+  - {id: 'form:component', label: 互连器件}
+  - {id: 'form:subsystem', label: 算力与网络子系统}
+  - {id: 'form:application', label: 终端应用}
+  - {id: 'arch:backplane', label: 背板架构}
+  - {id: 'arch:direct_mate', label: 正交直插架构}
+  - {id: 'arch:flyover', label: 飞线跳线架构}
+  - {id: 'rate:56g_nrz', label: 56G NRZ}
+  - {id: 'rate:112g_pam4', label: 112G PAM4}
+  - {id: 'rate:224g_pam4', label: 224G PAM4}
+  - {id: 'medium:copper', label: 直连铜互连}
+  - {id: 'medium:optical', label: 光互连}
+nodes:
+  - id: interconnect.materials.copper_alloy
+    name: 高性能铜合金棒带材
+    segment: materials
+    summary: 来源缺失 · 铍铜、磷青铜及钛铜合金带材，高速连接器端子核心导电与弹性基材。
+    bottleneck: 高抗拉强度（抗屈服）与高导电率平衡、残余应力各向异性及耐应力松弛性能
+    facets:
+      - 'form:material'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.materials.engineering_plastic
+    name: 耐高温特种工程塑料
+    segment: materials
+    summary: 来源缺失 · LCP（液晶高分子）及高耐热 PPS 树脂，用于绝缘胶芯与外壳注塑。
+    bottleneck: 超薄壁（0.15mm级）成型流动性、回流焊耐热变形一致性及低介电损耗（Low-Df）
+    facets:
+      - 'form:material'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.materials.plating_chemistry
+    name: 精密电镀化学品与贵金属
+    segment: materials
+    summary: 来源缺失 · 镀金、镀镍及低摩擦微硬度硬金复合电镀药水，保护端子接触区。
+    bottleneck: 微米级无缝镀层均匀性、长期插拔耐磨损（抗微动腐蚀）及电迁移抑制
+    facets:
+      - 'form:material'
+      - 'rate:56g_nrz'
+      - 'medium:copper'
+  - id: interconnect.materials.raw_twinax_cable
+    name: 极细同轴及差分跳线裸线
+    segment: materials
+    summary: 来源缺失 · 银镀层铜导线加膨体 PTFE 或发泡 PE 绝缘包覆，极低损耗差分铜缆。
+    bottleneck: 线对内部物理对称度、发泡层介电均匀性与高频差分延迟差（Skew < 5ps/m）
+    facets:
+      - 'form:material'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.processes.precision_mold
+    name: 超精密模具设计与加工
+    segment: processes
+    summary: 来源缺失 · 纳米级加工中心与慢走丝线切割制备的多腔级进冲压与微注塑模具。
+    bottleneck: 微米级模具型腔寿命、多腔注塑热平衡控制及精密刃口抗崩磨损
+    facets:
+      - 'form:process'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.processes.high_speed_stamping
+    name: 高速精密冲压与成型
+    segment: processes
+    summary: 来源缺失 · 连续高速冲床冲切端子鱼眼引脚、簧片与接触触点几何形貌。
+    bottleneck: 细微端子冲压毛刺控制、回弹补偿精度及冲制后接触力衰减控制
+    facets:
+      - 'form:process'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.processes.high_frequency_testing
+    name: 高频电磁仿真与信号完整性测试
+    segment: processes
+    summary: 来源缺失 · 3D 全波电磁场仿真与矢量网络分析仪（VNA）频域/时域（TDR）参数验证。
+    bottleneck: 224G 夹具去嵌精确度、阻抗失配点精确定位与共模噪声抑制验证
+    facets:
+      - 'form:process'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.backplane_connector
+    name: 高速背板连接器
+    segment: components
+    summary: 来源缺失 · 部署于机箱背板与业务子卡间的高密度差分对连接器，承载纵向主干互连。
+    bottleneck: 56G/112G 下多层背板厚板过孔 Stub 效应、差分串扰及插拔导向对准容差
+    facets:
+      - 'form:component'
+      - 'arch:backplane'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.flyover_cable_assembly
+    name: 板内飞线跳线组件
+    segment: components
+    summary: 来源缺失 · Near-Chip 架构直接用差分铜缆跳过 PCB 走线将 ASIC 信号引出至面板或背板。
+    bottleneck: 极细差分裸线与连接器端子自动激光焊接良率、端接区阻抗连续性及弯折疲劳
+    facets:
+      - 'form:component'
+      - 'arch:flyover'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.orthogonal_connector
+    name: 正交直接对插连接器
+    segment: components
+    summary: 来源缺失 · 业务板与交换板以 90 度直接相交对插，取消中间传统背板。
+    bottleneck: 正交对插插入力与共面度配合公差、机框系统风道阻挡及散热风阻
+    facets:
+      - 'form:component'
+      - 'arch:direct_mate'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.io_cage_connector
+    name: 高速 I/O 笼子与连接器
+    segment: components
+    summary: 来源缺失 · QSFP-DD、OSFP 及 PCIe CEM 等标准化外设面板插槽屏蔽笼与接口。
+    bottleneck: 112G/224G 散热片导热接触热阻、微动磨损导致的接触电阻跳变与 EMI 屏蔽效能
+    facets:
+      - 'form:component'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.external_dac_cable
+    name: 外部无源直连铜缆（DAC）
+    segment: components
+    summary: 来源缺失 · 机架内短距（1-3米）服务器与交换机互联的双绞/同轴无源铜缆成品总成。
+    bottleneck: 长度增加带来的高频插入损耗（Insertion Loss）剧增与线缆弯折半径限制
+    facets:
+      - 'form:component'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.components.optical_transceiver
+    name: 光模块互连
+    segment: components
+    summary: 来源缺失 · 将电信号转换为光信号的长距离数据中心通信器件。
+    bottleneck: 激光器功耗、发热、单比特成本与封装气密性
+    facets:
+      - 'form:component'
+      - 'rate:224g_pam4'
+      - 'medium:optical'
+  - id: interconnect.subsystems.ai_accelerator_board
+    name: AI 算力加速基板（OAM / UBB）
+    segment: subsystems
+    summary: 来源缺失 · 承载多颗 AI 训练芯片与互联拓扑的机内高密加速卡子系统。
+    bottleneck: 芯片间全互联（All-to-All）高密拓扑布线极限与百瓦级散热热流密度
+    facets:
+      - 'form:subsystem'
+      - 'arch:flyover'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.subsystems.scaleup_switch_box
+    name: Scale-Up 互联交换机与背板
+    segment: subsystems
+    summary: 来源缺失 · 负责机柜内算力节点私有总线低时延聚合的专属高速交换设备。
+    bottleneck: 交换矩阵巨量差分端口布线拥塞、端口间延迟抖动与整机框供电散热
+    facets:
+      - 'form:subsystem'
+      - 'arch:backplane'
+      - 'rate:112g_pam4'
+      - 'medium:copper'
+  - id: interconnect.subsystems.top_of_rack_switch
+    name: 机柜顶交换机（ToR Switch）
+    segment: subsystems
+    summary: 来源缺失 · 数据中心机架顶部负责服务器南北向网络接入的以太网/InfiniBand 交换机。
+    bottleneck: 面板高密端口散热风道气流分配与高密度插拔可靠性
+    facets:
+      - 'form:subsystem'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.applications.hyperscale_ai_cluster
+    name: 超大规模 AI 智算中心
+    segment: applications
+    summary: 来源缺失 · 万卡级大模型预训练集群，对通信时延敏感、吞吐及可靠性要求极高。
+    bottleneck: 集群有效吞吐算力比（MFU）、长尾时延（Tail Latency）与单节点故障恢复代价
+    facets:
+      - 'form:application'
+      - 'rate:224g_pam4'
+      - 'medium:copper'
+  - id: interconnect.applications.enterprise_data_center
+    name: 企业级数据中心与云计算中心
+    segment: applications
+    summary: 来源缺失 · 传统公有云、金融与企业混合算力基础设施。
+    bottleneck: 全生命周期 TCO、通用兼容性与标准化运维
+    facets:
+      - 'form:application'
+      - 'rate:56g_nrz'
+      - 'medium:copper'
+paths:
+  sources: sources
+  extracted: extracted
+  companies: companies
+  output: dist
+  concept: concept.md
+  edges: edges.json
