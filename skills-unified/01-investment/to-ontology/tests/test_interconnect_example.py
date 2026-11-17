@@ -15,6 +15,13 @@ EXAMPLE = ROOT / 'examples/high-speed-interconnect'
 SEGMENTS = ['materials', 'tooling', 'components', 'subsystems', 'applications']
 SUBSTITUTE = {'from': 'interconnect.components.flyover_cable',
               'to': 'interconnect.components.backplane_connector'}
+COVERAGE_KEYS = {'unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
+                 'invalidEvidence', 'unmigratedCards', 'unquantifiedExposures',
+                 'missingEvidence', 'missingTippingPoints', 'errors'}
+
+
+def endpoints(edge):
+    return {key: edge[key] for key in ('from', 'to')}
 
 
 class HighSpeedInterconnectExampleTest(unittest.TestCase):
@@ -62,7 +69,7 @@ class HighSpeedInterconnectExampleTest(unittest.TestCase):
         self.assertEqual({edge['confidence'] for edge in edges}, {'low'})
         self.assertTrue(all('evidence' not in edge for edge in edges))
         substitutes = [edge for edge in edges if edge['relation'] == 'substitute_for']
-        self.assertEqual([{key: edge[key] for key in ('from', 'to')} for edge in substitutes], [SUBSTITUTE])
+        self.assertEqual([endpoints(edge) for edge in substitutes], [SUBSTITUTE])
         self.assertTrue(all('tipping_point' not in edge for edge in substitutes))
         # No isolated nodes: an unconnected node makes coverage look complete while leaking.
         connected = {edge['from'] for edge in edges} | {edge['to'] for edge in edges}
@@ -86,6 +93,9 @@ class HighSpeedInterconnectExampleTest(unittest.TestCase):
         self.assertIn('公司候选发现队列', concept)
         self.assertIn('仅名单', concept)
         self.assertIn('688629', concept)
+        queue = concept.split('## 公司候选发现队列', 1)[1]
+        self.assertIn('不代表已核验归属', queue)
+        self.assertIn('不能当作推荐清单', queue)
 
     def test_validate_and_coverage_report_the_declared_gaps(self):
         result = self.run_cli('validate', self.example)
@@ -95,13 +105,15 @@ class HighSpeedInterconnectExampleTest(unittest.TestCase):
         manifest = json.loads(coverage.stdout)
         self.assertEqual(manifest['unmappedNodes'], [node['id'] for node in self.config()['nodes']])
         self.assertEqual(manifest['unresolved'] + manifest['invalidEvidence'] + manifest['errors'], [])
+        self.assertEqual(set(manifest), COVERAGE_KEYS)
         self.assertEqual(manifest['missingEvidence']['nodeCount'], 18)
         self.assertEqual(manifest['missingEvidence']['edgeCount'], 18)
         # The substitution gap must be reported by index, not silently dropped.
         gap = manifest['missingTippingPoints']
         self.assertEqual(len(gap), 1)
-        self.assertEqual({key: gap[0][key] for key in ('from', 'to')}, SUBSTITUTE)
-        self.assertEqual(gap[0]['index'], 11)
+        self.assertEqual(endpoints(gap[0]), SUBSTITUTE)
+        self.assertEqual(gap[0]['index'],
+                         [i for i, edge in enumerate(self.edges()) if edge['relation'] == 'substitute_for'][0])
 
     def test_build_output_is_offline_safe_and_marks_the_sketch(self):
         result = self.run_cli('build', self.example)
