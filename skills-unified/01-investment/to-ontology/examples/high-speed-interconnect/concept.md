@@ -32,9 +32,9 @@
 | interconnect.materials.engineering_plastic | 来源缺失 | LCP / PPS 介电与耐热数据来源 |
 | interconnect.materials.plating_chemistry | 来源缺失 | 镀层厚度与插拔寿命测试来源 |
 | interconnect.materials.raw_twinax_cable | 来源缺失 | 差分裸线损耗与 Skew 规格来源 |
-| interconnect.processes.precision_mold | 来源缺失 | 模具精度与寿命来源 |
-| interconnect.processes.high_speed_stamping | 来源缺失 | 冲压公差与接触力衰减来源 |
-| interconnect.processes.high_frequency_testing | 来源缺失 | 去嵌方法与阻抗测试口径来源 |
+| interconnect.tooling.precision_mold | 来源缺失 | 模具精度与寿命来源 |
+| interconnect.tooling.high_speed_stamping | 来源缺失 | 冲压公差与接触力衰减来源 |
+| interconnect.tooling.high_frequency_testing | 来源缺失 | 去嵌方法与阻抗测试口径来源 |
 | interconnect.components.backplane_connector | 来源缺失 | 厂商规格书与速率等级来源 |
 | interconnect.components.flyover_cable_assembly | 来源缺失 | 端接工艺与损耗数据来源 |
 | interconnect.components.orthogonal_connector | 来源缺失 | 正交架构产品说明来源 |
@@ -70,7 +70,7 @@
 | interconnect.components.io_cage_connector | related | 华丰科技（688629.SH） | 仅名单 | 笼子/连接器是否作为独立在售产品披露，或仅为整机配套 |
 | interconnect.components.backplane_connector | core | 安费诺（APH.N）、泰科电子（TEL.N） | 外部参照 | 保留海外主体作为全球基准，不伪造 A 股替身；需海外规格书与客户架构采用记录 |
 | interconnect.components.backplane_connector | related | 中航光电（002179.SZ） | 仅名单 | 特种与数据通信连接器业务的收入拆分，是否存在 112G 独立交付物 |
-| interconnect.processes.high_speed_stamping | related | 鼎通科技（688668.SH） | 仅名单 | 其交付是连接器端子/壳体等精密结构件（二级配套），与成品连接器不可混为一谈；需确认 tier_2 配套关系的一手证据 |
+| interconnect.tooling.high_speed_stamping | related | 鼎通科技（688668.SH） | 仅名单 | 其交付是连接器端子/壳体等精密结构件（二级配套），与成品连接器不可混为一谈；需确认 tier_2 配套关系的一手证据 |
 | interconnect.materials.copper_alloy | core | 博威合金（601137.SH） | 仅名单 | 高导耐热铜合金带材是否通过连接器厂商的端子冲压认证；客户认证公告或供应协议 |
 
 处置规则：

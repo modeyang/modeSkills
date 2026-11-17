@@ -6,7 +6,7 @@ subtitle: 真实行业主题 · 来源缺失 · 无公司映射 · 关系均为�
 adapter: generic
 segments:
   - {id: materials, label: 上游材料, short: 材料}
-  - {id: processes, label: 精密模具与测试工艺, short: 工艺}
+  - {id: tooling, label: 精密模具与测试工艺, short: 工艺}
   - {id: components, label: 互连器件, short: 器件}
   - {id: subsystems, label: 算力与网络子系统, short: 系统}
   - {id: applications, label: 终端应用, short: 应用}
@@ -61,27 +61,27 @@ nodes:
       - 'form:material'
       - 'rate:224g_pam4'
       - 'medium:copper'
-  - id: interconnect.processes.precision_mold
+  - id: interconnect.tooling.precision_mold
     name: 超精密模具设计与加工
-    segment: processes
+    segment: tooling
     summary: 来源缺失 · 纳米级加工中心与慢走丝线切割制备的多腔级进冲压与微注塑模具。
     bottleneck: 微米级模具型腔寿命、多腔注塑热平衡控制及精密刃口抗崩磨损
     facets:
       - 'form:process'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.processes.high_speed_stamping
+  - id: interconnect.tooling.high_speed_stamping
     name: 高速精密冲压与成型
-    segment: processes
+    segment: tooling
     summary: 来源缺失 · 连续高速冲床冲切端子鱼眼引脚、簧片与接触触点几何形貌。
     bottleneck: 细微端子冲压毛刺控制、回弹补偿精度及冲制后接触力衰减控制
     facets:
       - 'form:process'
       - 'rate:112g_pam4'
       - 'medium:copper'
-  - id: interconnect.processes.high_frequency_testing
+  - id: interconnect.tooling.high_frequency_testing
     name: 高频电磁仿真与信号完整性测试
-    segment: processes
+    segment: tooling
     summary: 来源缺失 · 3D 全波电磁场仿真与矢量网络分析仪（VNA）频域/时域（TDR）参数验证。
     bottleneck: 224G 夹具去嵌精确度、阻抗失配点精确定位与共模噪声抑制验证
     facets:
