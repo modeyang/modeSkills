@@ -35,7 +35,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.materials.dielectric_resin
-    name: 高频低介电绝缘胶粒
+    name: 高频低介电胶粒
     segment: materials
     summary: 来源缺失 · LCP 与高耐热 PPS 注塑料，用于绝缘胶芯与外壳；不是通用工程塑料。
     bottleneck: 0.15mm 级薄壁成型流动性、回流焊耐热变形一致性、介电损耗 Df 一致性
@@ -44,7 +44,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.materials.plating_chemistry
-    name: 镀层与贵金属化工材料
+    name: 镀层与贵金属材料
     segment: materials
     summary: 来源缺失 · 镀金、镀镍与硬金复合药水，端子接触区的表面处理材料；不是整条电镀产线。
     bottleneck: 微米级镀层均匀性、抗微动腐蚀与插拔耐磨寿命
@@ -53,7 +53,7 @@ nodes:
       - 'rate:56g_nrz'
       - 'medium:copper'
   - id: interconnect.materials.pcb_substrate
-    name: 高速高频 PCB 基材
+    name: 高速 PCB 基材
     segment: materials
     summary: 来源缺失 · 承载走线与过孔的高速覆铜板；它的材料树属 PCB 本体范围，本体内只作相邻节点，不复制第二套材料树。
     bottleneck: 高速板材的 Dk/Df 一致性与厚板过孔加工能力
@@ -62,7 +62,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.tooling.stamping_mold
-    name: 超精密多工位高速冲压模具
+    name: 高速冲压模具
     segment: tooling
     summary: 来源缺失 · 制备端子几何形貌的多腔级进冲压模具；不是通用五金冲模。
     bottleneck: 微米级型腔精度与刃口耐磨寿命、多工位步距累积误差
@@ -71,7 +71,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.tooling.insert_mold
-    name: 低介电塑件成型模具
+    name: 低介电塑件模具
     segment: tooling
     summary: 来源缺失 · 成型绝缘胶芯与外壳的精密注塑模具；与冲压模具是两条不同工艺路线。
     bottleneck: 多腔热平衡控制与薄壁填充、脱模变形
@@ -80,7 +80,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.tooling.si_test
-    name: 高频信号完整性测试
+    name: 信号完整性测试
     segment: tooling
     summary: 来源缺失 · 矢量网络分析与时域反射测量的验证环节，含仿真与夹具去嵌；不是产品本身。
     bottleneck: 224G 下夹具去嵌残差与阻抗失配点定位精度
@@ -108,7 +108,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.components.flyover_cable
-    name: 板内高速飞线跳线组件
+    name: 板内飞线跳线
     segment: components
     summary: 来源缺失 · 用差分铜缆跳过 PCB 走线、把芯片侧信号直接引到面板或背板的线缆总成；卖的是总成而不是单颗连接器。
     bottleneck: 端接区插损与阻抗连续性、极细差分线的自动化端接良率、弯折疲劳
@@ -118,7 +118,7 @@ nodes:
       - 'rate:224g_pam4'
       - 'medium:copper'
   - id: interconnect.components.io_cage
-    name: 高速 I-O 模块与笼子
+    name: 高速 I/O 笼子
     segment: components
     summary: 来源缺失 · OSFP、QSFP-DD 与 PCIe CEM 等面板端口的屏蔽笼与插座；与内部背板连接器不同用途。
     bottleneck: 高功率模块的导热接触热阻、微动磨损导致的接触电阻跳变、EMI 屏蔽效能
@@ -136,7 +136,7 @@ nodes:
       - 'rate:112g_pam4'
       - 'medium:copper'
   - id: interconnect.subsystems.ai_board
-    name: AI 加速板与 UBB
+    name: AI 加速板 UBB
     segment: subsystems
     summary: 来源缺失 · 承载多颗加速芯片与板上互联拓扑的机内子系统；不是整机柜。
     bottleneck: 芯片间全互联拓扑的布线密度极限与百瓦级散热热流密度
@@ -146,7 +146,7 @@ nodes:
       - 'rate:224g_pam4'
       - 'medium:copper'
   - id: interconnect.subsystems.switch_fabric
-    name: 交换机 Fabric 与背板系统
+    name: 交换矩阵与背板
     segment: subsystems
     summary: 来源缺失 · 机柜内算力节点私有总线与交换矩阵的聚合子系统；不是南北向以太网接入。
     bottleneck: 巨量差分端口的布线拥塞、端口间时延抖动与整框供电散热
