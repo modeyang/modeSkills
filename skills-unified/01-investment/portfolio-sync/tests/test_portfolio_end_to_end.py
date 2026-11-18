@@ -217,7 +217,11 @@ class AcceptanceTest(unittest.TestCase):
                     opencli = binary / 'opencli'
                     opencli.write_text(f'#!{sys.executable}\n' + script)
                     opencli.chmod(0o700)
-                env = dict(os.environ, PATH=f'{binary}:/usr/bin:/bin:/usr/sbin:/sbin')
+                env = dict(os.environ, PATH=f'{binary}:/usr/bin:/bin:/usr/sbin:/sbin',
+                           # Same precondition as the collector tests: neither network channel may answer
+                           # here, so an adapter failure stays an adapter failure on any machine.
+                           PORTFOLIO_MCP_AUTH='/nonexistent-mcp-auth-for-tests',
+                           PORTFOLIO_HUB_URL='http://127.0.0.1:9/mcp/magpie/hub/pi')
                 run = subprocess.run([sys.executable, str(COLLECTOR), '--db', str(directory / 'portfolio.sqlite'),
                                       'collect', '--account', ACCOUNT], env=env, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 1)

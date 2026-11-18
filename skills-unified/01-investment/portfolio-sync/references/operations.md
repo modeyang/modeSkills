@@ -2,16 +2,22 @@
 
 **历史发布分叉时停止：** 若游标曾被手工改动、保存的目标指纹不匹配，或远端事件身份与本地 outbox 不一致，常规同步不能证明历史数据已补齐。先按下文的恢复流程备份并只读对账；未完成核验前不要发布、确认或推进游标。
 
-以下路径相对本技能目录。需要 Python 3.11+、Node.js、OpenCLI 和已登录的浏览器桥；直连需 libpq 和目标数据库私有凭据。先只读检查 `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`。适配器由 `scripts/opencli/tzzb_raw.js` 和 `.mjs` 安装至 OpenCLI 的 `tzzb-raw` 目录，覆盖前检查现有文件。
+以下路径相对本技能目录。需要 Python 3.11+——**无人值守（cron/launchd）必须钉绝对解释器路径**：`/usr/bin/python3` 是 3.9，会在导入时就以 `requires Python 3.11+` 退出。采集首选官方投资账本 MCP（只需已有的 OAuth 凭据文件），兜底才需要 Node.js、OpenCLI 与已登录的浏览器桥；直连需 libpq 和目标数据库私有凭据。先只读检查 `opencli doctor`、`opencli tzzb whoami`、`opencli tzzb-raw --help`（仅在使用兜底通道时适用）。适配器由 `scripts/opencli/tzzb_raw.js` 和 `.mjs` 安装至 OpenCLI 的 `tzzb-raw` 目录，覆盖前检查现有文件。
 
-## 采集通道（Kaze 优先，OpenCLI 兜底）
+## 采集通道（hub 优先，再 MCP，Kaze 次之，OpenCLI 兜底）
 
-`portfolio_collector.py collect` 默认优先走 Kaze 浏览器：直接以 MCP stdio（`~/Library/Application Support/Kite/bin/kaze-mcp`）驱动 Kaze 的 `js` REPL，在页面上下文请求同一组 `tzzb` 只读端点，把**原始响应文本**写入私有目录（0700/0600）后由 Python 读取并校验 sha256；工具结果只回传状态与摘要，原始响应不进入 agent 上下文。需 Kaze 已安装、Settings > External Agents 已开启且登录态有效。用 `PORTFOLIO_KAZE_MCP` 覆盖桥路径；指向不存在的路径可强制使用 OpenCLI。
+`portfolio_collector.py collect` 默认优先使用本机 Magpie hub（`scripts/portfolio_hub.py`，默认 `http://127.0.0.1:3425/mcp/magpie/hub/pi`，可用 `PORTFOLIO_HUB_URL` 改指但只接受 loopback）。hub 自己维护账本登录，技能只是调用它的 `tzzb__*` 工具，因此不需要读任何 credential 文件，也不会与别的客户端争抢轮换中的 refresh token。归一化、校验、身份认领与发布规则与 MCP 通道完全同一套（直接继承 `portfolio_mcp.Channel`），只有传输不同。
 
-- 只有**通道建立阶段或本次首次取数失败**才回退 OpenCLI，且整次采集都用 OpenCLI；一旦 Kaze 成功取过一次数据，后续失败一律 fail-closed，不混用两个浏览器画像。
-- 上游 WAF 返回 403 `Nginx forbidden` / `请求失败，请稍后重试` 时，单次取数最多短退避重试 2 次（2s、4s）；仍失败则给出 `upstream_blocked` 或 `invalid_upstream_response`，不推进任何发布。
-- `collect` 的输出新增 `channel: kaze|opencli`，标明本次实际服务的通道；`source_consistency`、`source_atomicity` 与发布契约不变。
-- 原始文本必须保持未解析（`JsonNumber` 保留数字字面量），不得改用 `fetchJson()` 或已解析对象：数字文本变化会改变证据摘要、成交身份与快照 revision。
+hub 不可用时才用投资账本 MCP。
+
+- 凭据文件默认取客户端自身的存储（`~/.pi/agent/mcp-auth.json`），可用 `PORTFOLIO_MCP_AUTH` 改指到其他路径。该文件必须为 `0600`、不能是符号链接、不能位于 Git 工作树内，且目录不得被组/其他用户写入。**技能只读不写该文件**：刷新令牌用一次即轮换，与交互式客户端共用同一存储时，任一方刷新都会使另一方的副本失效，所以过期一律报 `mcp_token_expired` 并要求重新登录，绝不在采集进程里刷新。
+- 工具名不带服务器前缀（`promptAccountSelection`、`queryStockPosition`、`queryMoneyHistory`）；日期为 `yyyyMMdd`，所有参数（包括空账户参数）都是字符串。服务器可能无会话头地应答：有 `Mcp-Session-Id` 则沿用，没有则按无状态调用，不因此失败。
+- 通道优先级 `hub → mcp → kaze → opencli`，可由 `PORTFOLIO_CHANNEL` 或 `collect --channel <auto|hub|mcp|kaze|opencli>` 强制指定。只有**通道建立阶段或本次首次取数失败**才可降级，且整次采集只用一个通道；任一通道成功取过一次数据后，后续失败一律 fail-closed。
+- MCP 通道的已知降级（写入本地记录，不进入发布 payload）：持仓时间戳来自账户 `lastSyncTime`，与账户同源因而不是独立观测 → `position_timestamp_proven: false`；成交没有上游唯一 ID 与时分秒 → 身份按内容分组序号派生、来源时间为北京时间零点；流水没有总条数字段 → `total_proven: false`，区间条数由分页累加得出。基金账户不在本通道范围，命中时报 `mcp_account_unsupported`。
+- **换通道不得重复发布成交**：MCP 成交入库前必须先在同一账户、同一来源日内按业务内容（日期、代码、方向、数量、价格、金额）认领 `observed_trades` 已有身份；已有事件已被取代时不重复入队，并把认领关系记入本地 `mcp_identity_map`。集合内同内容多笔按组内序号区分，因此重跑不会膨胀 outbox。当日新买入可能尚未进入 T+1 持仓，这类代码只记为本地 `pending_settlement_codes`。
+- 浏览器兜底通道沿用原有约束：上游 WAF 返回 403 `Nginx forbidden` / `请求失败，请稍后重试` 时，单次取数最多短退避重试 2 次（2s、4s）；仍失败则给出 `upstream_blocked` 或 `invalid_upstream_response`，不推进任何发布。Kaze 以 MCP stdio（`~/Library/Application Support/Kite/bin/kaze-mcp`）驱动 `js` REPL，把**原始响应文本**写入私有目录后校验 sha256；用 `PORTFOLIO_KAZE_MCP` 覆盖桥路径。原始文本必须保持未解析（`JsonNumber` 保留数字字面量），数字文本变化会改变证据摘要、成交身份与快照 revision。
+- `collect` 的输出含 `channel: hub|mcp|kaze|opencli`，标明本次实际服务的通道；`source_consistency`、`source_atomicity` 与发布契约不变。
+- **账本里存在没有 `lastSyncTime` 的账户时，务必带 `--account`**（例如手工记账的「国金」）：`collect` 默认会遍历全部账户，其中一个账户无法证明持仓时点就会整次 fail-closed。生产调用方本来就固定传 `--account "$PORTFOLIO_ACCOUNT"`。
 - 详见站点画像 [`sites/tzzb.10jqka.com.cn/site.md`](../../../../sites/tzzb.10jqka.com.cn/site.md)。
 
 私有 SQLite、密钥、字段白名单配置以及导出的 SQL 必须在 Git 工作树之外的 0700 目录中，文件为 0600。下面变量仅在私有环境设置，不写进仓库或对话：`PORTFOLIO_DB`、`PORTFOLIO_KEY`、`PORTFOLIO_CONFIG`、`PORTFOLIO_ACCOUNT`、`PORTFOLIO_SQL`。白名单配置例如：
@@ -25,6 +31,24 @@
 ## PostgreSQL 直连
 
 `portfolio_sync.py` 的正常同步模式使用 libpq 直接连接 PostgreSQL，可不使用 Supabase CLI 或 MCP。它读取 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLMODE` 和可选的 `PGSSLROOTCERT`；`PGHOST` 必须是技能内固定的 TradingBot 直连主机，端口为 `5432`、数据库为 `postgres`，TLS 必须为 `verify-full`。不要使用 connection pooler 地址或把密码放进命令行参数。
+
+### 只有 IPv6 路由时经本地隧道发布（显式 opt-in）
+
+若该直连主机在本机只有 AAAA 记录而已方无 IPv6 路由，可用本地 TCP 隧道（例如经 HTTP `CONNECT` 代理转发到同一主机同一端口）把连接带出去。此时额外设置 `PORTFOLIO_ROUTE=1` 与 `PGHOSTADDR=127.0.0.1`：
+
+- 只有 `PORTFOLIO_ROUTE` 存在时才允许 `PGHOSTADDR`；未开启时它仍被当作**非法 `PG*` 变量**直接拒绝（默认行为不变）。
+- `PGHOSTADDR` 只允许 `127.0.0.1`，且 `PGHOST` 必须是钉死的直连主机；否则拒绝。
+- 它只改 TCP 路由，**不改身份**：证书仍以真实主机名做 `verify-full` 校验（配 `PGSSLROOTCERT`），主机/库/用户/TLS 模式都不变。
+- 端口必须保持 `5432`：发布指纹绑定 `(host, port, database, user, TLS)`，换端口会被 `key, configuration or target changed` 拦住。
+- 隧道进程不随技能常驻，发布结束后可关闭；无人值守发布需自己保证隧道存活。
+
+```sh
+# 例：隧道已监听 127.0.0.1:5432
+PGHOST=db.<ref>.supabase.co PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+PGSSLMODE=verify-full PGSSLROOTCERT=$PORTFOLIO_SSL_ROOT_CERT \
+PGHOSTADDR=127.0.0.1 PORTFOLIO_ROUTE=1 \
+python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
+```
 
 脚本不接受 `DATABASE_URL`/URI 参数。若使用 Supabase Dashboard 提供的 Direct connection URI，先将完整 URI 放在 Git 工作树外的单行 `0600` 文件中（父目录 `0700`），在本地进程内解析并设置上述 `PG*` 变量，再运行同步器；不要打印 URI、放进 shell history 或提交到仓库。URI 的 `sslmode=require` 不覆盖技能的 `verify-full` 要求。下载项目的 CA 证书后通过 `PGSSLROOTCERT` 指定；证书链验证失败时停止，不要降级 TLS 校验。
 
@@ -108,7 +132,15 @@ python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" latest --account "$P
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
 ```
 
-采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数，并记录 `channel`。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
+采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数，并记录 `channel`。MCP 通道报 `mcp_token_expired` 时先重新登录客户端（`pi mcp login tzzb`）再重试；报 `mcp_auth_required` 时先确认凭据文件存在与、模式与位置。采集前先把本地账本备份到 Git 外的 0600 文件。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
+
+发布前会按内容拦截重采的成交（见[数据契约](data-contract.md)）：`processed` 仍按游标推进的行数计数，被拦截的事件不会出现在 SQL 批次里也不会公开。要核对拦截结果，只读查询本地账本的 `publish_plan` 表（`decision`、`content`、`decided_at`）：
+
+```sh
+sqlite3 "$PORTFOLIO_DB" "SELECT decision, count(*) FROM publish_plan GROUP BY decision;"
+```
+
+判定一次写入即冻结。不要手工删改 `publish_plan` 或游标来“放行”某条判定：认为拦截有误时，先只读比对两侧内容与采集运行号，再按历史补入流程单独授权处理。
 
 无数据库密码时可离线渲染并通过已授权的 linked CLI 或 SQL 工具执行：
 

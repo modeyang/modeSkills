@@ -9,6 +9,7 @@ import atexit
 import contextlib
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import queue
@@ -23,6 +24,12 @@ import threading
 import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
+
+if sys.version_info < (3, 11):
+    # Unattended runs resolve /usr/bin/python3 (3.9) unless the caller pins an absolute path; say so once.
+    raise SystemExit('portfolio-sync requires Python 3.11+ (got %d.%d); pin the interpreter path in cron.'
+                     % sys.version_info[:2])
 
 ACCOUNT_FIELDS = {'account_id', 'name', 'type', 'broker', 'broker_type', 'merge', 'updated_at'}
 SUMMARY_FIELDS = {'account_id', 'account_name', 'account_type', 'total_asset', 'total_value', 'cash', 'position_rate', 'profit', 'profit_rate', 'day_profit', 'day_rate', 'position_count'}
@@ -43,9 +50,33 @@ EXIT_REASONS = {2: 'adapter_missing', 69: 'browser_unavailable', 75: 'upstream_t
 KAZE_MCP_DEFAULT = str(Path.home() / 'Library' / 'Application Support' / 'Kite' / 'bin' / 'kaze-mcp')
 KAZE_INIT_DEADLINE = 90.0
 KAZE_FETCH_DEADLINE = 120.0
-FETCH_SOURCE = 'kaze'
+# Channel order: the local hub (it owns the ledger sign-in), then the ledger MCP using this machine's
+# own credential file, then the browser bridges. PORTFOLIO_CHANNEL forces one of them.
+FETCH_SOURCE = os.environ.get('PORTFOLIO_CHANNEL', 'auto') or 'auto'
+CHANNELS = ('auto', 'hub', 'mcp', 'kaze', 'opencli')
 FETCH_CHANNEL = None
 _KAZE_STATE = None
+# The ledger channels are constructed from dynamically loaded modules, so their type is only known at runtime.
+_MCP_STATE: Any = None
+_HUB_STATE: Any = None
+MCP_IDENTITY = 'mcp:'
+# Channels that deliver fills without an upstream ID, so identity must be adopted from the stored ledger.
+IDLESS_CHANNELS = ('mcp', 'hub')
+
+
+def _load_module(name):
+    # Imported lazily so a machine without OAuth material still collects over the browser.
+    path = Path(__file__).resolve().parent / (name + '.py')
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError('adapter_missing')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_mcp():
+    return _load_module('portfolio_mcp')
 
 
 class ChannelUnavailable(Exception):
@@ -272,6 +303,46 @@ def _shutdown_kaze_channel():
     _KAZE_STATE = False
 
 
+def _shutdown_mcp_channel():
+    global _MCP_STATE
+    channel = _MCP_STATE
+    if channel is not None and channel is not False:
+        channel.close()
+    _MCP_STATE = False
+
+
+def _shutdown_hub_channel():
+    global _HUB_STATE
+    channel = _HUB_STATE
+    if channel is not None and channel is not False:
+        channel.close()
+    _HUB_STATE = False
+
+
+def _hub_channel():
+    global _HUB_STATE
+    if _HUB_STATE is None:
+        try:
+            _HUB_STATE = _load_module('portfolio_hub').Channel(page_size=200)
+        except (ImportError, AttributeError, OSError, ValueError):
+            _HUB_STATE = False
+    channel = _HUB_STATE
+    return channel if channel is not False else None
+
+
+def _mcp_channel():
+    global _MCP_STATE
+    if _MCP_STATE is None:
+        try:
+            module = _load_mcp()
+            _MCP_STATE = module.Channel(page_size=200)
+        except (ImportError, AttributeError, OSError, ValueError):
+            # An unavailable ledger MCP module is a missing channel, never a run-ending error.
+            _MCP_STATE = False
+    channel = _MCP_STATE
+    return channel if channel is not False else None
+
+
 def _kaze_channel():
     global _KAZE_STATE
     if _KAZE_STATE is None:
@@ -314,6 +385,7 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS publication_outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS snapshot_publication(account TEXT NOT NULL, source_time TEXT NOT NULL, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, PRIMARY KEY(account, source_time));
     CREATE TABLE IF NOT EXISTS trade_publication(account TEXT NOT NULL, history_id TEXT NOT NULL, PRIMARY KEY(account, history_id));
+    CREATE TABLE IF NOT EXISTS mcp_identity_map(account TEXT NOT NULL, identity TEXT NOT NULL, signature TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(account, identity));
     ''')
     except sqlite3.Error:
         db.close()
@@ -370,7 +442,39 @@ def fetch_raw_opencli(kind, account=0, page=1):
 
 def fetch_raw(kind, account=0, page=1):
     global FETCH_CHANNEL
-    if FETCH_SOURCE == 'kaze':
+    if FETCH_SOURCE in ('auto', 'hub'):
+        channel = _hub_channel()
+        if channel is not None:
+            FETCH_CHANNEL = 'hub'
+            try:
+                data = channel.fetch(kind, account, page)
+            except ValueError:
+                # A dead hub before it served anything is a missing channel, never a half-run.
+                if channel.served:
+                    raise
+                _shutdown_hub_channel()
+            else:
+                channel.served = True
+                return data
+        elif FETCH_SOURCE == 'hub':
+            raise ValueError('hub_unavailable')
+    if FETCH_SOURCE in ('auto', 'mcp'):
+        channel = _mcp_channel()
+        if channel is not None:
+            FETCH_CHANNEL = 'mcp'
+            try:
+                data = channel.fetch(kind, account, page)
+            except ValueError:
+                # Only a first-fetch failure may leave MCP; a mid-run failure stays fail-closed.
+                if channel.served:
+                    raise
+                _shutdown_mcp_channel()
+            else:
+                channel.served = True
+                return data
+        elif FETCH_SOURCE == 'mcp':
+            raise ValueError('mcp_unavailable')
+    if FETCH_SOURCE in ('auto', 'kaze'):
         channel = _kaze_channel()
         if channel is not None:
             FETCH_CHANNEL = 'kaze'
@@ -390,6 +494,9 @@ def fetch_raw(kind, account=0, page=1):
                 return data
             # Only a first-fetch failure may switch channels: no run mixes two browser profiles.
             _shutdown_kaze_channel()
+    if FETCH_SOURCE == 'opencli':
+        FETCH_CHANNEL = 'opencli'
+        return fetch_raw_opencli(kind, account=account, page=page)
     FETCH_CHANNEL = 'opencli'
     return fetch_raw_opencli(kind, account=account, page=page)
 
@@ -525,6 +632,74 @@ def account_identity(kind, row):
     return value if type(value) is str and re.fullmatch(r'[A-Za-z0-9_.-]+', value) else None
 
 
+def canonical_number(value):
+    """Channel-independent numeric identity: 83.35 and 83.3500 are the same fill."""
+    if not isinstance(value, str):
+        return None
+    try:
+        number = Decimal(value)
+    except (InvalidOperation, ValueError):
+        return None
+    return str(number.normalize()) if number.is_finite() else None
+
+
+def execution_content_key(item):
+    """The business content that identifies one fill across collection channels."""
+    if not isinstance(item, dict):
+        return None
+    labels = [item.get(field) for field in ('date', 'code', 'side')]
+    if any(not isinstance(value, str) or not value for value in labels):
+        return None
+    numbers = [canonical_number(item.get(field)) for field in ('quantity', 'price', 'amount')]
+    if any(value is None for value in numbers):
+        return None
+    return json.dumps([*labels, *numbers], ensure_ascii=False, separators=(',', ':'))
+
+
+def execution_groups(db, account, date, cache):
+    """Stored identities per business content for one account-day, in a stable order.
+
+    Legacy (upstream-ID) identities sort first, then MCP-minted ones by their ordinal, so a fill's
+    position in its content group decides its identity and re-collecting never re-publishes it.
+    """
+    if (account, date) not in cache:
+        rows = db.execute('SELECT history_id,payload FROM observed_trades WHERE account=? AND date=?',
+                          (account, date)).fetchall()
+        grouped = {}
+        for history_id, payload in rows:
+            try:
+                key = execution_content_key(json.loads(payload))
+            except (ValueError, TypeError):
+                continue
+            if key is not None:
+                grouped.setdefault(key, []).append(history_id)
+        for key, members in grouped.items():
+            legacy = sorted(value for value in members if not value.startswith(MCP_IDENTITY))
+            minted = sorted((value for value in members if value.startswith(MCP_IDENTITY)), key=mcp_ordinal)
+            grouped[key] = [*legacy, *minted]
+        cache[(account, date)] = grouped
+    return cache[(account, date)]
+
+
+def mcp_ordinal(identity):
+    parts = identity.split(':')
+    return int(parts[1]) if len(parts) > 2 and parts[1].isdigit() else 0
+
+
+def adopt_identity(db, account, item, cache, seen):
+    """Give an ID-less MCP fill the identity its content group already holds, or mint the next one."""
+    key = execution_content_key(item)
+    if key is None:
+        raise ValueError('invalid_upstream_response')
+    members = execution_groups(db, account, item['date'], cache).get(key, [])
+    position = seen.get((account, key), 0)
+    seen[(account, key)] = position + 1
+    if position < len(members):
+        return members[position], key
+    return MCP_IDENTITY + str(position) + ':' + hashlib.sha256(
+        json.dumps([account, key, position]).encode()).hexdigest(), key
+
+
 def collect(db, selected_account=None):
     global FETCH_CHANNEL
     FETCH_CHANNEL = None
@@ -534,6 +709,9 @@ def collect(db, selected_account=None):
     snapshots = []
     trades = {}
     conflicts = 0
+    adoption = {}
+    groups = {}
+    seen_fills = {}
     try:
         account_data = fetch_raw('accounts')
         accounts = []
@@ -597,6 +775,10 @@ def collect(db, selected_account=None):
                               'completeness': 'complete', 'source_consistency': 'best_effort', 'source_atomicity': 'unknown',
                               'account': scalar_fields(account_row, {'name': 'name', 'type': 'type'}),
                               'positions': normalized_positions})
+            snapshot = snapshots[-1]
+            if position_data.get('position_timestamp_proven') is False:
+                # MCP carries no independent position timestamp; keep that local, never published.
+                snapshot['position_timestamp_proven'] = False
             pagination = None
             identity_mode = None
             metadata_present = None
@@ -628,19 +810,24 @@ def collect(db, selected_account=None):
                     item = publication_numbers(scalar_fields(row, trade_map), ('quantity', 'price', 'cost', 'amount', 'transfer_fee', 'commission', 'fee_total'))
                     def valid_id(value):
                         return (type(value) is str or (type(value) is JsonNumber and value.isascii() and value.isdigit())) and bool(value.strip()) and value == value.strip()
-                    pair_mode = 'oid' in row or 'vid' in row
-                    if identity_mode is not None and pair_mode != identity_mode:
-                        raise ValueError('trade_identity_mixed')
-                    identity_mode = pair_mode
-                    if pair_mode:
-                        if not valid_id(item.get('oid')) or not valid_id(item.get('vid')):
-                            raise ValueError('trade_id_invalid')
-                        # shortcut: source pair stability is unproven; upgrade when the provider guarantees an execution ID.
-                        ident = 'oid_vid:' + hashlib.sha256(json.dumps([item['oid'], item['vid']], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+                    if FETCH_CHANNEL in IDLESS_CHANNELS:
+                        # MCP fills arrive without an upstream ID: adopt the stored identity for this position.
+                        ident, content_key = adopt_identity(db, account, item, groups, seen_fills)
+                        adoption[(account, ident)] = not ident.startswith(MCP_IDENTITY)
                     else:
-                        ident = item.get('history_id')
-                        if not valid_id(ident):
-                            raise ValueError('trade_id_invalid')
+                        pair_mode = 'oid' in row or 'vid' in row
+                        if identity_mode is not None and pair_mode != identity_mode:
+                            raise ValueError('trade_identity_mixed')
+                        identity_mode = pair_mode
+                        if pair_mode:
+                            if not valid_id(item.get('oid')) or not valid_id(item.get('vid')):
+                                raise ValueError('trade_id_invalid')
+                            # shortcut: source pair stability is unproven; upgrade when the provider guarantees an execution ID.
+                            ident = 'oid_vid:' + hashlib.sha256(json.dumps([item['oid'], item['vid']], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+                        else:
+                            ident = item.get('history_id')
+                            if not valid_id(ident):
+                                raise ValueError('trade_id_invalid')
                     date = item.get('date')
                     if type(date) is not str or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
                         raise ValueError('trade_date_invalid')
@@ -667,6 +854,13 @@ def collect(db, selected_account=None):
                     break
             else:
                 raise ValueError('page_limit_exceeded')
+            settled = {row['code'] for row in normalized_positions}
+            pending = sorted({item['code'] for (owner, _), (item, _) in trades.items()
+                              if owner == account and item.get('date') == snapshot['date']
+                              and item.get('side') in ('买入', 'buy') and item.get('code') not in settled})
+            if pending:
+                # A same-day buy can legitimately be absent from T+1 positions; label it instead of doubting the snapshot.
+                snapshot['pending_settlement_codes'] = pending
         final_accounts = fetch_raw('accounts')
         if selected_account is None:
             unchanged = final_accounts == account_data
@@ -729,6 +923,14 @@ def collect(db, selected_account=None):
                         db.execute('INSERT INTO snapshot_publication VALUES (?,?,?,?) ON CONFLICT(account,source_time) DO UPDATE SET revision=excluded.revision,content_hash=excluded.content_hash', (snapshot['account_id'], snapshot['source_time'], revision, digest))
                 for (account, ident), (item, source_time) in trades.items():
                     payload = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                    if adoption.get((account, ident)):
+                        # Adopted: the browser-era row and the event already queued under it stand as the record.
+                        db.execute('INSERT OR REPLACE INTO mcp_identity_map VALUES (?,?,?,?)',
+                                   (account, ident, execution_content_key(item) or '', fetched))
+                        continue
+                    if (account, ident) in adoption:
+                        db.execute('INSERT OR REPLACE INTO mcp_identity_map VALUES (?,?,?,?)',
+                                   (account, ident, execution_content_key(item) or '', fetched))
                     old = db.execute('SELECT payload, fetched_at FROM observed_trades WHERE account=? AND history_id=?', (account, ident)).fetchone()
                     if old is not None and old[0] != payload:
                         previous = json.loads(old[0])
@@ -781,6 +983,8 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     collector = sub.add_parser('collect')
     collector.add_argument('--account', help='select one account ID')
+    collector.add_argument('--channel', choices=CHANNELS,
+                           help='force one collection channel for this run')
     sub.add_parser('status')
     trades = sub.add_parser('trades')
     trades.add_argument('--account', required=True)
@@ -803,6 +1007,9 @@ def main():
     db = None
     try:
         os.umask(0o077)
+        if getattr(args, 'channel', None) is not None:
+            global FETCH_SOURCE
+            FETCH_SOURCE = args.channel
         db = connect(args.db)
         if args.cmd == 'collect':
             return collect(db, args.account)
