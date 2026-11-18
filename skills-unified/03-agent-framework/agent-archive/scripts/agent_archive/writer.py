@@ -13,6 +13,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 SECRET_PATTERNS = [
     (re.compile(r'(?i)\b(Bearer\s+)[A-Za-z0-9\-._~+/]{8,}=*'), r'\1[REDACTED]'),
@@ -50,7 +51,8 @@ def redact_secrets(text):
     return text
 
 
-def redact_value(value):
+def redact_value(value: Any) -> Any:
+    """Recursively redact strings inside JSON-shaped data, preserving its shape."""
     if isinstance(value, str):
         return redact_secrets(value)
     if isinstance(value, dict):
@@ -262,6 +264,9 @@ def index_markdown(day, timezone_name, records, files, coverage):
         notes = ', '.join(f'{key}: {info[key]}' for key in
                           ('partial_tails_reported', 'files_grew_during_read',
                            'unparseable_blobs', 'unknown_entries',
+                           'unrecognized_steps', 'unreadable_conversations',
+                           'unreadable_stores', 'messages_in_window',
+                           'encrypted_message_bodies',
                            'unassignable_timestamp_count') if info.get(key))
         lines.append(
             f'| `{source}` | {info["status"]} | {info.get("exported_records", 0)} | '
@@ -303,7 +308,7 @@ class ArchiveWriter:
 
     def write(self, day, timezone_name, snapshot, dry_run=False, generated_at=None):
         records, coverage = snapshot['records'], snapshot['coverage']
-        coverage = dict(coverage)
+        coverage: dict = dict(coverage)
         sources = coverage['layers']['memhub']['sources']
         coverage['layers'] = {**coverage['layers'], 'memhub': {**coverage['layers']['memhub'],
             'sources': {(safe_dirname(key) if redact_secrets(key) != key else key): value
@@ -324,7 +329,7 @@ class ArchiveWriter:
             rows.sort(key=lambda r: (r['timestamp'], str(r['source_ordinal']), r['evidence_id']))
             folder = source_id if layer == 'memhub_evidence' else f'{layer}:{source_id}'
             rel = f'{safe_dirname(folder)}/{safe_filename(conversation_id)}'
-            clean_rows = [redact_value(row) for row in rows]
+            clean_rows: list = [redact_value(row) for row in rows]
             clean_source = redact_secrets(str(source_id))
             text = session_markdown(clean_source, redact_secrets(str(conversation_id)),
                                     clean_rows[0].get('project'), clean_rows, day, layer)

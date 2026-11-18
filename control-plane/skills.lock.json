@@ -1,5 +1,5 @@
 {
-  "hash": "98f4614dce27c75802b86e380c6a4c8d93b70dcae20893e10853869bbb59bec0",
+  "hash": "d0c08c1580867fc61636e96c9120745de462792902cc813bbc9abee921805b7a",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "9dd609b38ea3b35a744466057a6c0ca7a4120c4be11b9c7e3fed4d5d52882829",
+      "hash": "483f85f79a4054d9e8b15b7b2b9c0f760015ccdfa88d51de3353a5bd5e608137",
       "selected_count": 9,
       "skills": [
         {
@@ -62,12 +62,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "59519c31a37589d45c7f5c19fbec03dc6c83a77c098196cff3c3444931c30d33",
+          "hash": "780ed7ed728903ae09034e42360a4af641eb5150dbcc36b90cfbe0330f28861e",
           "id": "mode/agent-archive",
           "install_name": "agent-archive",
           "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 770,
-          "tree_sha256": "59519c31a37589d45c7f5c19fbec03dc6c83a77c098196cff3c3444931c30d33"
+          "token_estimate": 1086,
+          "tree_sha256": "780ed7ed728903ae09034e42360a4af641eb5150dbcc36b90cfbe0330f28861e"
         },
         {
           "active_core": false,
@@ -92,12 +92,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747",
+          "hash": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6",
           "id": "mode/portfolio-sync",
           "install_name": "portfolio-sync",
           "path": "skills-unified/01-investment/portfolio-sync",
-          "token_estimate": 190,
-          "tree_sha256": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747"
+          "token_estimate": 296,
+          "tree_sha256": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6"
         },
         {
           "active_core": false,
@@ -130,10 +130,10 @@
           "tree_sha256": "cd6af6a914623220356ac3adb419c9e825a69c2560aac4cfcb31bb5ca0f43303"
         }
       ],
-      "total_tokens": 7000
+      "total_tokens": 7422
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "1b3a8cfc1c5e591d7c7ffefca1d2238e45a4f014f3905991464eac3fbc5db853",
+      "hash": "d4cba8bbe721f4dfee913533353ed04d1551d87caf2600a73d0db3f06cb5a68a",
       "selected_count": 10,
       "skills": [
         {
@@ -159,12 +159,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "59519c31a37589d45c7f5c19fbec03dc6c83a77c098196cff3c3444931c30d33",
+          "hash": "780ed7ed728903ae09034e42360a4af641eb5150dbcc36b90cfbe0330f28861e",
           "id": "mode/agent-archive",
           "install_name": "agent-archive",
           "path": "skills-unified/03-agent-framework/agent-archive",
-          "token_estimate": 770,
-          "tree_sha256": "59519c31a37589d45c7f5c19fbec03dc6c83a77c098196cff3c3444931c30d33"
+          "token_estimate": 1086,
+          "tree_sha256": "780ed7ed728903ae09034e42360a4af641eb5150dbcc36b90cfbe0330f28861e"
         },
         {
           "active_core": false,
@@ -189,12 +189,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747",
+          "hash": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6",
           "id": "mode/portfolio-sync",
           "install_name": "portfolio-sync",
           "path": "skills-unified/01-investment/portfolio-sync",
-          "token_estimate": 190,
-          "tree_sha256": "6bfd34133949524540f4557e426eb57acb1b5f20d2dc5a50a431bca605d3f747"
+          "token_estimate": 296,
+          "tree_sha256": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6"
         },
         {
           "active_core": false,
@@ -237,7 +237,7 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 7542
+      "total_tokens": 7964
     },
     "project/modeskills": {
       "hash": "a6bec3e71ce4815c6c3334c60195f10245d9f50e80fc26d7f78803e8e0b413e2",
@@ -317,6 +317,6 @@
       "total_tokens": 7415
     }
   },
-  "registry_hash": "59aeb752c22d3bf72fe277c5f0aa8fd6c411bf19aacfaf2e3d5e18237fc82f98",
+  "registry_hash": "58de24ce1ee3c48bcb9adaf7233bec8c49baf3075c6a27ba480f7726d28a1299",
   "version": 1
 }
