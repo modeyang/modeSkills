@@ -7,6 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .adapter import get_day_utc_bounds, parse_iso_utc
+from .gemini_clients import DEFAULT_GEMINI_ROOTS
 
 DEFAULT_NATIVE_ROOTS = {
     'pi': '~/.pi/agent/sessions',
@@ -15,12 +16,15 @@ DEFAULT_NATIVE_ROOTS = {
     'qoder': '~/.qoder/projects',
 }
 
+# Sources read by their own adapter rather than the JSONL walker.
+APPROVED_NATIVE_SOURCES = set(DEFAULT_NATIVE_ROOTS) | {'grokbot'} | set(DEFAULT_GEMINI_ROOTS)
+
 
 def parse_native_root(value):
     source, separator, path = value.partition('=')
     if not separator:
         raise ValueError('--native-root must be SOURCE=PATH')
-    if source not in DEFAULT_NATIVE_ROOTS and source not in {'grokbot', 'qoder'}:
+    if source not in APPROVED_NATIVE_SOURCES:
         raise ValueError(f'Unapproved native source name: {source}')
     if not path:
         raise ValueError('--native-root must include a non-empty PATH')
@@ -96,7 +100,7 @@ def qoder_bounds(lines, tz):
 class NativeJsonlAdapter:
     def __init__(self, roots=None):
         roots = DEFAULT_NATIVE_ROOTS if roots is None else roots
-        if set(roots) - set(DEFAULT_NATIVE_ROOTS) - {'grokbot', 'qoder'}:
+        if set(roots) - APPROVED_NATIVE_SOURCES:
             raise ValueError('Unapproved native source name')
         self.roots = {name: Path(root).expanduser().resolve() for name, root in roots.items()}
 

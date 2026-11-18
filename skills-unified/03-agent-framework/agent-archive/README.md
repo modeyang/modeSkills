@@ -25,3 +25,7 @@ Qoder defaults to `~/.qoder/projects` and can be overridden with `--native-root 
 
 Redaction is best effort and covers the known secret shapes, not every credential.
 
+Antigravity (`agy`) defaults to `~/.gemini/antigravity-cli` and can be overridden with `--native-root agy=/path/to/antigravity-data-directory`; any directory holding `conversations/*.db` works, including `~/.gemini/antigravity` and `~/.gemini/antigravity-ide`. Each conversation database is opened read-only and every step's protobuf payload is decoded into one record: user prompt, assistant text with its reasoning, tool-call name and arguments, and subagent messages. The workspace folder from `conversation_summaries.db` is used as the project; conversation titles are not read. Steps whose payload carries no decoded text (status and system steps) are counted as `unrecognized_steps` and reported as a gap, so an upstream field rename surfaces as a gap instead of as silently missing content. `--native-root agy` covers the CLI, IDE and app data of Antigravity because all three share this layout.
+
+The Gemini macOS app defaults to `--native-root gemini-app=~/Library/Caches/com.google.GeminiMacOS`. Its `Gemini/*/ChatInfo2.store` keeps chat and message metadata beside encrypted message bodies (`ZENCRYPTEDPROTOBYTES`), so only chat and message counts are recorded: this source exports no records and the manifest reports the gap together with the encrypted-body count. Gemini app message content is not recoverable locally.
+

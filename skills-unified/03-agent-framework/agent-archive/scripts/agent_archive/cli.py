@@ -7,7 +7,12 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .adapter import GrokBotAdapter, MemHubAdapter, get_day_utc_bounds
-from .native_adapter import NativeJsonlAdapter, parse_native_root
+from .gemini_clients import (
+    DEFAULT_GEMINI_ROOTS,
+    AntigravityAdapter,
+    GeminiAppAdapter,
+)
+from .native_adapter import DEFAULT_NATIVE_ROOTS, NativeJsonlAdapter, parse_native_root
 from .writer import ArchiveWriter, verify_checksums
 
 
@@ -36,7 +41,7 @@ def main(argv=None):
             parser.error(f'Duplicate --native-root source: {source}')
         native_roots[source] = path
     try:
-        roots = dict(native_roots)
+        roots = dict(native_roots) or {**DEFAULT_NATIVE_ROOTS, **DEFAULT_GEMINI_ROOTS}
         tz = ZoneInfo(args.timezone)
         day = date.fromisoformat(args.date) if args.date else datetime.now(tz).date()
         start, end = get_day_utc_bounds(day, tz)
@@ -71,17 +76,36 @@ def main(argv=None):
         else:
             gaps.append('Grok Bot not configured; no native Grok Bot data was captured.')
 
-        native_snapshot = NativeJsonlAdapter(native_roots or None).snapshot_day_evidence(day, tz)
+        for name, adapter_class in (('agy', AntigravityAdapter), ('gemini-app', GeminiAppAdapter)):
+            if name in roots:
+                part = adapter_class(roots[name]).snapshot_day_evidence(day, tz)
+                native_sources.update(part['coverage_by_root'])
+                records.extend(part['records'])
+            elif not native_roots:
+                gaps.append(f'{name} not configured; no native {name} data was captured.')
+
+        # JSONL roots only; the Gemini-family and Grok Bot sources use their own adapters.
+        jsonl_roots = {name: path for name, path in roots.items()
+                       if name not in DEFAULT_GEMINI_ROOTS and name != 'grokbot'}
+        native_snapshot = NativeJsonlAdapter(jsonl_roots).snapshot_day_evidence(day, tz)
         records.extend(native_snapshot['records'])
         records.sort(key=lambda record: (record['timestamp'], record['source_id'],
                                          str(record['conversation_id']),
                                          str(record['source_ordinal']), record['evidence_id']))
         native_sources.update(native_snapshot['coverage_by_root'])
-        gaps.extend(f'Native JSONL root unavailable: {source}.'
-                    for source, info in sorted(native_snapshot['coverage_by_root'].items())
+        gaps.extend(f'Native root unavailable: {source}.'
+                    for source, info in sorted(native_sources.items())
                     if info['status'] == 'missing_directory')
         if native_snapshot['coverage_by_root'].get('native_qoder', {}).get('unassignable_timestamp_count'):
             gaps.append('Qoder events have unassignable timestamps; see native source counts.')
+        antigravity = native_sources.get('native_agy', {})
+        if antigravity.get('unrecognized_steps') or antigravity.get('unassignable_timestamp_count'):
+            gaps.append('Antigravity steps without decodable text or time; see native source counts.')
+        if antigravity.get('unreadable_conversations'):
+            gaps.append('Antigravity conversations could not be opened; see native source counts.')
+        if 'native_gemini_app' in native_sources:
+            gaps.append('Gemini app message bodies are stored encrypted (ZENCRYPTEDPROTOBYTES); '
+                        'only chat and message metadata was counted, no content was archived.')
         gaps.append('Only MemHub and configured native sources are covered; other sources are not archived.')
         snapshot = {'records': records, 'start_utc': start, 'end_utc': end,
                     'coverage': {'layers': {'memhub': {'sources': memhub_sources},
