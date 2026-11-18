@@ -17,6 +17,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import closing
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 # TradingBot direct database host verified via Supabase MCP list_projects.
@@ -166,6 +167,156 @@ def secret_file(path):
     return key
 
 
+def canonical_number(value):
+    """Plain-text numeric identity, so 4858.0, 4858.0000 and 4.858E+3 are one amount."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        number = Decimal(value.strip())
+    except InvalidOperation:
+        return None
+    if not number.is_finite():
+        return None
+    text = format(number, 'f')
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
+    return text or '0'
+
+
+def load_record(raw):
+    """Parse one outbox record, naming the failure instead of raising a bare decode error."""
+    try:
+        record = json.loads(raw)
+    except (ValueError, TypeError):
+        raise ValueError('outbox record unreadable') from None
+    if not isinstance(record, dict):
+        raise ValueError('outbox record unreadable')
+    return record
+
+
+def execution_content(record):
+    """Business content of one fill, keyed on the source date in Shanghai time.
+
+    Fees are deliberately excluded: the two collection channels spell the same zero
+    differently, and the ledger later fills fees in for an already published fill, so
+    including them would read a re-collection as a different trade.
+    """
+    if not isinstance(record, dict) or record.get('kind') != 'execution':
+        return None
+    execution, account = record.get('execution'), record.get('account_id')
+    try:
+        source = dt.datetime.fromisoformat(str(record.get('source_time')).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if source.tzinfo is None or source.utcoffset() is None or not isinstance(execution, dict) \
+            or not isinstance(account, str):
+        return None
+    labels = [account, source.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat(),
+              execution.get('code'), execution.get('side')]
+    numbers = [canonical_number(execution.get(field)) for field in ('quantity', 'price', 'amount')]
+    if any(part is None or not isinstance(part, str) for part in labels) or any(n is None for n in numbers):
+        return None
+    return json.dumps([*labels, *numbers], ensure_ascii=False, separators=(',', ':'))
+
+
+def ensure_publish_plan(db):
+    """Create the table that freezes each pending event's publish-or-withhold decision."""
+    db.execute("CREATE TABLE IF NOT EXISTS publish_plan("
+               "seq INTEGER PRIMARY KEY, content TEXT NOT NULL, decision TEXT NOT NULL "
+               "CHECK(decision IN ('keep','suppress')), decided_at TEXT NOT NULL)")
+
+
+def published_counts(db, cursor, has_ledger):
+    """Occurrences already in the public stream, per content, excluding withheld rows.
+
+    A withheld row stays under the cursor. Counting it as published would let one duplicate
+    permanently hide a later genuine fill. `has_ledger` is false only for a read-only export
+    against a ledger that has never written a decision, where the exclusion is vacuously empty.
+    """
+    if has_ledger:
+        rows = db.execute('SELECT record FROM publication_outbox o WHERE o.seq <= ? '
+                          "AND NOT EXISTS (SELECT 1 FROM publish_plan p WHERE p.seq = o.seq "
+                          "AND p.decision = 'suppress')", (cursor,))
+    else:
+        rows = db.execute('SELECT record FROM publication_outbox WHERE seq <= ?', (cursor,))
+    counts = {}
+    for (raw,) in rows:
+        key = execution_content(load_record(raw))
+        if key is not None:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def decide_pending(db, cursor, persist, has_ledger):
+    """Freeze keep/suppress for every pending execution that has no decision yet.
+
+    Within one collection run the ledger reports each fill once, so repeated identical rows there
+    are genuinely repeated trades and must all publish. A row that appears in a later run with
+    content the stream already covers is a re-collection under a new pair ID, and publishing it
+    would show one trade twice with no way to recall it. Each sequence is decided once and stored:
+    recomputing per batch would let an earlier batch's own success suppress a later real fill.
+    """
+    decided_rows = dict(db.execute('SELECT seq, decision FROM publish_plan')) if has_ledger else {}
+    published = published_counts(db, cursor, has_ledger)
+    keeping = {}
+    if has_ledger:
+        for content, in db.execute("SELECT content FROM publish_plan WHERE decision = 'keep' AND seq > ?",
+                                   (cursor,)):
+            keeping[content] = keeping.get(content, 0) + 1
+    groups = {}
+    for seq, raw in db.execute('SELECT seq, record FROM publication_outbox WHERE seq > ? ORDER BY seq',
+                               (cursor,)):
+        if seq in decided_rows:
+            continue
+        record = load_record(raw)
+        key = execution_content(record)
+        if key is None:
+            continue  # snapshots, and rows whose content cannot prove a duplicate
+        groups.setdefault((key, record.get('fetched_at')), []).append(seq)
+    decided = dt.datetime.now(dt.UTC).isoformat()
+    withheld = {}
+    if has_ledger:
+        for seq, content in db.execute("SELECT seq, content FROM publish_plan WHERE decision = 'suppress' AND seq > ?",
+                                       (cursor,)):
+            withheld[seq] = content
+    for (key, _run), seqs in groups.items():
+        covered = published.get(key, 0) + keeping.get(key, 0)
+        room = max(0, len(seqs) - covered)
+        for offset, seq in enumerate(seqs):
+            duplicate = offset >= room
+            if duplicate:
+                withheld[seq] = key
+            elif key in keeping:
+                keeping[key] += 1
+            else:
+                keeping[key] = 1
+            if persist:
+                db.execute('INSERT OR IGNORE INTO publish_plan VALUES (?, ?, ?, ?)',
+                           (seq, key, 'suppress' if duplicate else 'keep', decided))
+    return withheld
+
+
+def plan_batch(db, cursor, rows, events, persist=False):
+    """Split a batch into publishable events and duplicates already covered by the stream.
+
+    A re-collected trade carries a new upstream pair ID, and the public stream is append-only:
+    publishing it again would show one trade twice and cannot be recalled. Only a writable ledger
+    may create or extend the decision table; the offline export reads it without touching it.
+    """
+    if persist:
+        ensure_publish_plan(db)
+    has_ledger = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publish_plan'").fetchone())
+    withheld = decide_pending(db, cursor, persist, has_ledger)
+    kept, suppressed = [], []
+    for (seq, _raw), item in zip(rows, events, strict=True):
+        key = withheld.get(seq)
+        if key is None:
+            kept.append((seq, item))
+            continue
+        suppressed.append((seq, item, key))
+    return kept, suppressed
+
+
 def pending(db, key, config, cursor=0):
     rows = db.execute('SELECT seq,record FROM publication_outbox WHERE seq>? ORDER BY seq LIMIT 100', (cursor,)).fetchall()
     records = [json.loads(raw) for _, raw in rows]
@@ -229,7 +380,10 @@ def emit_sql(db_path, key_path, config_path, out_path):
         raise ValueError('output must differ from inputs')
     key, config = secret_file(key_path), config_file(config_path)
     with closing(sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)) as db:
-        _, events, domain = pending(db, key, config, stored_cursor(db, key, config))
+        cursor = stored_cursor(db, key, config)
+        rows, events, domain = pending(db, key, config, cursor)
+        kept, _suppressed = plan_batch(db, cursor, rows, events)
+        events = [item for _, item in kept]
     # Render first: a failed render must never leave an empty file that psql -f executes with exit 0.
     content = render_sql(events, domain)
     fd, temporary = tempfile.mkstemp(prefix='.portfolio-sql-', dir=out_path.parent)
@@ -247,6 +401,9 @@ def emit_sql(db_path, key_path, config_path, out_path):
 
 def connection_target(test_socket=None):
     allowed = {'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD', 'PGSSLMODE', 'PGSSLROOTCERT'}
+    if os.environ.get('PORTFOLIO_ROUTE'):
+        # The opt-in route needs exactly one extra libpq variable, and nothing else.
+        allowed = allowed | {'PGHOSTADDR'}
     if any(name.startswith('PG') and name not in allowed for name in os.environ):
         raise ValueError('unsupported libpq environment')
     host = os.environ.get('PGHOST', '')
@@ -287,8 +444,20 @@ def publish(events, domain, target, *, verify_only=False):
     pq.PQconnectdbParams.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p), ctypes.c_int]
     pq.PQconnectdbParams.restype = ctypes.c_void_p
     host, port, database, user, mode = target
-    names = (ctypes.c_char_p * 9)(b'host', b'port', b'dbname', b'user', b'sslmode', b'gssencmode', b'connect_timeout', b'password', None)
-    values = (ctypes.c_char_p * 9)(host.encode(), port.encode(), database.encode(), user.encode(), mode.encode(), b'disable', b'10', os.environ.get('PGPASSWORD', '').encode() or None, None)
+    # An explicit route may redirect the TCP connection to a local tunnel. The certificate is
+    # still checked against `host`, so this cannot weaken the pinned target or verify-full.
+    # It must stay on loopback, and it is opt-in: without PORTFOLIO_ROUTE the pinned host is
+    # contacted directly and any PG* override is refused above.
+    hostaddr = ''
+    if os.environ.get('PORTFOLIO_ROUTE'):
+        hostaddr = os.environ.get('PGHOSTADDR', '')
+        if hostaddr != '127.0.0.1' or host != TRADINGBOT_HOST:
+            raise ValueError('unapproved route address')
+    names = (ctypes.c_char_p * 10)(b'host', b'port', b'dbname', b'user', b'sslmode', b'gssencmode',
+                                   b'connect_timeout', b'password', b'hostaddr', None)
+    values = (ctypes.c_char_p * 10)(host.encode(), port.encode(), database.encode(), user.encode(), mode.encode(),
+                                    b'disable', b'10', os.environ.get('PGPASSWORD', '').encode() or None,
+                                    hostaddr.encode() or None, None)
     conn = pq.PQconnectdbParams(names, values, 0)
     if not conn:
         raise ValueError('connection failed')
@@ -378,11 +547,18 @@ def sync(db_path, key_path, config_path, *, test_socket=None, verify_only=False,
         if state and not hmac.compare_digest(state[1], fingerprint):
             raise ValueError('key, configuration or target changed')
         cursor = state[0] if state else 0
-        if verify_only and state and state[2] and hmac.compare_digest(state[2], batch_hash):
+        acknowledged = state[2] if state else None
+        if verify_only and acknowledged is not None and batch_hash is not None \
+                and hmac.compare_digest(acknowledged, batch_hash):
             return 0
         rows, events, domain = pending(db, key, config, cursor)
-        if verify_only and (not rows or not hmac.compare_digest(render_sql(events, domain).encode(), batch)):
-            raise ValueError('batch mismatch')
+        kept, suppressed = plan_batch(db, cursor, rows, events, persist=True)
+        events = [item for _, item in kept]
+        if verify_only:
+            if batch is None or not rows:
+                raise ValueError('batch mismatch')
+            if not hmac.compare_digest(render_sql(events, domain).encode(), batch):
+                raise ValueError('batch mismatch')
         if rows:
             if management:
                 verify_management(events, domain)

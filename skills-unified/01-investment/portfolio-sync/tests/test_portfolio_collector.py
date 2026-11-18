@@ -15,6 +15,10 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'portfolio_collector.py'
 # The default collection channel must never reach the real Kaze browser during tests.
 os.environ['PORTFOLIO_KAZE_MCP'] = '/nonexistent-kaze-mcp-for-tests'
+# Nor the real ledger MCP: an unreadable auth file makes the MCP channel unavailable by construction.
+os.environ['PORTFOLIO_MCP_AUTH'] = '/nonexistent-mcp-auth-for-tests'
+# Nor the real Magpie hub: an unreachable loopback port makes the hub channel unavailable by construction.
+os.environ['PORTFOLIO_HUB_URL'] = 'http://127.0.0.1:9/mcp/magpie/hub/pi'
 
 # Raw upstream bodies (as strings, so numeric lexemes survive unchanged).
 KAZE_FIXTURES = {
