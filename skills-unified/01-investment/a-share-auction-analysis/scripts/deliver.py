@@ -4,6 +4,8 @@
 The delivery is deliberately boring and single-shot:
 
 * one group id, one constant (``GROUP_ID``) - no second copy anywhere in the skill;
+* the window is checked again immediately before the send call: the clock can pass
+  09:30 while the checks run, and a report for another day is never sent;
 * the idempotency key is derived from the target date, the artifact digest and the
   contract version, so an identical report always maps to the same key;
 * before sending, the key is looked up in the private receipt log and in the chat's
@@ -13,17 +15,23 @@ The delivery is deliberately boring and single-shot:
   A failed send, an unreadable list or an unclear verification marks
   ``delivery: failed`` with a reason - nothing is retried automatically and nothing
   is claimed as delivered;
-* the body must pass the render-time privacy/wording scans and the documented
-  Feishu content limit, otherwise nothing is sent at all.
+* the message is a Feishu card (``--msg-type interactive``, card 2.0 JSON) and the card
+  is the only format: a card that fails the pre-send checks is refused and recorded as
+  ``failed`` - it is never downgraded to plain text;
+* the wording, privacy and size gates inspect the card's text fields (not the JSON
+  around them), and the delivery key is printed in the card footer so the same
+  server-side lookup still finds it.
 
 Receipts live under ``user-data/auction-delivery/`` (git-ignored): they hold the
 message id and the key, never account data, and are never printed.
 """
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import render
@@ -41,6 +49,9 @@ MAX_TEXT_BYTES = 30 * 1024
 LIST_PAGE_SIZE = '50'
 TIMEOUT = 20
 MARKER = '投递幂等键：'
+# Per-run bookkeeping that must not move the idempotency key of the same report.
+CLOCK_KEYS = ('delivery', 'timing', 'run_started_at', 'artifact_ready_at',
+              'send_requested_at', 'server_confirmed_at')
 
 _FIELD_PATTERN = re.compile(
     r'\b(?:' + '|'.join(map(re.escape, render.PRIVATE_FIELDS)) + r')\b', re.IGNORECASE)
@@ -58,9 +69,9 @@ class DeliveryError(Exception):
 # ------------------------------------------------------------------- idempotency
 
 def artifact_digest(result):
-    """Digest of the report itself, ignoring per-run bookkeeping (delivery, timing, clock)."""
+    """Digest of the report itself, ignoring per-run bookkeeping (delivery, timing, clocks)."""
     payload = {key: value for key, value in result.items()
-               if key not in ('delivery', 'timing', 'run_started_at')}
+               if key not in CLOCK_KEYS}
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
@@ -71,28 +82,103 @@ def idempotency_key(target_date, digest, contract_version=render.CONTRACT_VERSIO
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
 
-def prepare_body(result, key=None):
-    """The message body: render_message() plus the key marker, guarded before send."""
+def card_json(card):
+    """The exact JSON string sent as interactive message content."""
+    return json.dumps(card, ensure_ascii=False, separators=(',', ':'))
+
+
+def build_card(result, key=None):
+    """Card 2.0 for the report: header title, one lark_md element per message block, footer."""
     key = key or idempotency_key(result['target_date'], artifact_digest(result))
-    body = render.render_message(result).rstrip('\n') + f'\n\n{MARKER}{key}\n'
-    guard_body(body)
-    return body
+    blocks = render.message_blocks(result)
+    # message_blocks() puts the title in the first block and the footer in the last one;
+    # the card reuses both, so header text and footer text stay identical to the message.
+    title, footer = blocks[0]['lines'][0], blocks[-1]['lines']
+    elements = []
+    for block in blocks:
+        if not block['card']:
+            continue
+        if elements:
+            elements.append({'tag': 'hr'})
+        elements.append({'tag': 'div', 'text': {
+            'tag': 'lark_md',
+            'content': f"**{block['card']}**\n" + '\n'.join(block['lines'])}})
+    elements.append({'tag': 'hr'})
+    elements.append({'tag': 'div', 'text': {
+        'tag': 'lark_md',
+        'content': '\n'.join(footer) + f'\n{MARKER}{key}'}})
+    return {'config': {'wide_screen_mode': True},
+            'header': {'title': {'tag': 'plain_text', 'content': title},
+                       'template': 'blue'},
+            'elements': elements}
 
 
-def guard_body(body):
-    """Pre-send privacy gate: render's wording scan, private fields, content size."""
-    try:
-        render.gate_wording(body)
-    except render.ContractError as exc:
-        raise DeliveryError('privacy-refused', f'正文未通过措辞扫描：{exc.message}') from exc
-    found = _FIELD_PATTERN.search(body)
-    if found:
-        raise DeliveryError('privacy-refused',
-                            f'正文出现私有账户字段 {found.group(0)}，拒绝发送')
-    size = len(body.encode('utf-8'))
+def card_texts(card):
+    """Every text field of the card; the JSON around them is not scanned."""
+    if isinstance(card, dict):
+        for name, value in card.items():
+            if name in ('content', 'text') and isinstance(value, str):
+                yield value
+            else:
+                yield from card_texts(value)
+    elif isinstance(card, list):
+        for child in card:
+            yield from card_texts(child)
+
+
+def card_defect(card):
+    """Shape check for card 2.0 before sending; returns a defect string or None."""
+    if not isinstance(card, dict):
+        return '卡片不是 JSON 对象'
+    for name in ('config', 'header', 'elements'):
+        if name not in card:
+            return f'卡片缺少 {name}'
+    title = (card['header'] or {}).get('title') if isinstance(card['header'], dict) else None
+    if (not isinstance(title, dict) or title.get('tag') != 'plain_text'
+            or not isinstance(title.get('content'), str) or not title['content'].strip()):
+        return '卡片 header.title 必须是非空 plain_text'
+    elements = card['elements']
+    if not isinstance(elements, list) or not elements:
+        return '卡片 elements 必须是非空数组'
+    for element in elements:
+        if not isinstance(element, dict) or element.get('tag') not in ('div', 'hr'):
+            return '卡片元素只能是 div 或 hr'
+        if element['tag'] == 'hr':
+            continue
+        text = element.get('text')
+        if not isinstance(text, dict) or text.get('tag') != 'lark_md':
+            return '卡片文本元素只能是 lark_md'
+        if not isinstance(text.get('content'), str) or not text['content'].strip():
+            return '卡片文本元素 content 必须是非空字符串'
+    return None
+
+
+def guard_card(card):
+    """Pre-send gate: card shape, then wording/privacy per text field, then size."""
+    defect = card_defect(card)
+    if defect:
+        raise DeliveryError('privacy-refused', f'卡片预发送校验未通过：{defect}，拒绝发送')
+    for text in card_texts(card):
+        try:
+            render.gate_wording(text)
+        except render.ContractError as exc:
+            raise DeliveryError('privacy-refused',
+                               f'卡片文本未通过措辞扫描：{exc.message}') from exc
+        found = _FIELD_PATTERN.search(text)
+        if found:
+            raise DeliveryError('privacy-refused',
+                                f'卡片文本出现私有账户字段 {found.group(0)}，拒绝发送')
+    size = len(card_json(card).encode('utf-8'))
     if size > MAX_TEXT_BYTES:
         raise DeliveryError('message-too-long',
-                            f'正文 {size} 字节超过飞书消息 {MAX_TEXT_BYTES} 字节上限，拒绝发送')
+                            f'卡片 {size} 字节超过飞书消息 {MAX_TEXT_BYTES} 字节上限，拒绝发送')
+
+
+def prepare_card(result, key=None):
+    """The card object for this report, guarded before it can be sent."""
+    card = build_card(result, key)
+    guard_card(card)
+    return card
 
 
 # ---------------------------------------------------------------------- receipts
@@ -200,8 +286,39 @@ def _find_key(value, wanted):
 
 # ------------------------------------------------------------------------ deliver
 
-def deliver(result, receipt_dir=None, runner=None):
-    """Deliver the report once; returns the record stored as result['delivery']."""
+@contextmanager
+def _delivery_lock(directory):
+    directory = Path(directory or RECEIPT_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / '.delivery.lock', 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _beijing_now():
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+
+
+def _sendable_at(result, now=None):
+    """First report is sendable only on its own target day, strictly before 09:30.
+
+    Returns (ok, detail). A report for another day is never sent: the spec forbids
+    sending a first report or a backfilled gap notice outside its window.
+    """
+    now = now or _beijing_now()
+    if now.date().isoformat() != result.get('target_date'):
+        return False, '报告目标日不是发送当日，禁止事后补发'
+    if not render.before_deadline(now):
+        return False, '发送前已到 09:30 硬截止，未发送'
+    return True, None
+
+
+def deliver(result, receipt_dir=None, runner=None, now=None):
+    """Deliver the report once; returns the record stored as result['delivery'].
+
+    A diagnostic (any recorded clock not before 09:30) is never sent: the first
+    report window has closed, so there is nothing to announce before the open.
+    """
     digest = artifact_digest(result)
     key = idempotency_key(result['target_date'], digest)
     record = {
@@ -213,24 +330,36 @@ def deliver(result, receipt_dir=None, runner=None):
         'contract_version': render.CONTRACT_VERSION,
         'verified': False,
     }
+    if result.get('report_kind') == 'diagnostic':
+        return {**record, 'status': 'skipped', 'reason': 'past-deadline',
+                'detail': f"产物是诊断（{result.get('degraded_cause')}），首报窗口已关闭，未发送"}
     try:
-        body = prepare_body(result, key)
-        if receipt_exists(key, receipt_dir):
-            return {**record, 'status': 'skipped', 'reason': 'already-delivered',
-                    'detail': '私有回执已记录同一幂等键，未重发'}
-        if any(key in _message_text(message) for message in fetch_messages(runner)):
-            return {**record, 'status': 'skipped', 'reason': 'already-delivered',
-                    'detail': '服务端消息列表已存在同一幂等键，未重发'}
-        envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,
-                          '--text', body], 'send-failed', runner)
-        message_id = _find_key(envelope, 'message_id')
-        if not message_id:
-            raise DeliveryError('send-unverified',
-                                '发送响应未返回 message_id，无法确认是否送达；不重试')
-        if message_id not in {message.get('message_id') for message in fetch_messages(runner)}:
-            raise DeliveryError('verify-failed', '消息列表未回读到刚发送的消息，按失败处理')
-        append_receipt(key, digest, result, message_id, receipt_dir)
-        return {**record, 'status': 'sent', 'verified': True}
+        payload = card_json(prepare_card(result, key))
+        with _delivery_lock(receipt_dir):
+            if receipt_exists(key, receipt_dir):
+                return {**record, 'status': 'skipped', 'reason': 'already-delivered',
+                        'detail': '私有回执已记录同一幂等键，未重发'}
+            if any(key in _message_text(message) for message in fetch_messages(runner)):
+                return {**record, 'status': 'skipped', 'reason': 'already-delivered',
+                        'detail': '服务端消息列表已存在同一幂等键，未重发'}
+            sendable, detail = _sendable_at(result, now)
+            if not sendable:
+                return {**record, 'status': 'skipped', 'reason': 'past-deadline',
+                        'detail': detail}
+            requested_at = now or _beijing_now()
+            result['send_requested_at'] = requested_at.isoformat(timespec='seconds')
+            envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,
+                              '--msg-type', 'interactive', '--content', payload],
+                             'send-failed', runner)
+            message_id = _find_key(envelope, 'message_id')
+            if not message_id:
+                raise DeliveryError('send-unverified',
+                                    '发送响应未返回 message_id，无法确认是否送达；不重试')
+            if message_id not in {message.get('message_id') for message in fetch_messages(runner)}:
+                raise DeliveryError('verify-failed', '消息列表未回读到刚发送的消息，按失败处理')
+            append_receipt(key, digest, result, message_id, receipt_dir)
+            result['server_confirmed_at'] = _beijing_now().isoformat(timespec='seconds')
+            return {**record, 'status': 'sent', 'verified': True}
     except DeliveryError as exc:
         return {**record, 'reason': exc.code, 'detail': exc.message}
 

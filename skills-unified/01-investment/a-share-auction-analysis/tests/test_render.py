@@ -27,6 +27,8 @@ RECORDED_DAY = '2026-11-11'
 CODES = ['600519.SH', '000001.SZ', '300750.SZ', '601318.SH']
 # 2026-11-11 09:26:00 +08:00, the scheduled run time.
 PRE_OPEN_MS = 1794360360000
+PRE_OPEN = dt.datetime(2026, 11, 11, 9, 26, 0,
+                       tzinfo=dt.timezone(dt.timedelta(hours=8)))
 
 sys.path.insert(0, str(SKILL / 'scripts'))
 datasource = importlib.import_module('datasource')
@@ -106,7 +108,7 @@ class ContractTest(unittest.TestCase):
     def test_emitted_artifact_satisfies_the_contract(self):
         self.assertEqual(render.validate_auction(self.payload), [])
         self.assertEqual(self.payload['schema_version'], render.SCHEMA_VERSION)
-        self.assertEqual(render.CONTRACT_VERSION, '1.1')
+        self.assertEqual(render.CONTRACT_VERSION, '2.2')
         self.assertEqual(render.CONTRACT_VERSION.split('.')[0],
                          str(self.payload['schema_version']))
 
@@ -114,13 +116,15 @@ class ContractTest(unittest.TestCase):
         cases = (
             (lambda row: row.pop('gaps'), 'gaps'),
             (lambda row: row.pop('benchmark'), 'benchmark'),
-            (lambda row: row.__setitem__('schema_version', 2), 'schema_version'),
+            (lambda row: row.__setitem__('schema_version', 1), 'schema_version'),
             (lambda row: row.__setitem__('degraded', 'true'), 'degraded'),
-            (lambda row: row.__setitem__('as_of', '2026-11-11T09:26:00'), 'as_of'),
-            (lambda row: row.__setitem__('as_of', '2026-11-10T09:26:00+08:00'), 'as_of'),
-            # degraded is derived from as_of and run_started_at, so a hand-written flag is a violation.
+            (lambda row: row.__setitem__('assembled_at', '2026-11-11T09:26:00'), 'assembled_at'),
+            (lambda row: row.__setitem__('assembled_at', '2026-11-10T09:26:00+08:00'), 'assembled_at'),
+            # degraded and report_kind are derived from the recorded clocks, so a hand-written flag is a violation.
             (lambda row: row.__setitem__('degraded', not row['degraded']), 'degraded'),
             (lambda row: row.__setitem__('degraded', False), 'degraded'),
+            (lambda row: row.__setitem__('degraded_cause', 'run'), 'degraded_cause'),
+            (lambda row: row.__setitem__('report_kind', 'first_report'), 'report_kind'),
             (lambda row: row.__setitem__('run_started_at', '09:26'), 'run_started_at'),
             (lambda row: row.__setitem__('stage', 'preliminary'), 'stage'),
             (lambda row: row.__setitem__('data_status', 'preliminary'), 'data_status'),
@@ -231,7 +235,8 @@ class ContractTest(unittest.TestCase):
                     fixture=str(TRADING_DAY), json=False, deliver=False)
                 stdout = io.StringIO()
                 with investrag_root(WATCHLIST_METRICS), contextlib.redirect_stdout(stdout):
-                    status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
+                    status = engine.run(args, datasource.FixtureSource(TRADING_DAY),
+                                    started_at=PRE_OPEN, ready_at=PRE_OPEN)
         finally:
             holdings.analyze = original
         self.assertEqual(status, engine.EXIT_CONTRACT)
@@ -252,20 +257,23 @@ class TimingGateTest(unittest.TestCase):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             status = engine.run(args, datasource.FixtureSource(fixture),
-                                started_at=started_at)
+                                started_at=started_at, ready_at=started_at)
         self.assertEqual(status, 0, stdout.getvalue())
         return artifact(out)
 
-    def test_as_of_comes_from_the_snapshot_not_the_clock(self):
+    def test_assembly_time_comes_from_the_snapshot_observation_stays_unknown(self):
         with tempfile.TemporaryDirectory() as directory:
             payload, markdown = self.replay(
                 directory, dt.datetime(2026, 11, 11, 9, 26, 3,
                                        tzinfo=datasource.SHANGHAI))
-        self.assertEqual(payload['as_of'], f'{RECORDED_DAY}T09:26:00+08:00')
+        self.assertEqual(payload['assembled_at'], f'{RECORDED_DAY}T09:26:00+08:00')
+        self.assertIsNone(payload['observed_at'], '组装时间不得冒充市场观测时间')
         self.assertEqual(payload['run_started_at'], f'{RECORDED_DAY}T09:26:03+08:00')
         self.assertFalse(payload['degraded'])
+        self.assertEqual(payload['report_kind'], 'first_report')
         self.assertIn('时点标记：竞价 final（degraded=false）', markdown)
-        self.assertNotIn('事后回放', markdown)
+        self.assertIn('观测时间（observed_at）：未知', markdown)
+        self.assertNotIn('诊断', markdown)
 
     def test_degraded_follows_the_run_start_as_well_as_the_snapshot(self):
         """Ticket #89: 09:30 之后启动的运行标记 degraded, even over a 09:25 snapshot."""
@@ -276,16 +284,17 @@ class TimingGateTest(unittest.TestCase):
             f'{RECORDED_DAY}T09:25:00+08:00'),
             dt.datetime(2026, 11, 11, 9, 26, tzinfo=datasource.SHANGHAI)))
         self.assertEqual(render.degraded_cause(
-            dt.datetime.fromisoformat(f'{RECORDED_DAY}T09:25:00+08:00'), late), 'run')
+            None, dt.datetime.fromisoformat(f'{RECORDED_DAY}T09:25:00+08:00'), late), 'run')
 
         with tempfile.TemporaryDirectory() as directory:
             payload, markdown = self.replay(directory, late)
-        self.assertEqual(payload['as_of'], f'{RECORDED_DAY}T09:26:00+08:00')
-        self.assertTrue(payload['degraded'], 'a late run is a replay even with a 09:25 stamp')
+        self.assertEqual(payload['assembled_at'], f'{RECORDED_DAY}T09:26:00+08:00')
+        self.assertTrue(payload['degraded'], 'a late run is a diagnostic even with a 09:25 stamp')
+        self.assertEqual(payload['report_kind'], 'diagnostic')
         message = render.render_message(payload)
         for text in (markdown, message):
-            self.assertIn('本次运行晚于 09:30 启动', text)
-            self.assertIn('事后回放', text)
+            self.assertIn('本次运行不早于 09:30 启动', text)
+            self.assertIn('诊断（degraded=true）', text)
             for phrase in ('实时', '盘中', '即时'):
                 self.assertNotIn(phrase, text)
             self.assertNotIn('09:26 实时', text)
@@ -355,7 +364,7 @@ class TimingGateTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload, markdown = artifact(out)
         self.assertTrue(payload['degraded'])
-        self.assertIn('时点标记：事后回放（degraded=true）', markdown)
+        self.assertIn('时点标记：诊断（degraded=true）', markdown)
         message = render.render_message(payload)
         for text in (markdown, message):
             for phrase in render.TIMING_CLAIMS:
@@ -467,7 +476,7 @@ class RenderTest(unittest.TestCase):
         for section in render.SECTIONS:
             self.assertIn(f'## {section}', markdown)
         self.assertIn(f"目标交易日：{payload['target_date']}", markdown)
-        self.assertIn(f"快照时间（as_of）：{payload['as_of']}", markdown)
+        self.assertIn(f"响应组装（assembled_at）：{payload['assembled_at']}", markdown)
         self.assertIn('market.auction-snapshot --stage final', markdown)
         self.assertIn(payload['quotes'][0]['thscode'], markdown)
         for group in payload['sector_groups']:
@@ -507,7 +516,7 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(re.search(r'[\U0001F000-\U0001FAFF\u2600-\u27BF]', message))
         for section in render.MESSAGE_SECTIONS:
             self.assertIn(section, message)
-        self.assertIn(self.payload['as_of'], message)
+        self.assertIn(self.payload['assembled_at'], message)
         self.assertIn(RECORDED_DAY, message)
 
 

@@ -4,6 +4,7 @@
   "as_of_date": "2026-11-10",
   "target_trade_date": "2026-11-11",
   "created_at": "2026-11-10T20:54:00+08:00",
+  "published_at": "2026-11-10T20:54:00+08:00",
   "scope_note": "合成 fixture：含私有字段，用于证明持仓腿只暴露六位代码",
   "holdings": {
     "use": "持仓",
