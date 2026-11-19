@@ -1,5 +1,14 @@
 ## Unreleased
 
+## Unreleased
+
+### fix(a-share-auction-analysis): 投递截止/并发、预算降级、盘前交接消费与观察池发布证据（PR #147 审查修复）
+- 需求：对 PR #147 的独立 code review 发现 2 个 blocker 与 4 个 major——发送前未重查 09:30 截止、回执查重与发送无锁、基准/梯队等待无预算、盘前交接生成与消费未接通、无观察池/终态全缺时静默退出、仅 `created_at` 被当作发布证据，以及 `fetch_ms` 采样错位。
+- 实现：`deliver()` 在查重后、调用 CLI 前按北京时间重查截止（目标日必须为当日且严格早于 09:30，否则 `skipped`+`past-deadline`），并用回执目录文件锁串行化查重→发送→回读→回执；`auction_engine` 基准/梯队改为后台并发 + `await_bounded` 预算限时降级，`fetch_ms` 在取数完成后采样；`premarket.prepare(..., source=...)` / CLI `--prefetch` 预取前一日基准与梯队存入交接，引擎按日期校验复用、过期重取；无观察池或终态 0 条时写本地 `diagnostic.json`（`delivery: disabled`，不发送、不出 `auction.json`），失败信封附 `gaps`；`universe.py` 要求 `published_at`/`frozen_at` 作为可证明发布时点，同日并列最新时点拒绝并列出冲突。
+- 验证：`PYTHONPATH=.:../scripts python3 -m unittest discover -s tests -p 'test_*.py'` → 191 passed（原 176 + 新增 15）；`python3 scripts/skill_harness.py registry validate` 通过；`git diff --check` 通过。
+- 限制：旧观察池若只写 `created_at`/`updated_at` 会被拒绝，需生产者补 `published_at`/`frozen_at`；`--prefetch` 的真实网络延迟、`observed_at` 恒为 `null`、飞书卡片 30KB 真实群渲染与 #146 真实交易日运行仍未实测；`skill_harness.py lock check` 的 `profile_budget_exceeded` 为 `main` 既有问题，本 PR 未改。
+- 交付：`scripts/{auction_engine,deliver,premarket,universe}.py`、`OUTPUT_CONTRACT.md`、`SKILL.md`、技能 `CHANGELOG.md`、`tests/`。
+
 ### feat(a-share-auction-analysis): 分段时效观测与文档同步 (#146)
 - 需求：#139 要求能定位 09:26 首报各环节耗时，并在真实交易日复核；超预算须如实标注而非掩盖。
 - 实现：`timing` 新增 `stages`（`fetch_ms`/`render_ms`/`delivery_ms`），未投递该段为 `null` 而非 0；契约升至 2.2（向后兼容新增键，`schema_version` 仍为 2），校验器接受 `stages` 为对象或 `null`。

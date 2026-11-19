@@ -156,6 +156,55 @@ class TracerBulletTest(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout)['code'], 'universe-unavailable')
 
 
+    def test_empty_snapshot_reports_the_missing_codes_not_a_silent_exit(self):
+        """Zero items is still an upstream failure, but the envelope names what was missing."""
+        base = datasource.FixtureSource(FIXTURES / 'trading_day')
+
+        class EmptySource:
+            def today(self):
+                return base.today()
+
+            def trading_calendar(self):
+                return base.trading_calendar()
+
+            def auction_final(self, codes):
+                snapshot = base.auction_final(codes)
+                snapshot['items'] = []
+                return snapshot
+
+            def auction_benchmark(self, date=None):
+                return base.auction_benchmark(date)
+
+            def limit_up_ladder(self):
+                return base.limit_up_ladder()
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'out'
+            args = engine.argparse.Namespace(
+                today=True, codes=[','.join(CODES)], codes_file=None, out_dir=str(out),
+                fixture=None, json=False, deliver=False)
+            old_xdg = os.environ.get('XDG_CACHE_HOME')
+            os.environ['XDG_CACHE_HOME'] = str(Path(directory) / 'cache')
+            stdout = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(stdout):
+                    status = engine.run(args, EmptySource())
+            finally:
+                if old_xdg is not None:
+                    os.environ['XDG_CACHE_HOME'] = old_xdg
+                else:
+                    os.environ.pop('XDG_CACHE_HOME', None)
+            failure = json.loads(stdout.getvalue())
+            self.assertEqual(status, engine.EXIT_UPSTREAM)
+            self.assertEqual(failure['code'], 'upstream-unavailable')
+            self.assertTrue(any('未返回竞价数据' in gap for gap in failure['gaps']), failure)
+            self.assertFalse((out / 'auction.json').exists(), 'no report may be invented')
+            diagnostic = json.loads((out / 'diagnostic.json').read_text(encoding='utf-8'))
+            self.assertEqual(diagnostic['code'], 'upstream-unavailable')
+            self.assertEqual(diagnostic['delivery'], 'disabled', 'diagnostics are never sent')
+            self.assertTrue(any('未返回竞价数据' in gap for gap in diagnostic['gaps']), diagnostic)
+
+
 class SourceBoundaryTest(unittest.TestCase):
     def test_upstream_timeout_is_a_source_error_not_a_hang(self):
         original = datasource.subprocess.run

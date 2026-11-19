@@ -13,9 +13,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
@@ -129,7 +132,8 @@ def run_engine(args, fake, receipt_dir, ready_at=None):
     with contextlib.redirect_stdout(stdout):
         status = engine.run(args, datasource.FixtureSource(args.fixture),
                             runner=fake, receipt_dir=receipt_dir,
-                            started_at=clock, ready_at=ready_at or clock)
+                            started_at=clock, ready_at=ready_at or clock,
+                            delivery_clock=clock)
     return status, stdout.getvalue()
 
 
@@ -172,13 +176,16 @@ class DeliveryTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.receipts = Path(self._tmp.name)
         self.result = sample_result()
+        # Report is only sendable on its own target day before 09:30; tests pin the clock there.
+        self.in_window = dt.datetime.fromisoformat(
+            self.result['target_date'] + 'T09:20:00+08:00')
 
     def tearDown(self):
         self._tmp.cleanup()
 
     def test_fresh_send_carries_key_verifies_and_appends_receipt(self):
         fake = FakeLark()
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'sent', record)
         self.assertTrue(record['verified'])
@@ -213,9 +220,9 @@ class DeliveryTest(unittest.TestCase):
         self.assertTrue(stored[0]['verified'])
 
     def test_second_run_is_skipped_from_the_receipt_log_without_calling_cli(self):
-        deliver.deliver(self.result, receipt_dir=self.receipts, runner=FakeLark())
+        deliver.deliver(self.result, receipt_dir=self.receipts, runner=FakeLark(), now=self.in_window)
         offline = FakeLark(list_ok=False)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=offline)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=offline, now=self.in_window)
 
         self.assertEqual(record['status'], 'skipped', record)
         self.assertEqual(record['reason'], 'already-delivered')
@@ -226,7 +233,7 @@ class DeliveryTest(unittest.TestCase):
         fake = FakeLark(existing=[{'message_id': 'om_older',
                                    'content': f'旧报告\n\n投递幂等键：{key}',
                                    'msg_type': 'text'}])
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'skipped', record)
         self.assertEqual(record['reason'], 'already-delivered')
@@ -236,7 +243,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_send_failure_is_failed_and_never_retried(self):
         fake = FakeLark(send_ok=False)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'send-failed')
@@ -246,7 +253,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_verification_failure_is_failed_and_not_recorded(self):
         fake = FakeLark(echo=False)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'verify-failed')
@@ -257,7 +264,7 @@ class DeliveryTest(unittest.TestCase):
 
     def test_unreadable_server_list_fails_before_sending(self):
         fake = FakeLark(list_ok=False)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'list-unverifiable')
@@ -268,7 +275,7 @@ class DeliveryTest(unittest.TestCase):
         result['quotes'][0]['name'] = 'account'
         result['universe'][0]['name'] = 'account'
         fake = FakeLark()
-        record = deliver.deliver(result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
 
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'privacy-refused')
@@ -332,6 +339,9 @@ class CardTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.receipts = Path(self._tmp.name)
         self.result = sample_result()
+        # Report is only sendable on its own target day before 09:30; tests pin the clock there.
+        self.in_window = dt.datetime.fromisoformat(
+            self.result['target_date'] + 'T09:20:00+08:00')
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -344,7 +354,7 @@ class CardTest(unittest.TestCase):
 
     def test_message_id_comes_back_and_the_server_list_matches_the_key(self):
         fake = FakeLark()
-        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
         self.assertEqual(record['status'], 'sent', record)
         card = self.sent_card(fake)
         self.assertEqual(card['elements'][-1]['tag'], 'div')
@@ -386,12 +396,8 @@ class CardTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 'privacy-refused')
 
         fake = FakeLark()
-        original = deliver.build_card
-        deliver.build_card = lambda *args, **kwargs: {'elements': []}
-        try:
-            record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
-        finally:
-            deliver.build_card = original
+        with patch.object(deliver, 'build_card', lambda *args, **kwargs: {'elements': []}):
+            record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'privacy-refused')
         self.assertFalse(record['verified'])
@@ -415,29 +421,86 @@ class CardTest(unittest.TestCase):
         for text in deliver.card_texts(card):
             self.assertIsNone(deliver._FIELD_PATTERN.search(text))
 
+    def test_send_at_exact_deadline_is_skipped_before_cli_send(self):
+        deadline = dt.datetime.fromisoformat(self.result['target_date'] + 'T09:30:00+08:00')
+        fake = FakeLark()
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake,
+                                 now=deadline)
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'past-deadline')
+        self.assertEqual(fake.sends, [])
+        self.assertEqual(len(fake.lists), 1, 'late send is checked after read-only lookup')
+        self.assertEqual(receipts(self.receipts), [])
+
+    def test_report_for_another_day_is_never_sent_even_inside_the_window(self):
+        other_day = dt.datetime.fromisoformat(
+            (dt.date.fromisoformat(self.result['target_date']) + dt.timedelta(days=1))
+            .isoformat() + 'T09:20:00+08:00')
+        fake = FakeLark()
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake,
+                                 now=other_day)
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'past-deadline')
+        self.assertIn('目标日不是发送当日', record['detail'])
+        self.assertEqual(fake.sends, [])
+
+    def test_send_one_second_before_deadline_is_allowed(self):
+        deadline = dt.datetime.fromisoformat(self.result['target_date'] + 'T09:29:59+08:00')
+        fake = FakeLark()
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake,
+                                 now=deadline)
+        self.assertEqual(record['status'], 'sent', record)
+        self.assertEqual(len(fake.sends), 1)
+
     def test_two_processes_without_receipts_send_one_card(self):
         chat: list = []
         first = FakeLark(chat=chat)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'a', runner=first)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'a', runner=first,
+                                 now=self.in_window)
         self.assertEqual(record['status'], 'sent', record)
         second = FakeLark(chat=chat)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=second)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=second,
+                                 now=self.in_window)
         self.assertEqual(record['status'], 'skipped', record)
         self.assertEqual(record['reason'], 'already-delivered')
         self.assertEqual(second.sends, [])
         self.assertEqual(len(chat), 1, 'the same report must land in the group once')
 
+    def test_concurrent_same_key_deliveries_are_serialized(self):
+        chat: list = []
+        receipt_dir = self.receipts / 'shared'
+        start = threading.Barrier(2)
+
+        window = dt.datetime.fromisoformat(
+            sample_result()['target_date'] + 'T09:20:00+08:00')
+
+        def run(fake):
+            start.wait()
+            return deliver.deliver(sample_result(), receipt_dir=receipt_dir, runner=fake,
+                                   now=window)
+
+        fakes = [FakeLark(chat=chat), FakeLark(chat=chat)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            records = list(pool.map(run, fakes))
+
+        self.assertCountEqual([record['status'] for record in records], ['sent', 'skipped'])
+        self.assertEqual(sum(len(fake.sends) for fake in fakes), 1)
+        self.assertEqual(len(chat), 1)
+        self.assertEqual(len(receipts(receipt_dir)), 1)
+
     def test_unknown_delivery_does_not_send_again(self):
         chat: list = []
         record = deliver.deliver(self.result, receipt_dir=self.receipts / 'a',
-                                 runner=FakeLark(chat=chat, no_message_id=True))
+                                 runner=FakeLark(chat=chat, no_message_id=True),
+                                 now=self.in_window)
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'send-unverified')
         self.assertEqual(len(chat), 1, 'exactly one send, no automatic retry')
         self.assertEqual(receipts(self.receipts / 'a'), [])
 
         again = FakeLark(chat=chat)
-        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=again)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=again,
+                                 now=self.in_window)
         self.assertEqual(record['status'], 'skipped', record)
         self.assertEqual(record['reason'], 'already-delivered')
         self.assertEqual(again.sends, [])

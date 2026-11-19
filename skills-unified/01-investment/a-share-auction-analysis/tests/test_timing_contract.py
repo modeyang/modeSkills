@@ -6,9 +6,9 @@ recording so a first-report clock and a late clock can be compared directly.
 import datetime as dt
 import importlib
 import json
-import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -141,6 +141,30 @@ class ClockTest(unittest.TestCase):
 
 
 class StageTimingTest(unittest.TestCase):
+    def test_fetch_ms_measures_the_fetch_not_the_time_before_it(self):
+        """A slow terminal read must land in fetch_ms, not be folded into render_ms."""
+        class SlowSnapshotSource(datasource.FixtureSource):
+            def auction_final(self, codes):
+                time.sleep(0.06)
+                return super().auction_final(codes)
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = restamped(directory, dt.datetime(2026, 11, 11, 9, 26, 0,
+                                                       tzinfo=SHANGHAI))
+            out = Path(directory) / 'out'
+            args = engine.argparse.Namespace(
+                today=True, codes=[','.join(CODES)], codes_file=None, out_dir=str(out),
+                fixture=str(fixture), json=False, deliver=False)
+            engine.run(args, SlowSnapshotSource(fixture),
+                       started_at=dt.datetime(2026, 11, 11, 9, 26, 3, tzinfo=SHANGHAI),
+                       ready_at=dt.datetime(2026, 11, 11, 9, 26, 4, tzinfo=SHANGHAI))
+            payload = json.loads((out / 'auction.json').read_text(encoding='utf-8'))
+        timing = payload['timing']
+        self.assertGreaterEqual(timing['stages']['fetch_ms'], 60)
+        self.assertLess(timing['stages']['render_ms'], 60)
+        self.assertLessEqual(timing['stages']['fetch_ms'] + timing['stages']['render_ms'],
+                             timing['elapsed_ms'])
+
     def test_artifact_records_each_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = restamped(directory, dt.datetime(2026, 11, 11, 9, 26, 0,

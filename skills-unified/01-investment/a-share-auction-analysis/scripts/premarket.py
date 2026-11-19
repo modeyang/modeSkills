@@ -11,6 +11,9 @@ import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import datasource
+import metrics
+
 KINDS = ('review', 'briefing', 'watchlist')
 ZONE = ZoneInfo('Asia/Shanghai')
 
@@ -35,7 +38,46 @@ def cache_path(day, cache_dir=None):
     return base / (day + '.json')
 
 
-def prepare(day, sources, root, cache_dir=None, now=None):
+def prior_trading_day(calendar, day):
+    """Latest calendar day strictly before `day` -> date, or None (same rule as the engine)."""
+    earlier = [entry for entry in calendar
+               if isinstance(entry, str) and len(entry) == 8 and entry.isdigit()
+               and entry < day.strftime('%Y%m%d')]
+    if not earlier:
+        return None
+    latest = max(earlier)
+    return dt.date(int(latest[:4]), int(latest[4:6]), int(latest[6:]))
+
+
+def prefetch(source, day):
+    """Prior-day benchmark and ladder for this handoff; failures are gaps, never invented."""
+    try:
+        calendar = source.trading_calendar()
+    except datasource.SourceError as exc:
+        return None, None, [f'盘前预取缺口: 交易日历不可用: {exc}']
+    prior = prior_trading_day(calendar, day)
+    if prior is None:
+        return None, None, ['盘前预取缺口: market calendar 无早于目标日的交易日']
+    gaps = []
+    benchmark = ladder = None
+    try:
+        benchmark, benchmark_gaps = metrics.benchmark_context(
+            source.auction_benchmark(prior.isoformat()), prior.isoformat())
+        if not benchmark['item_count']:
+            benchmark_gaps.append(f'竞价基准缺口: {prior.isoformat()} 返回 0 条，未编造基准')
+        gaps.extend(benchmark_gaps)
+    except datasource.SourceError as exc:
+        gaps.append(f'竞价基准缺口: {exc}（未编造前一日基准）')
+    try:
+        ladder, ladder_gaps = metrics.ladder_baseline(
+            source.limit_up_ladder(), prior.isoformat())
+        gaps.extend(ladder_gaps)
+    except datasource.SourceError as exc:
+        gaps.append(f'连板梯队缺口: {exc}（未编造连板高度）')
+    return benchmark, ladder, gaps
+
+
+def prepare(day, sources, root, cache_dir=None, now=None, source=None):
     dt.date.fromisoformat(day)
     now = timestamp(now) if now else dt.datetime.now(ZONE)
     root = Path(root).resolve()
@@ -82,6 +124,14 @@ def prepare(day, sources, root, cache_dir=None, now=None):
                                        'codes': codes}
         except (OSError, ValueError, TypeError, KeyError) as exc:
             result['gaps'].append(f'{kind} 来源缺失或无效: {exc}')
+    if source is not None:
+        # #143: the prior-day benchmark and ladder belong to premarket, not the 09:26 run.
+        benchmark, ladder, prefetch_gaps = prefetch(source, dt.date.fromisoformat(day))
+        if benchmark is not None:
+            result['benchmark'] = benchmark
+        if ladder is not None:
+            result['ladder'] = ladder
+        result['gaps'].extend(prefetch_gaps)
     result['version'] = digest(result)
     path = cache_path(day, cache_dir)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -123,8 +173,13 @@ def main():
     parser.add_argument('--manifest', help='人工整理的来源清单 JSON')
     parser.add_argument('--research-root', default=os.environ.get('INVESTRAG_ROOT'))
     parser.add_argument('--cache-dir', help='私有缓存目录，默认 XDG_CACHE_HOME')
+    parser.add_argument('--prefetch', action='store_true',
+                        help='盘前预取前一日竞价基准与连板梯队（hithink-finance）')
+    parser.add_argument('--fixture', help='离线预取：读取录制的响应目录')
     args = parser.parse_args()
     try:
+        source = (datasource.FixtureSource(args.fixture) if args.fixture
+                  else datasource.HithinkSource() if args.prefetch else None)
         if args.action == 'read':
             result = load(args.date, args.cache_dir)
         else:
@@ -135,7 +190,8 @@ def main():
             sources = json.loads(Path(args.manifest).read_text(encoding='utf-8'))
             if not isinstance(sources, dict):
                 raise ValueError('来源清单必须是 JSON 对象')
-            result = prepare(args.date, sources, args.research_root, args.cache_dir)
+            result = prepare(args.date, sources, args.research_root, args.cache_dir,
+                             source=source)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, TypeError) as exc:

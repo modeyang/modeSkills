@@ -6,7 +6,7 @@ so it lives under the *previous* trading day's directory and is found by its
 """
 import json
 import os
-from datetime import datetime, time, timezone, timedelta
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_ROOT = Path.home() / 'INVESTRAG'
@@ -20,6 +20,11 @@ PREFIXES = (('920', 'BJ'), ('9', 'SH'), ('6', 'SH'), ('0', 'SZ'), ('3', 'SZ'),
 CAP = 15
 # 方向级条目（无个股代码，如 'sector-白酒'）是观察池声明的合法输入，不是坏代码。
 SECTOR_PREFIX = 'sector-'
+CST = timezone(timedelta(hours=8))
+# 发布/冻结是独立于生成的证据；created_at/updated_at 只说明生成或改写时间，
+# 不能单独证明「09:25 前已按此版本发布」（#142 要求标缺口而非默认采信）。
+EVIDENCE_FIELDS = ('published_at', 'frozen_at')
+STAMP_FIELDS = ('created_at',) + EVIDENCE_FIELDS + ('updated_at',)
 
 
 def root():
@@ -52,6 +57,25 @@ def direction_label(value):
     return text[len(SECTOR_PREFIX):].strip() or None
 
 
+def _stamp(field, value):
+    """Declared timestamp -> aware datetime; an unreadable value raises ValueError."""
+    if not isinstance(value, str):
+        raise ValueError(f'{field} 不是 ISO8601 字符串')
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f'{field} 不是 ISO8601 字符串: {value!r}') from None
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError(f'{field} 缺少时区: {value}')
+    return stamp
+
+
+def declared_stamps(data):
+    """[(field, aware datetime)] of declared timestamps; null or absent carries no evidence."""
+    return [(field, _stamp(field, data[field]))
+            for field in STAMP_FIELDS if data.get(field) is not None]
+
+
 def find_watchlist(target_date, base=None):
     """Select the latest provably published version before the target day's cutoff."""
     daily = (base or root()) / DAILY
@@ -60,7 +84,7 @@ def find_watchlist(target_date, base=None):
     if not paths:
         return None, None, [f'watchlist 缺失: {daily}/*/watchlist*.json 无文件']
     cutoff = datetime.combine(datetime.fromisoformat(target_date).date(), time(9, 25),
-                              tzinfo=timezone(timedelta(hours=8)))
+                              tzinfo=CST)
     candidates = []
     mismatches = []
     for path in paths:
@@ -75,29 +99,28 @@ def find_watchlist(target_date, base=None):
         if data.get('target_trade_date') != target_date:
             mismatches.append((path, data.get('target_trade_date')))
             continue
-        fields = ('created_at', 'published_at', 'frozen_at', 'updated_at')
-        supplied = [(field, data[field]) for field in fields if field in data]
         try:
-            if not supplied or not any(field != 'updated_at' for field, _ in supplied):
-                raise ValueError('缺少发布时间或冻结时间')
-            stamps = []
-            for field, value in supplied:
-                stamp = datetime.fromisoformat(value)
-                if stamp.tzinfo is None or stamp.utcoffset() is None:
-                    raise ValueError(f'{field} 缺少时区')
-                stamps.append(stamp)
-            version_time = max(stamps)
-        except (TypeError, ValueError) as exc:
+            stamps = declared_stamps(data)
+        except ValueError as exc:
             gaps.append(f'watchlist 时点无法确认 {path}: {exc}')
             continue
+        fields = [field for field, _ in stamps]
+        if not any(field in EVIDENCE_FIELDS for field in fields):
+            gaps.append(f'watchlist 发布时点无法确认 {path}: 缺少 published_at/frozen_at，'
+                        '生成/改写时间不能证明 09:25 前已发布')
+            continue
+        version_time = max(stamp for _, stamp in stamps)
         if version_time >= cutoff:
-            gaps.append(f'watchlist 版本不早于 09:25，拒绝 {path}: {version_time.isoformat()}')
+            gaps.append(f'watchlist 版本不早于 09:25，拒绝 {path}: '
+                        f'{version_time.astimezone(CST).isoformat()}')
             continue
         candidates.append((version_time, path, data))
     if candidates:
         candidates.sort(key=lambda item: (item[0], str(item[1])))
-        if len(candidates) > 1 and candidates[-1][0] == candidates[-2][0]:
-            gaps.append('watchlist 最新版本时点相同，无法确认版本先后')
+        latest = candidates[-1][0]
+        tied = [str(path) for version_time, path, _ in candidates if version_time == latest]
+        if len(tied) > 1:
+            gaps.append('watchlist 最新版本时点相同，无法确认版本先后: ' + ' / '.join(tied))
             return None, None, gaps
         _, path, data = candidates[-1]
         return path, data, gaps
@@ -199,9 +222,7 @@ def from_watchlist(target_date, base=None):
         return {'universe': [], 'source': source, 'gaps': gaps, 'grouping': empty}
     entries, counts, unique, grouping = assemble(data, gaps)
     source.update({'path': str(path), 'matched': True, 'counts': counts, 'unique': unique,
-                   'version_time': max(datetime.fromisoformat(data[key]) for key in
-                                       ('created_at', 'published_at', 'frozen_at', 'updated_at')
-                                       if key in data).isoformat(),
+                   'version_time': max(stamp for _, stamp in declared_stamps(data)).isoformat(),
                    'kept': len(entries), 'truncated': unique - len(entries),
                    'target_trade_date': (data or {}).get('target_trade_date')})
     return {'universe': entries, 'source': source, 'gaps': gaps, 'grouping': grouping}

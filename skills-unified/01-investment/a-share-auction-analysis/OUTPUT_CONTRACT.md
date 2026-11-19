@@ -28,19 +28,27 @@
 | `report_kind` | `first_report` / `diagnostic` | `degraded=false` 时为 `first_report`，否则只能是 `diagnostic`。诊断产物不得发送。 |
 | `request` | 对象 | 本次请求的溯源：`command`（`market.auction-snapshot`）、`stage`、`codes`（请求的 thscode 数组）、`source`（`hithink-finance` 或 `fixture`）。 |
 | `universe` | 数组 | 标的池：每项 `{thscode, ticker, name, source_roles}`，`source_roles` 为 `holdings`/`core_candidates`/`bellwether`/`risk`/`explicit` 的子集。 |
-| `universe_source` | 对象 | 标的池来源证据（显式清单时为 `{"kind":"explicit"}`；观察池时含 `path`、`target_trade_date`、`matched`、`version_time`（所选版本声明的创建/发布/冻结/更新时间中最晚者，带时区；无匹配为 `null`）、用途计数 `counts`、去重数 `unique`、保留数 `kept` 与截断数 `truncated`。仅接受目标日匹配且声明的版本时点严格早于目标日北京时间 09:25 的名单；时点缺失、无时区或晚发记入 `gaps`，同日取时点最新的可确认版本，同一最新时点无法区分时拒绝。声明时点不证明文件未被事后改写，回放需保留不可变版本）。仅 JSON，本契约不要求进入 Markdown。 |
+| `universe_source` | 对象 | 标的池来源证据（显式清单时为 `{"kind":"explicit"}`；观察池时含 `path`、`target_trade_date`、`matched`、`version_time`（所选版本声明的创建/发布/冻结/更新时间中最晚者，带时区；无匹配为 `null`）。**准入证据**：声明中必须至少含 `published_at` 或 `frozen_at`，只有 `created_at`/`updated_at` 不足以证明 09:25 前已发布，一律记缺口拒绝、用途计数 `counts`、去重数 `unique`、保留数 `kept` 与截断数 `truncated`。仅接受目标日匹配且声明的版本时点严格早于目标日北京时间 09:25 的名单；时点缺失、无时区或晚发记入 `gaps`，同日取时点最新的可确认版本，同一最新时点无法区分时拒绝。声明时点不证明文件未被事后改写，回放需保留不可变版本）。仅 JSON，本契约不要求进入 Markdown。 |
 | `quotes` | 数组 | 竞价快照（仅竞价字段），每项含 `derived` 派生块。 |
 | `sector_groups` | 数组 | 按观察池 `direction` 聚合的分组，无强度结论。 |
 | `sentiment` | 对象 | 开盘分布、量比分档、样本均值/中位数与阈值声明。 |
-| `benchmark` | 对象或 `null` | 前一交易日竞价基准，`role: context_only`（仅作对照）。取不到就是 `null` 加缺口，不编造。对象内含 `items`/`tags`/`note` 与 `ladder`（前一交易日连板梯队基准，见下）。 |
+| `benchmark` | 对象或 `null` | 前一交易日竞价基准，`role: context_only`（仅作对照）。取不到就是 `null` 加缺口，不编造。来源优先级：盘前交接 `benchmark` 块（其 `date` 必须等于运行时推导的前一交易日，否则视为过期、运行阶段重取并记缺口）、运行阶段并发获取；基准等待受引擎预算约束，超时记缺口。对象内含 `items`/`tags`/`note` 与 `ladder`（前一交易日连板梯队基准，见下）。 |
 | `ladder`（`benchmark` 内） | 对象或 `null` | **前一交易日连板高度与首板/连板延续代理**，同样 `role: context_only`、`calibration: none`。来自 `special limit-up-ladder`（30 日窗口，按 `date` 取前一交易日）：`max_board_num`（梯队最高板数，即连板高度）、`tier_counts`（`two_board`…`seven_over` 各档计数）、`entry_count`、`continuation = {observed, sealed, rate}`（`seal_nextday` 为 `true` 的占比；当日该项为 `null`，因此只统计已观测的布尔值）。日期不存在、梯队为空、`seal_nextday` 全为 `null` → 写缺口并把对应字段留 `null`，**绝不填 0**。 |
 | `recheck_anchors` | 数组 | 09:35 复核清单，模板串，属人工核验条件。 |
 | `holdings_note` | 对象 | 持仓联动，只落脱敏代码与竞价分布；未启用（显式 `--codes`）时为 `{}`。 |
 | `gaps` | 字符串数组 | **缺口清单**：本次运行缺什么、哪一步退化了。每条都是可读的一句话，不是错误码。没有任何缺口时为 `[]`，不要写成"一切正常"之类的结论。观察池里的**方向级条目**用 `code: "sector-<名称>"` 声明（无个股代码），不属于"代码无法归一"，按覆盖缺口记一条"方向级条目未纳入竞价"。 |
 | `timing` | 对象 | 引擎数据阶段的实际耗时，始终存在：`elapsed_ms`（整数，从运行开始到门禁前）、`budget_ms`（当前预算 `1500`）、`budget_status`（`ok`/`over`，由前两者推导，校验器会重算比对）。`elapsed_ms > budget_ms` 时 `budget_status` 为 `over`，并在 `gaps` 中追加一条"时延超预算"，**如实报告超时，不重试、不声称在预算内**。飞书投递属网络 I/O，不在这个 1.5 秒预算内，受 SKILL.md 的 10 秒总预算约束。 |
 | `forecast` | 对象 | **暂定市场预判**：`kind`（`provisional`/`observation_only`）、`statement`（首屏第一句，可证伪）、`conditions`、`support`、`counter`、`recheck_0935`，以及 `sample_breadth`/`market_breadth`（各含 up/down/flat/分母/覆盖/来源时点）。全市场宽度未取得时写 `N/A` 并保持 `up=None`，**不得用样本宽度冒充**。`observation_only` 的 `statement` 不得含方向结论。阈值 `calibration: none`，不构成投资建议。 |
-| `timing.stages` | 对象或 `null` | **分段耗时**：`fetch_ms`（交易日历+终态+基准取数）、`render_ms`（构建与契约校验）、`delivery_ms`（投递，未投递为 `null`）。与 `elapsed_ms` 同源计时，用于定位超预算发生在哪一段；缺失按未知处理，不补 0。 |
-| `delivery` | 对象 | T6 投递结果，始终存在且恰好七个键：`status`（`disabled`/`sent`/`skipped`/`failed`）、`reason`（`already-delivered`、`past-deadline`、`send-failed`、`send-unverified`、`verify-failed`、`list-unverifiable`、`privacy-refused`、`message-too-long`、`receipt-unwritten`、`cli-unavailable`，或 `null`）、`detail`、`idempotency_key`、`artifact_digest`、`contract_version`、`verified`。`disabled` 表示本次未请求投递（默认），此时后三个标识为 `null`、`verified` 为 `false`；`sent` 必须 `verified: true`（已回读到消息）。`reason` 只在 `skipped`/`failed` 时出现。该键不参与幂等键计算。 |
+| `timing.stages` | 对象或 `null` | **分段耗时**：`fetch_ms`（交易日历+终态+基准/梯队取数，取数完成后采样）、`render_ms`（构建与契约校验）、`delivery_ms`（投递，未投递为 `null`）。与 `elapsed_ms` 同源计时，用于定位超预算发生在哪一段；缺失按未知处理，不补 0。 |
+
+| `delivery` | 对象 | T6 投递结果，始终存在且恰好七个键：`status`（`disabled`/`sent`/`skipped`/`failed`）、`reason`（`already-delivered`、`past-deadline`、`send-failed`、`send-unverified`、`verify-failed`、`list-unverifiable`、`privacy-refused`、`message-too-long`、`receipt-unwritten`、`cli-unavailable`，或 `null`）、`detail`、`idempotency_key`、`artifact_digest`、`contract_version`、`verified`。`disabled` 表示本次未请求投递（默认），此时后三个标识为 `null`、`verified` 为 `false`；`sent` 必须 `verified: true`（已回读到消息）。`reason` 只在 `skipped`/`failed` 时出现。该键不参与幂等键计算。**发送前实时门**：查重之后、调用 CLI 之前再按北京时间检查一次——报告 `target_date` 必须等于发送当日且严格早于 09:30，越窗或目标日不符直接 `skipped`+`past-deadline`，绝不补发；回执查重、发送与回执写入全程持有回执目录上的文件锁，两个进程并发也只发送一次。 |
+
+### 失败信封与本地诊断
+
+- 引擎失败退出（非交易日除外）时，stdout 信封除 `ok/code/message` 外附带 `gaps` 数组：记录已知的盘前交接缺口、基准/梯队缺口、截断与逐代码"未返回竞价数据"，用于窗口内定位缺失数据；不改变退出码。
+- 无可用观察池、终态快照 0 条等“无可报产物”的失败路径，另在输出目录写本地诊断 `diagnostic.json`（`schema: engine-diagnostic/1`、`target_date`、`generated_at`、`code`、`message`、`gaps`、`delivery: disabled`），只存在于本机，**任何情况下都不发送**；不生成 `auction.json`/`auction.md`，不编造行情。
+- 盘前交接（`premarket.py prepare`）可选携带 `benchmark`/`ladder` 块（`--prefetch` 或 `--fixture` 预取前一日基准与梯队），预取失败只记缺口；交接的缺口、过期与版本冲突进入报告 `gaps`。交接块不改变契约时点语义。
+
 
 `quotes[]` 只允许竞价字段：`thscode, ticker, name, auction_price, auction_pct, auction_volume, auction_amount, auction_unmatched, auction_turnover_pct, auction_yesterday_ratio_pct, auction_volume_ratio, pre_close_price, float_market_cap`，加派生块 `derived = {pct_bucket, volume_ratio_bucket, unmatched_share, turnover_pct, amount_to_float_cap_pct}`。
 
@@ -158,6 +166,7 @@ python3 scripts/render.py --validate <out-dir>/auction.json
 | 码 | 含义 |
 | --- | --- |
 | `0` | 产物已写入。基准或梯队取不到只是缺口，仍算成功；超预算同样以 `0` 退出并如实标注。诊断产物也以 `0` 退出，但不会发送。 |
+| `3`/`4` | 无可用观察池 / 上游终态不可用：不生成 `auction.json`，仅写本地 `diagnostic.json`（含 `gaps`），不发送。 |
 | `2` | 非交易日（`market calendar` 未收录目标日）。 |
 | `3` | 输入/标的池不可用。 |
 | `4` | 上游不可用且无法产出可信产物（如 `market calendar` 不可用、快照请求失败或返回 0 条）。 |

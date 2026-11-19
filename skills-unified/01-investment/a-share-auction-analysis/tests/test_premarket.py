@@ -1,3 +1,4 @@
+import importlib
 import json
 import os
 import subprocess
@@ -6,7 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import premarket
+SKILL = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+RECORDED_DAY = '2026-11-11'
+
+sys.path.insert(0, str(SKILL / 'scripts'))
+datasource = importlib.import_module('datasource')
+premarket = importlib.import_module('premarket')
 
 
 class PremarketTest(unittest.TestCase):
@@ -49,6 +56,57 @@ class PremarketTest(unittest.TestCase):
         self.assertNotIn('review', result['sources'])
         self.assertIn('watchlist', result['sources'])
 
+    def test_prepare_prefetches_benchmark_and_ladder_from_source(self):
+        """--prefetch stores the prior-day benchmark and ladder inside the handoff (#143)."""
+        root = self.root
+        for name in ('review.md', 'briefing.md', 'watchlist.md'):
+            (root / name).write_text(name, encoding='utf-8')
+        sources = {}
+        for kind in ('review', 'briefing', 'watchlist'):
+            sources[kind] = {'ref': kind + '.md',
+                             'observed_at': '2026-11-10T20:00:00+08:00',
+                             'published_at': '2026-11-11T08:00:00+08:00',
+                             'target_date': RECORDED_DAY, 'topics': ['人工智能']}
+        result = premarket.prepare(RECORDED_DAY, sources, root,
+                                   cache_dir=self.cache, now='2026-11-11T09:00:00+08:00',
+                                   source=datasource.FixtureSource(FIXTURES / 'metrics_day'))
+        self.assertEqual(result['gaps'], [])
+        benchmark = result['benchmark']
+        self.assertEqual(benchmark['requested_date'], '2026-11-10')
+        self.assertEqual(benchmark['date'], '2026-11-10')
+        self.assertGreater(benchmark['item_count'], 0)
+        ladder = result['ladder']
+        self.assertEqual(ladder['date'], '2026-11-10')
+        self.assertGreater(ladder['entry_count'], 0)
+        reused = premarket.load(RECORDED_DAY, self.cache)
+        self.assertEqual(reused['benchmark']['requested_date'], '2026-11-10')
+        self.assertEqual(reused['ladder']['date'], '2026-11-10')
+
+    def test_prepare_prefetch_failure_is_a_gap_not_a_crash(self):
+        """An unavailable source during prepare is a recorded gap, prepare still succeeds."""
+        root = self.root
+        for name in ('review.md', 'briefing.md', 'watchlist.md'):
+            (root / name).write_text(name, encoding='utf-8')
+        sources = {}
+        for kind in ('review', 'briefing', 'watchlist'):
+            sources[kind] = {'ref': kind + '.md',
+                             'observed_at': '2026-11-10T20:00:00+08:00',
+                             'published_at': '2026-11-11T08:00:00+08:00',
+                             'target_date': RECORDED_DAY, 'topics': ['人工智能']}
+
+        class DeadSource:
+            def trading_calendar(self):
+                raise datasource.SourceError('hithink-finance market: 无法执行')
+
+        result = premarket.prepare(RECORDED_DAY, sources, root,
+                                   cache_dir=self.cache, now='2026-11-11T09:00:00+08:00',
+                                   source=DeadSource())
+        self.assertNotIn('benchmark', result)
+        self.assertNotIn('ladder', result)
+        self.assertTrue(any('盘前预取缺口' in gap for gap in result['gaps']))
+        self.assertEqual(premarket.load(RECORDED_DAY, self.cache)['version'],
+                         result['version'])
+
     def test_version_conflict(self):
         result = self.prepare()
         path = self.cache / '2026-11-11.json'
@@ -60,7 +118,7 @@ class PremarketTest(unittest.TestCase):
         result = self.prepare()
         for kind in self.sources:
             (self.root / (kind + '.txt')).unlink()
-        script = Path(premarket.__file__)
+        script = Path(str(premarket.__file__))
         proc = subprocess.run([sys.executable, str(script), 'read', '--date', '2026-11-11',
                                '--cache-dir', str(self.cache)], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(proc.stdout)['version'], result['version'])
@@ -72,7 +130,7 @@ class PremarketTest(unittest.TestCase):
         self.assertEqual(premarket.load('2026-11-11', self.cache)['gaps'], [])
         out = self.root / 'out'
         env = {**os.environ, 'XDG_CACHE_HOME': str(self.root / 'empty')}
-        engine = Path(premarket.__file__).parent / 'auction_engine.py'
+        engine = Path(str(premarket.__file__)).parent / 'auction_engine.py'
         proc = subprocess.run([sys.executable, str(engine), '--today', '--codes', '600519.SH',
                                '--fixture', str(fixture.parent / 'trading_day'), '--out-dir', str(out)],
                               capture_output=True, text=True, env=env)
@@ -85,7 +143,7 @@ class PremarketTest(unittest.TestCase):
         result = self.prepare()
         self.assertNotIn('review', result['sources'])
         self.assertIn('隐私', result['gaps'][0])
-        proc = subprocess.run([sys.executable, str(Path(premarket.__file__)), 'prepare',
+        proc = subprocess.run([sys.executable, str(Path(str(premarket.__file__))), 'prepare',
                                '--date', '2026-11-11', '--manifest', 'none'],
                               capture_output=True, text=True, env={'PATH': os.environ['PATH']})
         self.assertNotEqual(proc.returncode, 0)

@@ -4,6 +4,8 @@
 The delivery is deliberately boring and single-shot:
 
 * one group id, one constant (``GROUP_ID``) - no second copy anywhere in the skill;
+* the window is checked again immediately before the send call: the clock can pass
+  09:30 while the checks run, and a report for another day is never sent;
 * the idempotency key is derived from the target date, the artifact digest and the
   contract version, so an identical report always maps to the same key;
 * before sending, the key is looked up in the private receipt log and in the chat's
@@ -24,10 +26,12 @@ Receipts live under ``user-data/auction-delivery/`` (git-ignored): they hold the
 message id and the key, never account data, and are never printed.
 """
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import render
@@ -282,7 +286,34 @@ def _find_key(value, wanted):
 
 # ------------------------------------------------------------------------ deliver
 
-def deliver(result, receipt_dir=None, runner=None):
+@contextmanager
+def _delivery_lock(directory):
+    directory = Path(directory or RECEIPT_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / '.delivery.lock', 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _beijing_now():
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+
+
+def _sendable_at(result, now=None):
+    """First report is sendable only on its own target day, strictly before 09:30.
+
+    Returns (ok, detail). A report for another day is never sent: the spec forbids
+    sending a first report or a backfilled gap notice outside its window.
+    """
+    now = now or _beijing_now()
+    if now.date().isoformat() != result.get('target_date'):
+        return False, '报告目标日不是发送当日，禁止事后补发'
+    if not render.before_deadline(now):
+        return False, '发送前已到 09:30 硬截止，未发送'
+    return True, None
+
+
+def deliver(result, receipt_dir=None, runner=None, now=None):
     """Deliver the report once; returns the record stored as result['delivery'].
 
     A diagnostic (any recorded clock not before 09:30) is never sent: the first
@@ -304,27 +335,31 @@ def deliver(result, receipt_dir=None, runner=None):
                 'detail': f"产物是诊断（{result.get('degraded_cause')}），首报窗口已关闭，未发送"}
     try:
         payload = card_json(prepare_card(result, key))
-        if receipt_exists(key, receipt_dir):
-            return {**record, 'status': 'skipped', 'reason': 'already-delivered',
-                    'detail': '私有回执已记录同一幂等键，未重发'}
-        if any(key in _message_text(message) for message in fetch_messages(runner)):
-            return {**record, 'status': 'skipped', 'reason': 'already-delivered',
-                    'detail': '服务端消息列表已存在同一幂等键，未重发'}
-        result['send_requested_at'] = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(
-            timespec='seconds')
-        envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,
-                          '--msg-type', 'interactive', '--content', payload],
-                         'send-failed', runner)
-        message_id = _find_key(envelope, 'message_id')
-        if not message_id:
-            raise DeliveryError('send-unverified',
-                                '发送响应未返回 message_id，无法确认是否送达；不重试')
-        if message_id not in {message.get('message_id') for message in fetch_messages(runner)}:
-            raise DeliveryError('verify-failed', '消息列表未回读到刚发送的消息，按失败处理')
-        append_receipt(key, digest, result, message_id, receipt_dir)
-        result['server_confirmed_at'] = dt.datetime.now(
-            dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds')
-        return {**record, 'status': 'sent', 'verified': True}
+        with _delivery_lock(receipt_dir):
+            if receipt_exists(key, receipt_dir):
+                return {**record, 'status': 'skipped', 'reason': 'already-delivered',
+                        'detail': '私有回执已记录同一幂等键，未重发'}
+            if any(key in _message_text(message) for message in fetch_messages(runner)):
+                return {**record, 'status': 'skipped', 'reason': 'already-delivered',
+                        'detail': '服务端消息列表已存在同一幂等键，未重发'}
+            sendable, detail = _sendable_at(result, now)
+            if not sendable:
+                return {**record, 'status': 'skipped', 'reason': 'past-deadline',
+                        'detail': detail}
+            requested_at = now or _beijing_now()
+            result['send_requested_at'] = requested_at.isoformat(timespec='seconds')
+            envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,
+                              '--msg-type', 'interactive', '--content', payload],
+                             'send-failed', runner)
+            message_id = _find_key(envelope, 'message_id')
+            if not message_id:
+                raise DeliveryError('send-unverified',
+                                    '发送响应未返回 message_id，无法确认是否送达；不重试')
+            if message_id not in {message.get('message_id') for message in fetch_messages(runner)}:
+                raise DeliveryError('verify-failed', '消息列表未回读到刚发送的消息，按失败处理')
+            append_receipt(key, digest, result, message_id, receipt_dir)
+            result['server_confirmed_at'] = _beijing_now().isoformat(timespec='seconds')
+            return {**record, 'status': 'sent', 'verified': True}
     except DeliveryError as exc:
         return {**record, 'reason': exc.code, 'detail': exc.message}
 

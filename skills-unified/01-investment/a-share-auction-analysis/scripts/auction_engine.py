@@ -33,10 +33,14 @@ EXIT_CONTRACT = 5
 EXIT_DELIVERY = 6
 
 
-def failure(code, message, status):
+def failure(code, message, status, gaps=None):
     # The JSON envelope on stdout stays machine-readable; the human marker goes to stderr.
     print(f'❌ {code}: {message}', file=sys.stderr)
-    print(json.dumps({'ok': False, 'code': code, 'message': message}, ensure_ascii=False))
+    envelope = {'ok': False, 'code': code, 'message': message}
+    if gaps:
+        # A failed run still reports what was missing, so the gap is diagnosable, not silent.
+        envelope['gaps'] = list(gaps)
+    print(json.dumps(envelope, ensure_ascii=False))
     return status
 
 
@@ -132,16 +136,38 @@ def background(function, *args):
     return future
 
 
-def fetch_inputs(source, codes, calendar, today, pre_benchmark=None):
-    """Fetch inputs; prioritizes premarket benchmark and falls back to concurrent read."""
+def await_bounded(future, deadline, label):
+    """Wait for a context read only until `deadline`; a timeout is a gap, never invented data."""
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    try:
+        return future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        return None, [f'{label}缺口: 超过引擎 {BUDGET_MS}ms 预算未返回，'
+                      f'按剩余预算放弃等待（未编造数据）']
+
+
+def stale(context, prior):
+    """True when a premarket handoff block does not describe `prior`."""
+    date = (context or {}).get('date')
+    return (prior is None or not isinstance(date, str)
+            or date.replace('-', '') != prior.strftime('%Y%m%d'))
+
+
+def fetch_inputs(source, codes, calendar, today, pre_benchmark=None, deadline=None):
+    """Final snapshot plus prior benchmark; the benchmark wait is capped by the budget.
+
+    The snapshot is the core product and keeps its own upstream timeout; a slow
+    benchmark only becomes a gap, so it can never delay a usable terminal report.
+    """
     prior = prior_trading_day(calendar, today)
+    benchmark_read = (None if pre_benchmark is not None
+                      else background(load_benchmark, source, prior))
+    snapshot = source.auction_final(codes)
     if pre_benchmark is not None:
-        snapshot = source.auction_final(codes)
-        return snapshot, (pre_benchmark, []), prior
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        snapshot = pool.submit(source.auction_final, codes)
-        benchmark = pool.submit(load_benchmark, source, prior)
-        return snapshot.result(), benchmark.result(), prior
+        benchmark, benchmark_gaps = pre_benchmark, []
+    else:
+        benchmark, benchmark_gaps = await_bounded(benchmark_read, deadline, '竞价基准')
+    return snapshot, (benchmark, benchmark_gaps), prior
 
 
 def build_result(today, snapshot, codes, request, assembled=None, holdings_note=None,
@@ -209,6 +235,31 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
     }
 
 
+def diagnostic_record(today, code, message, gaps, started_at):
+    """Local-only evidence for a run that produced nothing reportable (never sent)."""
+    return {'schema': 'engine-diagnostic/1', 'target_date': today.isoformat(),
+            'generated_at': started_at.isoformat(), 'code': code, 'message': message,
+            'gaps': list(gaps or []), 'delivery': 'disabled'}
+
+
+def write_diagnostic(out_dir, record):
+    """Write diagnostic.json once; a write failure never masks the primary failure."""
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / 'diagnostic.json'
+        with open(path, 'x', encoding='utf-8') as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=2)
+        return path
+    except (FileExistsError, OSError):
+        return None
+
+
+def diagnose_and_fail(out_dir, today, started_at, code, message, status, gaps=None):
+    """Record the failure locally, then exit: no reportable product means no send."""
+    write_diagnostic(out_dir, diagnostic_record(today, code, message, gaps, started_at))
+    return failure(code, message, status, gaps=gaps)
+
+
 def write_artifacts(out_dir, artifacts):
     """Exclusive create of pre-rendered {name: text}; a partial write is rolled back."""
     created = []
@@ -226,8 +277,9 @@ def write_artifacts(out_dir, artifacts):
     return [out_dir / name for name in artifacts]
 
 
-def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready_at=None):
-    """`runner`/`receipt_dir` are delivery seams; `started_at`/`ready_at` are clock seams."""
+def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready_at=None,
+        delivery_clock=None):
+    """`runner`/`receipt_dir` are delivery seams; `started_at`/`ready_at`/`delivery_clock` are clock seams."""
     started = time.monotonic()
     started_at = started_at or dt.datetime.now(datasource.SHANGHAI)
     if source is None:
@@ -237,13 +289,12 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
                'source': 'fixture' if args.fixture else 'hithink-finance'}
 
     today = source.today()
+    out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
     handoff = premarket.load(today.isoformat())
     handoff_gaps = handoff.get('gaps', [])
     pre_benchmark = handoff.get('benchmark')
     pre_ladder = handoff.get('ladder')
 
-    # Ladder is read in background alongside the trading-day gate only if not already pre-fetched.
-    ladder_read = None if pre_ladder is not None else background(load_ladder, source)
     try:
         calendar = source.trading_calendar()
     except datasource.SourceError as exc:
@@ -252,19 +303,31 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         return failure('not-a-trading-day',
                        f'{today.isoformat()} 不是 A 股交易日（market calendar 未收录），未生成产物',
                        EXIT_NOT_TRADING_DAY)
+    deadline = started + BUDGET_MS / 1000.0
+    prior = prior_trading_day(calendar, today)
+    # Reuse is only truthful while the handoff block still describes the prior day.
+    if pre_benchmark is not None and stale(pre_benchmark, prior):
+        handoff_gaps.append('盘前交接基准不可复用：日期与前一交易日不一致，改在运行阶段重取')
+        pre_benchmark = None
+    if pre_ladder is not None and stale(pre_ladder, prior):
+        handoff_gaps.append('盘前交接梯队不可复用：日期与前一交易日不一致，改在运行阶段重取')
+        pre_ladder = None
+    ladder_read = None if pre_ladder is not None else background(load_ladder, source)
 
     try:
         codes = collect_codes(args)
     except ValueError as exc:
-        return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
+        return diagnose_and_fail(out_dir, today, started_at, 'universe-unavailable', str(exc),
+                                 EXIT_UNIVERSE)
     assembled = None
     if not codes:
         assembled = universe.from_watchlist(today.isoformat())
         codes = [row['thscode'] for row in assembled['universe']]
     if not codes:
         detail = '；'.join(assembled['gaps']) if assembled else '缺少 --codes 或 --codes-file'
-        return failure('universe-unavailable', f'未提供 --codes，且观察池不可用：{detail}',
-                       EXIT_UNIVERSE)
+        return diagnose_and_fail(out_dir, today, started_at, 'universe-unavailable',
+                                 f'未提供 --codes，且观察池不可用：{detail}', EXIT_UNIVERSE,
+                                 gaps=assembled['gaps'] if assembled else None)
     # 持仓腿必须先读：持仓代码要一并进入竞价请求，否则持仓联动只有空分布。
     note_inputs = None
     if assembled is not None:
@@ -287,16 +350,14 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         codes = deduped_codes
     request['codes'] = codes
 
-    out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
     existing = [name for name in ('auction.json', 'auction.md') if (out_dir / name).exists()]
     if existing:
         return failure('artifact-exists',
                        f"{out_dir} 已存在 {'、'.join(existing)}，拒绝覆盖", EXIT_CONTRACT)
 
-    fetched_at = stage_ms(started)
     try:
         snapshot, (benchmark, benchmark_gaps), prior = fetch_inputs(
-            source, codes, calendar, today, pre_benchmark=pre_benchmark)
+            source, codes, calendar, today, pre_benchmark=pre_benchmark, deadline=deadline)
     except datasource.InputError as exc:
         return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
     except datasource.SourceError as exc:
@@ -305,7 +366,8 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     if pre_ladder is not None:
         ladder, ladder_gaps = pre_ladder, []
     else:
-        ladder, ladder_gaps = prior_ladder(prior, *ladder_read.result())
+        raw, read_gaps = await_bounded(ladder_read, deadline, '连板梯队')
+        ladder, ladder_gaps = prior_ladder(prior, raw, read_gaps)
 
     if benchmark is not None and ladder is not None:
         # Extends the existing context block instead of inventing a parallel one.
@@ -316,16 +378,20 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     elif ladder is not None:
         ladder_gaps = ['连板梯队对照未合并：前一日竞价基准不可用（见上条缺口）']
     benchmark_gaps = list(benchmark_gaps) + list(ladder_gaps)
+    # Sampled after every context read: fetch_ms now measures the fetch, not the wait before it.
+    fetched_at = stage_ms(started)
 
     try:
         assembled_at = render.gate_timing(snapshot, today)
     except render.ContractError as exc:
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     if not snapshot['items']:
-        return failure(
-            'upstream-unavailable',
+        missing_items = [f'{code} 未返回竞价数据' for code in codes]
+        gaps = (list(handoff_gaps) + list(benchmark_gaps) + truncation_gaps + missing_items)
+        return diagnose_and_fail(
+            out_dir, today, started_at, 'upstream-unavailable',
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
-            f"items=0, assembled_at={assembled_at.isoformat()}", EXIT_UPSTREAM)
+            f"items=0, assembled_at={assembled_at.isoformat()}", EXIT_UPSTREAM, gaps=gaps)
 
     # Only a watchlist-derived universe carries holdings linkage; --codes runs never
     # reach a private reader. --fixture is offline, so the subprocess reader is skipped.
@@ -367,7 +433,8 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     except render.ContractError as exc:
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     if args.deliver:
-        result['delivery'] = deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
+        result['delivery'] = deliver.deliver(result, receipt_dir=receipt_dir, runner=runner,
+                                             now=delivery_clock)
         # Only a requested delivery has a duration; "not sent" stays null, never 0 ms.
         result['timing']['stages']['delivery_ms'] = stage_ms(started) - rendered_at
         if result['report_kind'] == 'diagnostic':

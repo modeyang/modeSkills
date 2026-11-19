@@ -28,7 +28,8 @@ PRIVATE_KEYS = ('account', 'quantity', 'cost', 'market_value', 'pnl', 'profit',
 def write_watchlist(base, day, payload):
     path = Path(base) / DAILY / day / 'watchlist.json'
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {'created_at': f'{day}T20:00:00+08:00', **payload}
+    payload = {'created_at': f'{day}T20:00:00+08:00',
+               'published_at': f'{day}T20:00:00+08:00', **payload}
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     return path
 
@@ -74,14 +75,15 @@ class ResearchRootTest(unittest.TestCase):
 
     def test_env_override_wins(self):
         previous = os.environ.get('INVESTRAG_ROOT')
-        os.environ['INVESTRAG_ROOT'] = '/tmp/other-root'
-        try:
-            self.assertEqual(universe.root(), Path('/tmp/other-root'))
-        finally:
-            if previous is None:
-                os.environ.pop('INVESTRAG_ROOT', None)
-            else:
-                os.environ['INVESTRAG_ROOT'] = previous
+        with tempfile.TemporaryDirectory() as other:
+            os.environ['INVESTRAG_ROOT'] = other
+            try:
+                self.assertEqual(universe.root(), Path(other))
+            finally:
+                if previous is None:
+                    os.environ.pop('INVESTRAG_ROOT', None)
+                else:
+                    os.environ['INVESTRAG_ROOT'] = previous
 
 
 class WatchlistAssemblyTest(unittest.TestCase):
@@ -155,7 +157,8 @@ class StrictAdmissionTest(unittest.TestCase):
     def test_missing_timestamp_is_not_trusted(self):
         with tempfile.TemporaryDirectory() as root, investrag_root(root):
             write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
-                'created_at': None, 'holdings': {'deidentified_security_ids': ['600519']}})
+                'created_at': None, 'published_at': None,
+                'holdings': {'deidentified_security_ids': ['600519']}})
             result = universe.from_watchlist(RECORDED_DAY)
             self.assertEqual(result['universe'], [])
             self.assertFalse(result['source']['matched'])
@@ -179,6 +182,61 @@ class StrictAdmissionTest(unittest.TestCase):
             result = universe.from_watchlist(RECORDED_DAY)
             self.assertEqual(result['universe'], [])
             self.assertTrue(any('09:25' in gap for gap in result['gaps']))
+
+    def test_null_optional_timestamp_counts_as_undeclared_not_corrupt(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'published_at': '2026-11-10T20:54:00+08:00', 'updated_at': None, 'frozen_at': None,
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertTrue(result['source']['matched'], result['gaps'])
+            self.assertEqual(result['source']['version_time'], '2026-11-10T20:54:00+08:00')
+            self.assertFalse(any('时点无法确认' in gap for gap in result['gaps']))
+
+    def test_generation_time_alone_is_not_publication_proof(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'published_at': None,
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            self.assertFalse(result['source']['matched'])
+            self.assertTrue(any('发布时点无法确认' in gap for gap in result['gaps']), result['gaps'])
+
+    def test_updated_at_alone_does_not_admit_a_version(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'created_at': None, 'published_at': None,
+                'updated_at': '2026-11-11T09:24:00+08:00',
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            self.assertFalse(result['source']['matched'])
+            self.assertTrue(any('时点无法确认' in gap for gap in result['gaps']))
+
+    def test_unreadable_timestamp_is_reported_in_plain_words(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'published_at': 42, 'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            gap = next(gap for gap in result['gaps'] if '时点无法确认' in gap)
+            self.assertIn('published_at 不是 ISO8601 字符串', gap)
+            self.assertNotIn('fromisoformat', gap, '不得把 Python 异常文案当缺口')
+
+    def test_identical_latest_version_time_refuses_and_names_both_files(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            first = write_watchlist(root, '2026-11-09', {'target_trade_date': RECORDED_DAY,
+                'published_at': '2026-11-10T20:54:00+08:00',
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            second = write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'published_at': '2026-11-10T20:54:00+08:00',
+                'holdings': {'deidentified_security_ids': ['000001']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [], '同一最新时点不得任选一个')
+            gap = next(gap for gap in result['gaps'] if '时点相同' in gap)
+            self.assertIn(str(first), gap)
+            self.assertIn(str(second), gap)
 
 
 class NormalizationTest(unittest.TestCase):
@@ -357,7 +415,12 @@ class EngineUniverseTest(unittest.TestCase):
             self.assertEqual(failure['ok'], False)
             self.assertEqual(failure['code'], 'universe-unavailable')
             self.assertIn('watchlist 缺失', failure['message'])
-            self.assertFalse(out.exists(), 'no usable universe must not create artifacts')
+            self.assertIn('watchlist 缺失', '；'.join(failure['gaps']))
+            self.assertFalse((out / 'auction.json').exists(), 'no report may be invented')
+            diagnostic = json.loads((out / 'diagnostic.json').read_text())
+            self.assertEqual(diagnostic['code'], 'universe-unavailable')
+            self.assertEqual(diagnostic['delivery'], 'disabled', 'diagnostics are never sent')
+            self.assertTrue(any('watchlist 缺失' in gap for gap in diagnostic['gaps']))
 
 
 if __name__ == '__main__':

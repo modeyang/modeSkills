@@ -1,9 +1,9 @@
 """Tests for issue #143: terminal priority, premarket fallback, CAP truncation, and optional evidence degradation."""
-import concurrent.futures
 import importlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -14,7 +14,6 @@ FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 TRADING_DAY = FIXTURES / 'trading_day'
 RECORDED_DAY = '2026-11-11'
 
-import sys
 sys.path.insert(0, str(SKILL / 'scripts'))
 datasource = importlib.import_module('datasource')
 engine = importlib.import_module('auction_engine')
@@ -204,6 +203,105 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
         self.assertTrue(len(truncated_gaps) >= 1, 'Should record truncation in gaps')
         self.assertIn('15', truncated_gaps[0])
 
+    def test_slow_benchmark_degrades_within_budget(self):
+        """A slow prior-day benchmark is a gap after the budget, not a delayed core report."""
+        base = self._base_source()
+
+        class SlowBenchmarkSource:
+            def today(self):
+                return base.today()
+
+            def trading_calendar(self):
+                return base.trading_calendar()
+
+            def auction_final(self, codes):
+                return base.auction_final(codes)
+
+            def auction_benchmark(self, date=None):
+                time.sleep(2.5)
+                return base.auction_benchmark(date)
+
+            def limit_up_ladder(self):
+                return base.limit_up_ladder()
+
+        args = engine.argparse.Namespace(
+            today=True, codes=['600519.SH'], codes_file=None,
+            out_dir=str(self.out_dir), fixture=None, json=False, deliver=False)
+        started = time.monotonic()
+        old_xdg = os.environ.get('XDG_CACHE_HOME')
+        os.environ['XDG_CACHE_HOME'] = str(self.tmpdir)
+        try:
+            status = engine.run(args, SlowBenchmarkSource())
+        finally:
+            if old_xdg is not None:
+                os.environ['XDG_CACHE_HOME'] = old_xdg
+            else:
+                os.environ.pop('XDG_CACHE_HOME', None)
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(status, 0)
+        self.assertLess(elapsed, 2.0, 'benchmark wait must stop at the engine budget')
+        payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
+        self.assertIsNone(payload['benchmark'])
+        self.assertTrue(any('竞价基准缺口' in gap and '预算' in gap for gap in payload['gaps']),
+                        f"Gaps should record the abandoned benchmark wait: {payload['gaps']}")
+    def test_stale_handoff_benchmark_is_reloaded_not_reused(self):
+        """A handoff benchmark that does not describe the prior trading day is never shown."""
+        base = self._base_source()
+
+        class CountingSource:
+            def __init__(self):
+                self.bench_dates = []
+
+            def today(self):
+                return base.today()
+
+            def trading_calendar(self):
+                return base.trading_calendar()
+
+            def auction_final(self, codes):
+                return base.auction_final(codes)
+
+            def auction_benchmark(self, date=None):
+                self.bench_dates.append(date)
+                return base.auction_benchmark(date)
+
+            def limit_up_ladder(self):
+                return base.limit_up_ladder()
+
+        sources = json.loads((FIXTURES / 'premarket_manifest.json').read_text(encoding='utf-8'))
+        premarket.prepare(RECORDED_DAY, sources, FIXTURES / 'watchlist',
+                          cache_dir=self.cache_dir, now='2026-11-11T09:00:00+08:00')
+        cache_file = premarket.cache_path(RECORDED_DAY, cache_dir=self.cache_dir)
+        cache_obj = json.loads(cache_file.read_text(encoding='utf-8'))
+        cache_obj['benchmark'] = {'role': 'context_only', 'date': '2026-11-04',
+                                  'items': [{'thscode': '600519.SH', 'auction_pct': 9.9}],
+                                  'item_count': 1, 'note': '过期基准'}
+        cache_obj['version'] = premarket.digest(
+            {k: v for k, v in cache_obj.items() if k != 'version'})
+        cache_file.write_text(json.dumps(cache_obj, ensure_ascii=False), encoding='utf-8')
+
+        source = CountingSource()
+        args = engine.argparse.Namespace(
+            today=True, codes=['600519.SH'], codes_file=None,
+            out_dir=str(self.out_dir), fixture=None, json=False, deliver=False)
+        old_xdg = os.environ.get('XDG_CACHE_HOME')
+        os.environ['XDG_CACHE_HOME'] = str(self.tmpdir)
+        try:
+            status = engine.run(args, source)
+        finally:
+            if old_xdg is not None:
+                os.environ['XDG_CACHE_HOME'] = old_xdg
+            else:
+                os.environ.pop('XDG_CACHE_HOME', None)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(source.bench_dates, ['2026-11-10'], 'stale handoff must be reloaded')
+        payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(payload['benchmark']['requested_date'], '2026-11-10')
+        self.assertNotEqual(payload['benchmark'].get('note'), '过期基准')
+        self.assertTrue(any('盘前交接基准不可复用' in gap for gap in payload['gaps']))
+
     def test_slow_optional_source_degrades_gracefully(self):
         """A slow optional evidence source stops at remaining budget and does not fail the core report."""
         base = self._base_source()
@@ -240,6 +338,10 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
         self.assertEqual(status, 0, 'Core report must succeed with exit code 0 despite slow optional evidence')
         self.assertTrue((self.out_dir / 'auction.json').is_file())
         self.assertTrue((self.out_dir / 'auction.md').is_file())
+        # The slow breadth adapter must be awaited up to the remaining budget (~1.5s),
+        # then abandoned: the run finishes shortly after the budget, not after 2.5s.
+        self.assertGreaterEqual(elapsed, 1.4, 'the slow optional source is awaited to the budget')
+        self.assertLess(elapsed, 2.4, 'the wait stops at the remaining budget, not at the source')
 
         payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
         self.assertEqual(len(payload['quotes']), 1)
