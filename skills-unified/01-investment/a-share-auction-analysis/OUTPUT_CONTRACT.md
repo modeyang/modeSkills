@@ -28,7 +28,7 @@
 | `report_kind` | `first_report` / `diagnostic` | `degraded=false` 时为 `first_report`，否则只能是 `diagnostic`。诊断产物不得发送。 |
 | `request` | 对象 | 本次请求的溯源：`command`（`market.auction-snapshot`）、`stage`、`codes`（请求的 thscode 数组）、`source`（`hithink-finance` 或 `fixture`）。 |
 | `universe` | 数组 | 标的池：每项 `{thscode, ticker, name, source_roles}`，`source_roles` 为 `holdings`/`core_candidates`/`bellwether`/`risk`/`explicit` 的子集。 |
-| `universe_source` | 对象 | 标的池来源证据（显式清单时为 `{"kind":"explicit"}`；观察池时带路径、用途计数、截断信息）。仅 JSON，本契约不要求进入 Markdown。 |
+| `universe_source` | 对象 | 标的池来源证据（显式清单时为 `{"kind":"explicit"}`；观察池时含 `path`、`target_trade_date`、`matched`、`version_time`（所选版本声明的创建/发布/冻结/更新时间中最晚者，带时区；无匹配为 `null`）、用途计数 `counts`、去重数 `unique`、保留数 `kept` 与截断数 `truncated`。仅接受目标日匹配且声明的版本时点严格早于目标日北京时间 09:25 的名单；时点缺失、无时区或晚发记入 `gaps`，同日取时点最新的可确认版本，同一最新时点无法区分时拒绝。声明时点不证明文件未被事后改写，回放需保留不可变版本）。仅 JSON，本契约不要求进入 Markdown。 |
 | `quotes` | 数组 | 竞价快照（仅竞价字段），每项含 `derived` 派生块。 |
 | `sector_groups` | 数组 | 按观察池 `direction` 聚合的分组，无强度结论。 |
 | `sentiment` | 对象 | 开盘分布、量比分档、样本均值/中位数与阈值声明。 |

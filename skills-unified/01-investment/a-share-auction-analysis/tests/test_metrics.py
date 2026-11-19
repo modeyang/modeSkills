@@ -374,6 +374,7 @@ class EarlierDayRuleTest(unittest.TestCase):
             path = (Path(root) / universe.DAILY / '2026-11-10' / 'watchlist.json')
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({'target_trade_date': TARGET_DAY,
+                                        'created_at': '2026-11-10T20:00:00+08:00',
                                         'core_candidates': {'items': [
                                             {'code': '600519.SH', 'direction': '内容线'}]},
                                         'bellwether': {'items': [
