@@ -28,6 +28,7 @@ PRIVATE_KEYS = ('account', 'quantity', 'cost', 'market_value', 'pnl', 'profit',
 def write_watchlist(base, day, payload):
     path = Path(base) / DAILY / day / 'watchlist.json'
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {'created_at': f'{day}T20:00:00+08:00', **payload}
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     return path
 
@@ -119,6 +120,65 @@ class WatchlistAssemblyTest(unittest.TestCase):
         first = universe.from_watchlist(RECORDED_DAY, base=WATCHLIST_CAP)
         second = universe.from_watchlist(RECORDED_DAY, base=WATCHLIST_CAP)
         self.assertEqual(first, second)
+
+
+class StrictAdmissionTest(unittest.TestCase):
+    def test_newer_late_version_is_rejected_and_older_version_selected(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            old = write_watchlist(root, '2026-11-09', {'target_trade_date': RECORDED_DAY,
+                'created_at': '2026-11-11T09:24:00+08:00',
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'created_at': '2026-11-11T09:25:00+08:00',
+                'holdings': {'deidentified_security_ids': ['000001']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['source']['path'], str(old))
+            self.assertEqual(result['universe'][0]['ticker'], '600519')
+            self.assertTrue(any('09:25' in gap for gap in result['gaps']))
+
+    def test_latest_time_wins_over_directory_order_and_roles_are_unique(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            latest = write_watchlist(root, '2026-11-09', {
+                'target_trade_date': RECORDED_DAY, 'created_at': '2026-11-11T09:24:00+08:00',
+                'holdings': {'deidentified_security_ids': ['600519', '600519']},
+                **{purpose: {'items': [{'code': '600519.SH'}]} for purpose in
+                   ('core_candidates', 'bellwether', 'risk')}})
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'created_at': '2026-11-10T21:00:00+08:00'})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['source']['path'], str(latest))
+            self.assertEqual(result['source']['version_time'], '2026-11-11T09:24:00+08:00')
+            self.assertEqual(len(result['universe']), 1)
+            self.assertEqual(result['universe'][0]['source_roles'],
+                             ['holdings', 'core_candidates', 'bellwether', 'risk'])
+
+    def test_missing_timestamp_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'created_at': None, 'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            self.assertFalse(result['source']['matched'])
+            self.assertTrue(any('时点' in gap for gap in result['gaps']))
+
+    def test_empty_sample_reports_coverage(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'holdings': {'deidentified_security_ids': []},
+                **{purpose: {'items': []} for purpose in ('core_candidates', 'bellwether', 'risk')}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            self.assertTrue(result['source']['matched'])
+            self.assertTrue(any('样本' in gap and '宽度' in gap for gap in result['gaps']))
+
+    def test_modified_after_cutoff_rejected(self):
+        with tempfile.TemporaryDirectory() as root, investrag_root(root):
+            write_watchlist(root, '2026-11-10', {'target_trade_date': RECORDED_DAY,
+                'updated_at': '2026-11-11T10:00:00+08:00',
+                'holdings': {'deidentified_security_ids': ['600519']}})
+            result = universe.from_watchlist(RECORDED_DAY)
+            self.assertEqual(result['universe'], [])
+            self.assertTrue(any('09:25' in gap for gap in result['gaps']))
 
 
 class NormalizationTest(unittest.TestCase):
