@@ -83,6 +83,9 @@ SECTIONS = ('竞价快照', '板块分组', '市场情绪', '前一日基准', '
             '持仓联动', '缺口', '数据说明')
 MESSAGE_SECTIONS = ('一、竞价快照', '二、板块分组', '三、市场情绪', '四、前一日基准',
                     '五、09:35 复核锚点', '六、持仓联动', '七、缺口')
+# Card section labels, in the order message_blocks() emits them.
+CARD_SECTIONS = ('预判', '宽度与条件', '时点索引', '观察池样本', '板块分组',
+                 '市场情绪', '前一日基准', '09:35 复核点', '持仓联动', '缺口')
 
 
 class ContractError(Exception):
@@ -940,60 +943,91 @@ def _message_holdings(note):
     return lines
 
 
-def render_message(result):
-    """Feishu body for T6: plain text, no emoji, no pipes, no backticks."""
+def _message_sectors(groups):
+    if not groups:
+        return ['无分组数据']
+    return [f"{group['label']} {group['count']} 只，均值 {_num(group.get('mean_pct'))}%"
+            for group in groups]
+
+
+def _message_sentiment(sentiment):
+    distribution = sentiment.get('open_distribution') or {}
+    return ['样本 {} 只；涨停价开盘 {}，高开 {}，平开 {}，低开 {}'.format(
+                sentiment.get('sample_size'),
+                (distribution.get('limit_up_price_open') or {}).get('count'),
+                (distribution.get('high_open') or {}).get('count'),
+                (distribution.get('flat_open') or {}).get('count'),
+                (distribution.get('low_open') or {}).get('count')),
+            f"均值 {_num(sentiment.get('mean_pct'))}%，"
+            f"中位数 {_num(sentiment.get('median_pct'))}%"]
+
+
+def _message_benchmark(benchmark):
+    if not benchmark:
+        return ['未取得（见缺口）']
+    return [f"{benchmark.get('date')}，{benchmark.get('item_count')} 条（仅作对照）",
+            _message_ladder(benchmark.get('ladder'))]
+
+
+def _message_anchors(anchors):
+    if not anchors:
+        return ['无复核锚点']
+    return [f"{index}. {anchor.get('text')}" for index, anchor in enumerate(anchors, 1)]
+
+
+def _message_gaps(gaps):
+    if not gaps:
+        return ['无']
+    return [f'{index}. {gap}' for index, gap in enumerate(gaps, 1)]
+
+
+def message_blocks(result):
+    """The message as ordered blocks: plain-text section label, card label, lines.
+
+    ``render_message()`` flattens these blocks into the plain-text body; the Feishu card
+    renders one element per block. Both formats therefore carry the same text, and the
+    title (first block) and the footer (last block) are reused by the card as-is.
+    """
     gate_contamination(result)
     forecast = ensure_forecast(result)
-    lines = [f"A 股集合竞价速报 {result['target_date']}"]
-    lines += _forecast_block(forecast)
-    lines.append('')
-    lines += _provenance(result)
-    lines.append('')
-    lines += _message_quotes(result['quotes'])
-    lines.append('')
-    lines.append(MESSAGE_SECTIONS[1])
-    if result['sector_groups']:
-        for group in result['sector_groups']:
-            lines.append(f"{group['label']} {group['count']} 只，均值 "
-                         f"{_num(group.get('mean_pct'))}%")
-    else:
-        lines.append('无分组数据')
-    lines.append('')
-    sentiment = result['sentiment']
-    distribution = sentiment.get('open_distribution') or {}
-    lines.append(MESSAGE_SECTIONS[2])
-    lines.append('样本 {} 只；涨停价开盘 {}，高开 {}，平开 {}，低开 {}'.format(
-        sentiment.get('sample_size'),
-        (distribution.get('limit_up_price_open') or {}).get('count'),
-        (distribution.get('high_open') or {}).get('count'),
-        (distribution.get('flat_open') or {}).get('count'),
-        (distribution.get('low_open') or {}).get('count')))
-    lines.append(f"均值 {_num(sentiment.get('mean_pct'))}%，"
-                 f"中位数 {_num(sentiment.get('median_pct'))}%")
-    lines.append('')
-    benchmark = result['benchmark']
-    lines.append(MESSAGE_SECTIONS[3])
-    lines.append(f"{benchmark.get('date')}，{benchmark.get('item_count')} 条（仅作对照）"
-                 if benchmark else '未取得（见缺口）')
-    if benchmark:
-        lines.append(_message_ladder(benchmark.get('ladder')))
-    lines.append('')
-    lines.append(MESSAGE_SECTIONS[4])
-    if result['recheck_anchors']:
-        for index, anchor in enumerate(result['recheck_anchors'], 1):
-            lines.append(f"{index}. {anchor.get('text')}")
-    else:
-        lines.append('无复核锚点')
-    lines.append('')
-    lines += _message_holdings(result['holdings_note'])
-    lines.append('')
-    lines.append(MESSAGE_SECTIONS[6])
-    if result['gaps']:
-        for index, gap in enumerate(result['gaps'], 1):
-            lines.append(f'{index}. {gap}')
-    else:
-        lines.append('无')
-    lines += ['', f'数据源：{SOURCE_NOTE}', DISCLAIMER]
+    forecast_lines = _forecast_block(forecast)
+    return [
+        {'label': None, 'card': None, 'break_before': False,
+         'lines': [f"A 股集合竞价速报 {result['target_date']}"]},
+        {'label': None, 'card': CARD_SECTIONS[0], 'break_before': False,
+         'lines': forecast_lines[:1]},
+        {'label': None, 'card': CARD_SECTIONS[1], 'break_before': False,
+         'lines': forecast_lines[1:]},
+        {'label': None, 'card': CARD_SECTIONS[2], 'break_before': True,
+         'lines': _provenance(result)},
+        {'label': MESSAGE_SECTIONS[0], 'card': CARD_SECTIONS[3], 'break_before': True,
+         'lines': _message_quotes(result['quotes'])[1:]},
+        {'label': MESSAGE_SECTIONS[1], 'card': CARD_SECTIONS[4], 'break_before': True,
+         'lines': _message_sectors(result['sector_groups'])},
+        {'label': MESSAGE_SECTIONS[2], 'card': CARD_SECTIONS[5], 'break_before': True,
+         'lines': _message_sentiment(result['sentiment'])},
+        {'label': MESSAGE_SECTIONS[3], 'card': CARD_SECTIONS[6], 'break_before': True,
+         'lines': _message_benchmark(result['benchmark'])},
+        {'label': MESSAGE_SECTIONS[4], 'card': CARD_SECTIONS[7], 'break_before': True,
+         'lines': _message_anchors(result['recheck_anchors'])},
+        {'label': MESSAGE_SECTIONS[5], 'card': CARD_SECTIONS[8], 'break_before': True,
+         'lines': _message_holdings(result['holdings_note'])[1:]},
+        {'label': MESSAGE_SECTIONS[6], 'card': CARD_SECTIONS[9], 'break_before': True,
+         'lines': _message_gaps(result['gaps'])},
+        {'label': None, 'card': None, 'break_before': True,
+         'lines': [f'数据源：{SOURCE_NOTE}', DISCLAIMER]},
+    ]
+
+
+def render_message(result):
+    """Feishu plain-text fallback body: no emoji, no pipes, no backticks."""
+    lines = []
+    for block in message_blocks(result):
+        if block['break_before'] and lines:
+            lines.append('')
+        if block['label']:
+            lines.append(block['label'])
+        lines += block['lines']
     text = '\n'.join(lines).rstrip() + '\n'
     gate_wording(text)
     return text
