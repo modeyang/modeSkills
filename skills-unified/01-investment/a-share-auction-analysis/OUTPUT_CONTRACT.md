@@ -151,7 +151,7 @@
 python3 scripts/render.py --validate <out-dir>/auction.json
 ```
 
-通过时输出 `{"ok":true,"contract_version":"2.1","schema_version":2}` 并退出 `0`；违约时逐条打印 `error: ...` 到 stderr 并退出 `1`。校验器除结构、类型、枚举与私有/连续字段外，还重算 `degraded`、`degraded_cause`、`timing.budget_status`，并校验 `delivery` 七键与 `benchmark.ladder` 的形状。
+通过时输出 `{"ok":true,"contract_version":"2.2","schema_version":2}` 并退出 `0`；违约时逐条打印 `error: ...` 到 stderr 并退出 `1`。校验器除结构、类型、枚举与私有/连续字段外，还重算 `degraded`、`degraded_cause`、`timing.budget_status`，并校验 `delivery` 七键与 `benchmark.ladder` 的形状。
 
 ## 六、退出码
 

@@ -165,7 +165,7 @@ def stamp_ready(result, ready_at):
 def gate_timing(snapshot, target_date):
     """Refuse - never relabel - a snapshot that does not describe `target_date`.
 
-    Relabelling cannot be made truthful: `as_of` must equal the snapshot timestamp,
+    Relabelling cannot be made truthful: `assembled_at` must equal the snapshot timestamp,
     so a snapshot from another day (or a non-final status / open phase) would keep a
     timestamp that contradicts the report's own target day. Refusing is the only rule
     that cannot produce a false pre-open claim.
@@ -217,7 +217,7 @@ def gate_wording(text):
                                 f'产物文本出现禁用措辞「{phrase}」，拒绝写入')
     if TIMING_CLOCK.search(text):
         raise ContractError('forbidden-wording',
-                            '产物文本在 as_of 之外出现 09:26 时点，拒绝写入')
+                            '产物文本在时点行之外出现 09:26 时点，拒绝写入')
 
 
 # ---------------------------------------------------------------------- validator
