@@ -11,6 +11,7 @@
 - **观察池准入要求发布证据（M4）**：只有 `published_at` 或 `frozen_at` 算可证明的发布时点；仅含 `created_at`/`updated_at` 的名单以缺口拒绝。同日最新时点并列时拒绝选择并列出冲突文件。
 - **`fetch_ms` 采样点后移（m1）**：取数完成后再采样，取数耗时不再被计入 `render_ms`。
 - 新增测试：慢基准预算降级、过期盘前基准重取、`prepare` 预取成功/失败、空快照缺口信封与本地诊断、截止前重查（09:29:59/09:30:00、非当日目标日）、并发单发、仅 `created_at` 拒绝、`fetch_ms` 归属；另为投递时钟注入新增 `run(..., delivery_clock=...)` seam。
+- **CI 修复**：SKILL.md 压缩到 1310 字符（327 token），盘前准备与交接的细节拆到 `references/premarket.md`（不计入元数据预算）。`agent/xiaoyuzhou-podcast`（= agent/global + xiaoyuzhou）回到 8000 token 预算内（7999）；随之 `skill_harness.py lock update --write` 重新生成锁文件。
 - 兼容影响：仅含 `created_at`/`updated_at` 的旧观察池现在被拒绝，需由生产者补写带时区的 `published_at` 或 `frozen_at`；`--codes` 显式清单不受影响。
 
 ### 终态优先与可选证据降级（#143）

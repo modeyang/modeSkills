@@ -5,7 +5,8 @@
 ### fix(a-share-auction-analysis): 投递截止/并发、预算降级、盘前交接消费与观察池发布证据（PR #147 审查修复）
 - 需求：对 PR #147 的独立 code review 发现 2 个 blocker 与 4 个 major——发送前未重查 09:30 截止、回执查重与发送无锁、基准/梯队等待无预算、盘前交接生成与消费未接通、无观察池/终态全缺时静默退出、仅 `created_at` 被当作发布证据，以及 `fetch_ms` 采样错位。
 - 实现：`deliver()` 在查重后、调用 CLI 前按北京时间重查截止（目标日必须为当日且严格早于 09:30，否则 `skipped`+`past-deadline`），并用回执目录文件锁串行化查重→发送→回读→回执；`auction_engine` 基准/梯队改为后台并发 + `await_bounded` 预算限时降级，`fetch_ms` 在取数完成后采样；`premarket.prepare(..., source=...)` / CLI `--prefetch` 预取前一日基准与梯队存入交接，引擎按日期校验复用、过期重取；无观察池或终态 0 条时写本地 `diagnostic.json`（`delivery: disabled`，不发送、不出 `auction.json`），失败信封附 `gaps`；`universe.py` 要求 `published_at`/`frozen_at` 作为可证明发布时点，同日并列最新时点拒绝并列出冲突。
-- 验证：`PYTHONPATH=.:../scripts python3 -m unittest discover -s tests -p 'test_*.py'` → 191 passed（原 176 + 新增 15）；`python3 scripts/skill_harness.py registry validate` 通过；`git diff --check` 通过。
+- 验证：`PYTHONPATH=.:../scripts python3 -m unittest discover -s tests -p 'test_*.py'` → 191 passed（原 176 + 新增 15）；`python3 -m unittest discover -s tests/skill_harness -p 'test_*.py'` → 65 passed；`registry validate`、`lock check`（锁已用 `lock update --write` 重生成）通过；`git diff --check` 通过。
+- CI：SKILL.md 压缩并把盘前准备细节移入 `references/premarket.md`，使 `agent/xiaoyuzhou-podcast` 回到 8000 token 预算（7999）；该 profile 仅剩 1 token 余量，属既有结构性问题（父 profile 预算不随扩展增长），建议另开 issue 规范每人设 profile 预算。
 - 限制：旧观察池若只写 `created_at`/`updated_at` 会被拒绝，需生产者补 `published_at`/`frozen_at`；`--prefetch` 的真实网络延迟、`observed_at` 恒为 `null`、飞书卡片 30KB 真实群渲染与 #146 真实交易日运行仍未实测；`skill_harness.py lock check` 的 `profile_budget_exceeded` 为 `main` 既有问题，本 PR 未改。
 - 交付：`scripts/{auction_engine,deliver,premarket,universe}.py`、`OUTPUT_CONTRACT.md`、`SKILL.md`、技能 `CHANGELOG.md`、`tests/`。
 
