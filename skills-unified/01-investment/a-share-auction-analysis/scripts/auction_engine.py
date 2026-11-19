@@ -134,10 +134,12 @@ def fetch_inputs(source, codes, calendar, today):
 
 
 def build_result(today, snapshot, codes, request, assembled=None, holdings_note=None,
-                 benchmark=None, benchmark_gaps=(), run_started_at=None):
-    """`run_started_at` defaults to `as_of` for replays (fixtures/tests) that have no run clock."""
-    as_of = render.as_of_from_snapshot(snapshot)
-    run_started_at = run_started_at or as_of
+                 benchmark=None, benchmark_gaps=(), run_started_at=None, ready_at=None):
+    """Clock fields default to the run start for replays (fixtures/tests) with no clock."""
+    assembled_at = render.as_of_from_snapshot(snapshot)
+    observed_at = render.observed_from_snapshot(snapshot)
+    run_started_at = run_started_at or assembled_at
+    ready_at = ready_at or run_started_at
     quotes: list[dict] = [dict(quote, derived=metrics.derive(quote))
                           for quote in snapshot['items']]
     seen: set = {quote.get('thscode') for quote in quotes}
@@ -160,14 +162,22 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
     notes = holdings_note or {}
     # A fallback that answered is not a report-level gap; reader failures stay in the note.
     holdings_gaps = [] if notes.get('source') else (notes.get('gaps') or [])
+    gaps = gaps + sector_gaps + list(benchmark_gaps) + holdings_gaps
+    cause = render.degraded_cause(observed_at, assembled_at, run_started_at, ready_at)
     return {
         'schema_version': SCHEMA_VERSION,
         'target_date': today.isoformat(),
-        'as_of': as_of.isoformat(),
+        'observed_at': observed_at.isoformat() if observed_at else None,
+        'assembled_at': assembled_at.isoformat(),
         'run_started_at': run_started_at.isoformat(),
+        'artifact_ready_at': ready_at.isoformat(),
+        'send_requested_at': None,
+        'server_confirmed_at': None,
         'stage': 'final',
         'data_status': snapshot['data_status'],
-        'degraded': render.is_degraded(as_of, run_started_at),
+        'degraded': cause is not None,
+        'degraded_cause': cause,
+        'report_kind': 'diagnostic' if cause is not None else 'first_report',
         'request': request,
         'universe': entries,
         'universe_source': source,
@@ -177,7 +187,7 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
         'benchmark': benchmark,
         'recheck_anchors': metrics.recheck_anchors(quotes, risk_codes),
         'holdings_note': notes,
-        'gaps': gaps + sector_gaps + list(benchmark_gaps) + holdings_gaps,
+        'gaps': gaps,
     }
 
 
@@ -198,8 +208,8 @@ def write_artifacts(out_dir, artifacts):
     return [out_dir / name for name in artifacts]
 
 
-def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
-    """`runner`/`receipt_dir` are the delivery seams; `started_at` is the run-clock seam."""
+def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready_at=None):
+    """`runner`/`receipt_dir` are delivery seams; `started_at`/`ready_at` are clock seams."""
     started = time.monotonic()
     started_at = started_at or dt.datetime.now(datasource.SHANGHAI)
     if source is None:
@@ -269,14 +279,14 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
     benchmark_gaps = list(benchmark_gaps) + list(ladder_gaps)
 
     try:
-        as_of = render.gate_timing(snapshot, today)
+        assembled_at = render.gate_timing(snapshot, today)
     except render.ContractError as exc:
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     if not snapshot['items']:
         return failure(
             'upstream-unavailable',
             f"竞价快照不可用：data_status={snapshot['data_status']}, "
-            f"items=0, as_of={as_of.isoformat()}", EXIT_UPSTREAM)
+            f"items=0, assembled_at={assembled_at.isoformat()}", EXIT_UPSTREAM)
 
     # Only a watchlist-derived universe carries holdings linkage; --codes runs never
     # reach a private reader. --fixture is offline, so the subprocess reader is skipped.
@@ -287,6 +297,9 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
                           benchmark, benchmark_gaps, run_started_at=started_at)
     result['delivery'] = deliver.disabled_record()
     result['timing'] = budget(started)
+    # Readiness is a separate clock: a run that started in time but only became
+    # readable after 09:30 is a diagnostic, and a diagnostic is never sent.
+    render.stamp_ready(result, ready_at or dt.datetime.now(datasource.SHANGHAI))
     if result['timing']['budget_status'] == 'over':
         print(f"ℹ️ 引擎耗时 {result['timing']['elapsed_ms']}ms 超过 "
               f"{BUDGET_MS}ms 预算，已在产物 timing/gaps 中如实标注", file=sys.stderr)
@@ -301,6 +314,9 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None):
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     if args.deliver:
         result['delivery'] = deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
+    elif args.deliver and result['report_kind'] == 'diagnostic':
+        print(f"ℹ️ 产物是诊断（degraded_cause={result['degraded_cause']}），"
+              f"不是 09:26 首报，不会发送", file=sys.stderr)
     # The artifact is written after delivery so the outcome is recorded in it.
     try:
         written = write_artifacts(out_dir, render.artifacts(result))

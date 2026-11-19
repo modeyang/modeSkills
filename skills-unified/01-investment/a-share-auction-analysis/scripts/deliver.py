@@ -41,6 +41,9 @@ MAX_TEXT_BYTES = 30 * 1024
 LIST_PAGE_SIZE = '50'
 TIMEOUT = 20
 MARKER = '投递幂等键：'
+# Per-run bookkeeping that must not move the idempotency key of the same report.
+CLOCK_KEYS = ('delivery', 'timing', 'run_started_at', 'artifact_ready_at',
+              'send_requested_at', 'server_confirmed_at')
 
 _FIELD_PATTERN = re.compile(
     r'\b(?:' + '|'.join(map(re.escape, render.PRIVATE_FIELDS)) + r')\b', re.IGNORECASE)
@@ -58,9 +61,9 @@ class DeliveryError(Exception):
 # ------------------------------------------------------------------- idempotency
 
 def artifact_digest(result):
-    """Digest of the report itself, ignoring per-run bookkeeping (delivery, timing, clock)."""
+    """Digest of the report itself, ignoring per-run bookkeeping (delivery, timing, clocks)."""
     payload = {key: value for key, value in result.items()
-               if key not in ('delivery', 'timing', 'run_started_at')}
+               if key not in CLOCK_KEYS}
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
@@ -201,7 +204,11 @@ def _find_key(value, wanted):
 # ------------------------------------------------------------------------ deliver
 
 def deliver(result, receipt_dir=None, runner=None):
-    """Deliver the report once; returns the record stored as result['delivery']."""
+    """Deliver the report once; returns the record stored as result['delivery'].
+
+    A diagnostic (any recorded clock not before 09:30) is never sent: the first
+    report window has closed, so there is nothing to announce before the open.
+    """
     digest = artifact_digest(result)
     key = idempotency_key(result['target_date'], digest)
     record = {
@@ -213,6 +220,9 @@ def deliver(result, receipt_dir=None, runner=None):
         'contract_version': render.CONTRACT_VERSION,
         'verified': False,
     }
+    if result.get('report_kind') == 'diagnostic':
+        return {**record, 'status': 'skipped', 'reason': 'past-deadline',
+                'detail': f"产物是诊断（{result.get('degraded_cause')}），首报窗口已关闭，未发送"}
     try:
         body = prepare_body(result, key)
         if receipt_exists(key, receipt_dir):
@@ -221,6 +231,8 @@ def deliver(result, receipt_dir=None, runner=None):
         if any(key in _message_text(message) for message in fetch_messages(runner)):
             return {**record, 'status': 'skipped', 'reason': 'already-delivered',
                     'detail': '服务端消息列表已存在同一幂等键，未重发'}
+        result['send_requested_at'] = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(
+            timespec='seconds')
         envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,
                           '--text', body], 'send-failed', runner)
         message_id = _find_key(envelope, 'message_id')
@@ -230,6 +242,8 @@ def deliver(result, receipt_dir=None, runner=None):
         if message_id not in {message.get('message_id') for message in fetch_messages(runner)}:
             raise DeliveryError('verify-failed', '消息列表未回读到刚发送的消息，按失败处理')
         append_receipt(key, digest, result, message_id, receipt_dir)
+        result['server_confirmed_at'] = dt.datetime.now(
+            dt.timezone(dt.timedelta(hours=8))).isoformat(timespec='seconds')
         return {**record, 'status': 'sent', 'verified': True}
     except DeliveryError as exc:
         return {**record, 'reason': exc.code, 'detail': exc.message}

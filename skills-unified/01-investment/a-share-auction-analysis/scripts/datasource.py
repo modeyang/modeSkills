@@ -56,7 +56,10 @@ def sanitize_item(item):
 def sanitize_snapshot(envelope):
     data = envelope.get('data') or {}
     return {
+        # Response assembly moment. Not an observation: the vendor does not state when
+        # the quotes were observed, so observed_at stays null unless it is explicit.
         'timestamp': data.get('timestamp'),
+        'observed_at': data.get('observed_at'),
         'auction_phase': data.get('auction_phase'),
         'data_status': data.get('data_status'),
         'items': [sanitize_item(item) for item in data.get('item') or []],

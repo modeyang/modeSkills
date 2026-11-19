@@ -4,6 +4,7 @@ No test reaches the network: every call goes through a FakeLark runner that reco
 argv and returns canned JSON for both `+chat-messages-list` and `+messages-send`.
 """
 import contextlib
+import datetime as dt
 import importlib
 import io
 import json
@@ -29,6 +30,29 @@ engine = importlib.import_module('auction_engine')
 holdings: Any = importlib.import_module('holdings')
 render = importlib.import_module('render')
 deliver = importlib.import_module('deliver')
+
+
+def _pre_open_fixture():
+    """The recorded day restamped to 09:26:00 so delivery tests exercise the send path.
+
+    The raw recording was assembled at 11:56, which is now a diagnostic; delivery
+    tests need a first-report clock to cover sending at all.
+    """
+    directory = Path(tempfile.mkdtemp(prefix='auction-preopen-')) / 'fixture'
+    directory.mkdir(parents=True)
+    for name in ('auction-snapshot.json', 'calendar.json', 'auction-benchmark.json'):
+        (directory / name).write_text((TRADING_DAY / name).read_text(encoding='utf-8'),
+                                      encoding='utf-8')
+    path = directory / 'auction-snapshot.json'
+    envelope = json.loads(path.read_text(encoding='utf-8'))
+    shanghai = dt.timezone(dt.timedelta(hours=8))
+    envelope['data']['timestamp'] = int(
+        dt.datetime(2026, 11, 11, 9, 26, 0, tzinfo=shanghai).timestamp() * 1000)
+    path.write_text(json.dumps(envelope, ensure_ascii=False), encoding='utf-8')
+    return directory
+
+
+PRE_OPEN = _pre_open_fixture()
 
 
 def completed(argv, payload, code=0):
@@ -75,7 +99,7 @@ class FakeLark:
 
 
 def sample_result():
-    source = datasource.FixtureSource(TRADING_DAY)
+    source = datasource.FixtureSource(PRE_OPEN)
     today = source.today()
     snapshot = source.auction_final(CODES)
     return engine.build_result(today, snapshot, CODES,
@@ -85,17 +109,20 @@ def sample_result():
 
 def arguments(**overrides):
     base = {'today': True, 'codes': [','.join(CODES)], 'codes_file': None,
-            'out_dir': None, 'fixture': str(TRADING_DAY), 'json': False,
+            'out_dir': None, 'fixture': str(PRE_OPEN), 'json': False,
             'deliver': False}
     base.update(overrides)
     return engine.argparse.Namespace(**base)
 
 
-def run_engine(args, fake, receipt_dir):
+def run_engine(args, fake, receipt_dir, ready_at=None):
+    """In-process run with an injectable clock: the wall clock is always post-open."""
+    clock = dt.datetime(2026, 11, 11, 9, 26, 5, tzinfo=dt.timezone(dt.timedelta(hours=8)))
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         status = engine.run(args, datasource.FixtureSource(args.fixture),
-                            runner=fake, receipt_dir=receipt_dir)
+                            runner=fake, receipt_dir=receipt_dir,
+                            started_at=clock, ready_at=ready_at or clock)
     return status, stdout.getvalue()
 
 

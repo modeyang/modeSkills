@@ -3,9 +3,11 @@
 This module is OUTPUT_CONTRACT.md in code. It owns the ``auction.json`` validator,
 both artifact texts, and the gates that make a misleading report unrepresentable:
 
-* ``as_of`` is derived from the snapshot response only, and a snapshot whose own
-  timestamp or status does not describe the target day is refused (exit 5) rather
-  than relabelled - see ``gate_timing``.
+* The report keeps five separate clocks: vendor observation (may be unknown),
+  response assembly, run start, artifact ready, and send/confirm. A snapshot whose
+  own timestamp or status does not describe the target day is refused (exit 5)
+  rather than relabelled - see ``gate_timing``. Nothing at or after 09:30 is a
+  first report; it is a diagnostic that may not be sent.
 * Anything that looks like the continuous session (``last_price`` ...) or a private
   account field is refused at render time, independently of ``datasource``.
 * Text may not claim a live pre-open report nor assert an expectation outcome.
@@ -26,8 +28,10 @@ SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
 # 上游在 09:25 撮合完成后报 'matched'，09:30 开盘后才转 'closed'；两者都表示竞价已终态。
 FINAL_PHASES = frozenset({'matched', 'closed'})
-CONTRACT_VERSION = '1.1'
-SCHEMA_VERSION = 1
+CONTRACT_VERSION = '2.0'
+SCHEMA_VERSION = 2
+REPORT_KINDS = ('first_report', 'diagnostic')
+DEGRADED_CAUSES = ('observed', 'assembly', 'run', 'ready')
 DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
 SOURCE_NOTE = '同花顺集合竞价 final 快照（market.auction-snapshot --stage final）'
 
@@ -46,8 +50,10 @@ TIMING_CLOCK = re.compile(r'09:26(?!:)')
 JUDGEMENT_CLAIMS = ('超预期', '不及预期', '低于预期', '符合预期', '看多', '看空',
                     '建议买入', '建议卖出', '目标价', '大概率', '必涨', '必跌')
 
-REQUIRED_KEYS = ('schema_version', 'target_date', 'as_of', 'run_started_at', 'stage',
-                 'data_status', 'degraded', 'request', 'universe', 'universe_source',
+REQUIRED_KEYS = ('schema_version', 'target_date', 'observed_at', 'assembled_at',
+                 'run_started_at', 'artifact_ready_at', 'send_requested_at',
+                 'server_confirmed_at', 'stage', 'data_status', 'degraded',
+                 'degraded_cause', 'report_kind', 'request', 'universe', 'universe_source',
                  'quotes', 'sector_groups', 'sentiment', 'benchmark', 'recheck_anchors',
                  'holdings_note', 'gaps', 'timing', 'delivery')
 HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
@@ -60,7 +66,7 @@ DELIVERY_STATUSES = ('disabled', 'sent', 'skipped', 'failed')
 # Exactly the codes deliver.py emits; the contract lists the same set.
 DELIVERY_REASONS = ('already-delivered', 'send-failed', 'send-unverified', 'verify-failed',
                     'list-unverifiable', 'privacy-refused', 'message-too-long',
-                    'receipt-unwritten', 'cli-unavailable')
+                    'receipt-unwritten', 'cli-unavailable', 'past-deadline')
 SENTIMENT_BUCKETS = ('limit_up_price_open', 'high_open', 'flat_open', 'low_open')
 VOLUME_BUCKETS = ('>=2', '1-2', '0.5-1', '<0.5', 'missing')
 DERIVED_NUMBERS = ('unmatched_share', 'turnover_pct', 'amount_to_float_cap_pct')
@@ -84,29 +90,66 @@ class ContractError(Exception):
 
 # --------------------------------------------------------------------------- gates
 
+def _clock(value):
+    """Aware datetime from ms since epoch, or None."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    return dt.datetime.fromtimestamp(value / 1000, SHANGHAI)
+
+
 def as_of_from_snapshot(snapshot):
-    """`as_of` is the snapshot's own timestamp; the wall clock is never consulted."""
-    timestamp = (snapshot or {}).get('timestamp')
-    if not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool) or timestamp <= 0:
+    """The response assembly timestamp; the wall clock is never consulted."""
+    assembled = _clock((snapshot or {}).get('timestamp'))
+    if assembled is None:
         raise ContractError('timing-unavailable',
-                            '竞价快照缺少可用的 timestamp，无法推导 as_of')
-    return dt.datetime.fromtimestamp(timestamp / 1000, SHANGHAI)
+                            '竞价快照缺少可用的 timestamp，无法推导响应组装时间')
+    return assembled
 
 
-def is_degraded(as_of, run_started_at=None):
-    """A replay, not a pre-open report: the snapshot or the run itself is past 09:30."""
-    if as_of.time() > AUCTION_CLOSE:
-        return True
-    return run_started_at is not None and run_started_at.time() > AUCTION_CLOSE
+def observed_from_snapshot(snapshot):
+    """Vendor market observation time, when the upstream states one; else None.
+
+    Assembly time is not an observation: this vendor returns the response build
+    moment only, so a missing observation stays null instead of being backfilled
+    from ``timestamp``.
+    """
+    return _clock((snapshot or {}).get('observed_at'))
 
 
-def degraded_cause(as_of, run_started_at=None):
-    """'snapshot', 'run' or None: why (and whether) this report is a replay."""
-    if as_of.time() > AUCTION_CLOSE:
-        return 'snapshot'
-    if run_started_at is not None and run_started_at.time() > AUCTION_CLOSE:
-        return 'run'
+def before_deadline(clock):
+    """Strictly before 09:30. Exactly 09:30 is already the continuous session."""
+    return clock is not None and clock.time() < AUCTION_CLOSE
+
+
+def is_degraded(assembled_at, run_started_at=None, artifact_ready_at=None, observed_at=None):
+    """True when any recorded clock leaves the 09:26 first-report window."""
+    return degraded_cause(observed_at, assembled_at, run_started_at,
+                          artifact_ready_at) is not None
+
+
+def degraded_cause(observed_at=None, assembled_at=None, run_started_at=None,
+                   artifact_ready_at=None):
+    """The earliest clock not strictly before 09:30: 'observed'/'assembly'/'run'/'ready'."""
+    candidates = (('observed', observed_at), ('assembly', assembled_at),
+                  ('run', run_started_at), ('ready', artifact_ready_at))
+    for cause, clock in candidates:
+        if clock is not None and not before_deadline(clock):
+            return cause
     return None
+
+
+def stamp_ready(result, ready_at):
+    """Record artifact readiness and re-derive degraded / report_kind from it."""
+    observed = result.get('observed_at')
+    cause = degraded_cause(
+        dt.datetime.fromisoformat(observed) if observed else None,
+        dt.datetime.fromisoformat(result['assembled_at']),
+        dt.datetime.fromisoformat(result['run_started_at']), ready_at)
+    result['artifact_ready_at'] = ready_at.isoformat()
+    result['degraded'] = cause is not None
+    result['degraded_cause'] = cause
+    result['report_kind'] = 'diagnostic' if cause is not None else 'first_report'
+    return result
 
 
 def gate_timing(snapshot, target_date):
@@ -117,7 +160,7 @@ def gate_timing(snapshot, target_date):
     timestamp that contradicts the report's own target day. Refusing is the only rule
     that cannot produce a false pre-open claim.
     """
-    as_of = as_of_from_snapshot(snapshot)
+    assembled = as_of_from_snapshot(snapshot)
     status = (snapshot or {}).get('data_status')
     if status != 'final':
         raise ContractError('timing-mismatch',
@@ -126,11 +169,16 @@ def gate_timing(snapshot, target_date):
     if phase is not None and phase not in FINAL_PHASES:
         raise ContractError('timing-mismatch',
                             f'竞价快照 auction_phase={phase} 与 data_status=final 不一致')
-    if as_of.date() != target_date:
+    if assembled.date() != target_date:
         raise ContractError('timing-mismatch',
-                            f'快照 timestamp 属于 {as_of.date()}，与目标日 {target_date} 不一致；'
+                            f'快照 timestamp 属于 {assembled.date()}，与目标日 {target_date} 不一致；'
                             f'拒绝生成跨日产物')
-    return as_of
+    observed = observed_from_snapshot(snapshot)
+    if observed is not None and observed.date() != target_date:
+        raise ContractError('timing-mismatch',
+                            f'供应商观测时间属于 {observed.date()}，与目标日 {target_date} 不一致；'
+                            f'拒绝生成跨日产物')
+    return assembled
 
 
 def _keys(value):
@@ -475,25 +523,54 @@ def validate_auction(payload):
     target = payload.get('target_date')
     if not _is_date(target):
         errors.append('target_date 必须是 YYYY-MM-DD')
-    as_of_text = payload.get('as_of')
-    as_of = None
-    if not isinstance(as_of_text, str) or not _is_as_of(as_of_text):
-        errors.append('as_of 必须是带时区的 ISO8601 字符串')
+    assembled_text = payload.get('assembled_at')
+    assembled = None
+    if not isinstance(assembled_text, str) or not _is_as_of(assembled_text):
+        errors.append('assembled_at 必须是带时区的 ISO8601 字符串（响应组装时间）')
     else:
-        as_of = dt.datetime.fromisoformat(as_of_text)
-        if _is_date(target) and as_of.date().isoformat() != target:
-            errors.append('as_of 的日期必须等于 target_date（as_of 由快照 timestamp 推导）')
-    degraded = payload.get('degraded')
+        assembled = dt.datetime.fromisoformat(assembled_text)
+        if _is_date(target) and assembled.date().isoformat() != target:
+            errors.append('assembled_at 的日期必须等于 target_date')
+    observed_text = payload.get('observed_at')
+    observed = None
+    if observed_text is not None:
+        if not isinstance(observed_text, str) or not _is_as_of(observed_text):
+            errors.append('observed_at 必须是带时区的 ISO8601 字符串或 null')
+        else:
+            observed = dt.datetime.fromisoformat(observed_text)
+            if _is_date(target) and observed.date().isoformat() != target:
+                errors.append('observed_at 的日期必须等于 target_date')
     started_text = payload.get('run_started_at')
     started = None
     if not isinstance(started_text, str) or not _is_as_of(started_text):
         errors.append('run_started_at 必须是带时区的 ISO8601 字符串')
     else:
         started = dt.datetime.fromisoformat(started_text)
+    ready_text = payload.get('artifact_ready_at')
+    ready = None
+    if not isinstance(ready_text, str) or not _is_as_of(ready_text):
+        errors.append('artifact_ready_at 必须是带时区的 ISO8601 字符串')
+    else:
+        ready = dt.datetime.fromisoformat(ready_text)
+    for key in ('send_requested_at', 'server_confirmed_at'):
+        text = payload.get(key)
+        if text is not None and (not isinstance(text, str) or not _is_as_of(text)):
+            errors.append(f'{key} 必须是带时区的 ISO8601 字符串或 null')
+    degraded = payload.get('degraded')
+    cause = payload.get('degraded_cause')
     if not isinstance(degraded, bool):
         errors.append('degraded 必须是布尔值')
-    elif as_of is not None and degraded != is_degraded(as_of, started):
-        errors.append('degraded 必须等于「as_of 或 run_started_at 晚于 09:30」')
+    else:
+        expected = degraded_cause(observed, assembled, started, ready)
+        if cause != expected:
+            errors.append('degraded_cause 必须是五个时点中最早越过 09:30 的那个，或 null')
+        if degraded != (expected is not None):
+            errors.append('degraded 必须等于「任一记录时点不早于 09:30」')
+    report_kind = payload.get('report_kind')
+    if report_kind not in REPORT_KINDS:
+        errors.append('report_kind 必须是 ' + '/'.join(REPORT_KINDS))
+    elif report_kind != ('diagnostic' if degraded else 'first_report'):
+        errors.append("report_kind 必须与 degraded 一致（越窗只能是 diagnostic）")
     if payload.get('stage') != 'final':
         errors.append("stage 必须是 'final'")
     if payload.get('data_status') != 'final':
@@ -530,28 +607,45 @@ def _num(value):
 
 
 def _degraded_line(result):
-    if render_degraded_cause(result) == 'snapshot':
-        return ('时点标记：事后回放（degraded=true）——快照晚于 09:30，'
+    cause = render_degraded_cause(result)
+    if cause == 'observed':
+        return ('时点标记：诊断（degraded=true）——供应商观测时间不早于 09:30，'
                 '产物是收盘后的回看，不作为竞价前推送')
-    if render_degraded_cause(result) == 'run':
-        return ('时点标记：事后回放（degraded=true）——本次运行晚于 09:30 启动，'
+    if cause == 'assembly':
+        return ('时点标记：诊断（degraded=true）——响应组装时间不早于 09:30，'
+                '组装时间不能证明竞价快照的观测时点，不作为竞价前推送')
+    if cause == 'run':
+        return ('时点标记：诊断（degraded=true）——本次运行不早于 09:30 启动，'
                 '产物是收盘后的回看，不作为竞价前推送')
-    return '时点标记：竞价 final（degraded=false）——快照不晚于 09:30，且运行早于 09:30'
+    if cause == 'ready':
+        return ('时点标记：诊断（degraded=true）——产物就绪不早于 09:30，'
+                '错过首报窗口，不作为竞价前推送')
+    return '时点标记：竞价 final（degraded=false）——观测/组装/运行/就绪均早于 09:30'
 
 
 def render_degraded_cause(result):
-    started = result.get('run_started_at')
+    observed = result.get('observed_at')
     return degraded_cause(
-        dt.datetime.fromisoformat(result['as_of']),
-        dt.datetime.fromisoformat(started) if started else None)
+        dt.datetime.fromisoformat(observed) if observed else None,
+        dt.datetime.fromisoformat(result['assembled_at']),
+        dt.datetime.fromisoformat(result['run_started_at']),
+        dt.datetime.fromisoformat(result['artifact_ready_at']))
+
+
+def _clock_text(value):
+    return value if value else '未知'
 
 
 def _provenance(result):
     request = result['request']
+    observed = result.get('observed_at')
     lines = [
         f"目标交易日：{result['target_date']}",
-        f"快照时间（as_of）：{result['as_of']}（来自快照响应 timestamp，非本机时钟）",
-        f"运行开始：{result['run_started_at']}（Asia/Shanghai，参与回放判定）",
+        f"观测时间（observed_at）：{observed if observed else '未知（供应商未提供，仅声明目标日 final）'}",
+        f"响应组装（assembled_at）：{result['assembled_at']}（接口返回时刻，不等于市场观测时间）",
+        f"运行开始 / 产物就绪：{result['run_started_at']} / {result['artifact_ready_at']}",
+        f"发送请求 / 服务端确认：{_clock_text(result.get('send_requested_at'))} / "
+        f"{_clock_text(result.get('server_confirmed_at'))}",
         f"阶段 / 数据状态：{result['stage']} / {result['data_status']}",
         f"请求：{request['command']} --stage {request['stage']}，"
         f"{len(request['codes'])} 个标的，来源 {request['source']}",
@@ -703,7 +797,7 @@ def _section_footer():
             f'- 数据源：{SOURCE_NOTE}',
             '- 口径：所有数字可用本文件 auction.json 的 quotes 复算；分档阈值为描述性，'
             '未校准、未回测，仅作人工核验线索',
-            '- 时点：as_of 由快照响应 timestamp 推导，不使用本机时钟；晚于 09:30 的运行标记 degraded',
+            '- 时点：观测时间未知时只声明目标日 final，不用组装时间冒充；任何时点不早于 09:30 的产物只作回看留档，不发送',
             f'- 免责声明：{DISCLAIMER}', '']
 
 

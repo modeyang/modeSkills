@@ -1,3 +1,12 @@
+## Unreleased
+
+### feat(a-share-auction-analysis): 契约 2.0 拆分五个时点并封住越窗发送 (#140)
+- 需求：#139 规格要求把“响应组装时间”与“市场观测时间”分开，且 09:30 之后不得再出首报或补推缺口。
+- 实现：`auction.json` 新增 `observed_at`（供应商未提供时为 null）、`assembled_at`、`artifact_ready_at`、`send_requested_at`、`server_confirmed_at`、`degraded_cause`、`report_kind`；删除语义含混的 `as_of`。09:30 改为严格截止（恰好 09:30 即越窗）。`deliver()` 在调用任何 CLI 前拒绝诊断产物，记 `skipped` + `past-deadline`。幂等摘要排除单次运行记账字段。
+- 验证：`tests/test_timing_contract.py` 新增 6 项（09:30:53 组装回放零发送、观测时间不回填、09:29:59/09:30:00/09:30:01 边界、就绪越窗阻止发送、校验器重算、投递前拒绝）；既有 135 项单测全绿。
+- 限制：观测时间取决于供应商是否提供，当前实际为 null；真实网络端到端耗时未测。
+- 交付：`scripts/render.py`、`scripts/auction_engine.py`、`scripts/deliver.py`、`scripts/datasource.py`、`OUTPUT_CONTRACT.md`、`SKILL.md`、`tests/`。
+
 # 项目变更记录
 
 本文件记录技能功能的需求、实现及验证状态，便于从项目层追踪变更。详细设计和操作说明以对应 Issue、技能 `SKILL.md` 与技能目录内的变更记录为准；历史记录从本文件建立时开始维护，不代表此前变更的完整清单。

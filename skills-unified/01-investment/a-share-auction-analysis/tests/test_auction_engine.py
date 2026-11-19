@@ -56,11 +56,11 @@ class TracerBulletTest(unittest.TestCase):
             text = (out / 'auction.md').read_text()
             self.assertTrue((out / 'auction.md').is_file())
 
-            self.assertEqual(payload['schema_version'], 1)
+            self.assertEqual(payload['schema_version'], 2)
             self.assertEqual(payload['target_date'], RECORDED_DAY)
             self.assertEqual(payload['stage'], 'final')
             self.assertEqual(payload['data_status'], 'final')
-            self.assertTrue(payload['as_of'].startswith('2026-11-11T11:56:12'))
+            self.assertTrue(payload['assembled_at'].startswith('2026-11-11T11:56:12'))
             self.assertTrue(payload['degraded'], 'run after 09:30 must be marked degraded')
             self.assertEqual(payload['request']['command'], 'market.auction-snapshot')
             self.assertEqual(payload['request']['stage'], 'final')
