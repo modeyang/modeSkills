@@ -2,10 +2,10 @@
 
 本文件是 `scripts/render.py` 的说明文档，二者必须一致：`render.py` 里的
 `validate_auction()`、`render_markdown()`、`render_message()` 与门禁函数就是本契约的执行体。
-契约版本 **2.0**，对应 `auction.json` 的 `schema_version: 2`。
+契约版本 **2.1**，对应 `auction.json` 的 `schema_version: 2`。
 
 - 契约版本（`CONTRACT_VERSION`）与 `schema_version` 的映射：**2.x ↔ schema_version 2**。新增键（向后兼容）只升次版本号；删键、改名、改类型、收紧门禁属破坏性变更，必须同时把 `schema_version` 加 1 并升主版本号。校验器只接受当前 `schema_version`。
-- 2.0 是破坏性变更：1.1 的 `as_of` 同时承担"响应组装时刻"和"行情观测时刻"两种含义，无法在产物内部区分。2.0 拆成 `observed_at`（可为 `null`）与 `assembled_at`，并新增运行/就绪/发送/确认四个时点与 `report_kind`。1.1 产物不再通过校验，需按归档快照只读保存，不重写。
+- 2.1 新增 `forecast` 段（向后兼容的新键，契约次版本号 +1）：预判与宽度证据进入产物与消息，`schema_version` 不变。2.0 是破坏性变更：1.1 的 `as_of` 同时承担"响应组装时刻"和"行情观测时刻"两种含义，无法在产物内部区分。2.0 拆成 `observed_at`（可为 `null`）与 `assembled_at`，并新增运行/就绪/发送/确认四个时点与 `report_kind`。1.1 产物不再通过校验，需按归档快照只读保存，不重写。
 - 产物只有两个：`auction.json`（机器可读、契约版本化）与 `auction.md`（人读，同时也是消息正文的来源）。消息正文由 `render_message(result)` 单独生成，T6 负责送达。
 - 门禁失败即拒绝：引擎以退出码 `5` 结束、打印 `{"ok":false,"code":"...","message":"..."}`，并且**不创建**输出目录。宁可不出产物，也不出一个与契约或时点不符的产物。
 
@@ -38,6 +38,7 @@
 | `holdings_note` | 对象 | 持仓联动，只落脱敏代码与竞价分布；未启用（显式 `--codes`）时为 `{}`。 |
 | `gaps` | 字符串数组 | **缺口清单**：本次运行缺什么、哪一步退化了。每条都是可读的一句话，不是错误码。没有任何缺口时为 `[]`，不要写成"一切正常"之类的结论。观察池里的**方向级条目**用 `code: "sector-<名称>"` 声明（无个股代码），不属于"代码无法归一"，按覆盖缺口记一条"方向级条目未纳入竞价"。 |
 | `timing` | 对象 | 引擎数据阶段的实际耗时，始终存在：`elapsed_ms`（整数，从运行开始到门禁前）、`budget_ms`（当前预算 `1500`）、`budget_status`（`ok`/`over`，由前两者推导，校验器会重算比对）。`elapsed_ms > budget_ms` 时 `budget_status` 为 `over`，并在 `gaps` 中追加一条"时延超预算"，**如实报告超时，不重试、不声称在预算内**。飞书投递属网络 I/O，不在这个 1.5 秒预算内，受 SKILL.md 的 10 秒总预算约束。 |
+| `forecast` | 对象 | **暂定市场预判**：`kind`（`provisional`/`observation_only`）、`statement`（首屏第一句，可证伪）、`conditions`、`support`、`counter`、`recheck_0935`，以及 `sample_breadth`/`market_breadth`（各含 up/down/flat/分母/覆盖/来源时点）。全市场宽度未取得时写 `N/A` 并保持 `up=None`，**不得用样本宽度冒充**。`observation_only` 的 `statement` 不得含方向结论。阈值 `calibration: none`，不构成投资建议。 |
 | `delivery` | 对象 | T6 投递结果，始终存在且恰好七个键：`status`（`disabled`/`sent`/`skipped`/`failed`）、`reason`（`already-delivered`、`past-deadline`、`send-failed`、`send-unverified`、`verify-failed`、`list-unverifiable`、`privacy-refused`、`message-too-long`、`receipt-unwritten`、`cli-unavailable`，或 `null`）、`detail`、`idempotency_key`、`artifact_digest`、`contract_version`、`verified`。`disabled` 表示本次未请求投递（默认），此时后三个标识为 `null`、`verified` 为 `false`；`sent` 必须 `verified: true`（已回读到消息）。`reason` 只在 `skipped`/`failed` 时出现。该键不参与幂等键计算。 |
 
 `quotes[]` 只允许竞价字段：`thscode, ticker, name, auction_price, auction_pct, auction_volume, auction_amount, auction_unmatched, auction_turnover_pct, auction_yesterday_ratio_pct, auction_volume_ratio, pre_close_price, float_market_cap`，加派生块 `derived = {pct_bucket, volume_ratio_bucket, unmatched_share, turnover_pct, amount_to_float_cap_pct}`。
@@ -130,7 +131,7 @@ T6 送达时，`scripts/deliver.py` 在正文末尾追加一行 `投递幂等键
 python3 scripts/render.py --validate <out-dir>/auction.json
 ```
 
-通过时输出 `{"ok":true,"contract_version":"2.0","schema_version":2}` 并退出 `0`；违约时逐条打印 `error: ...` 到 stderr 并退出 `1`。校验器除结构、类型、枚举与私有/连续字段外，还重算 `degraded`、`degraded_cause`、`timing.budget_status`，并校验 `delivery` 七键与 `benchmark.ladder` 的形状。
+通过时输出 `{"ok":true,"contract_version":"2.1","schema_version":2}` 并退出 `0`；违约时逐条打印 `error: ...` 到 stderr 并退出 `1`。校验器除结构、类型、枚举与私有/连续字段外，还重算 `degraded`、`degraded_cause`、`timing.budget_status`，并校验 `delivery` 七键与 `benchmark.ladder` 的形状。
 
 ## 六、退出码
 

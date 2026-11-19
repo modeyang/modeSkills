@@ -28,7 +28,7 @@ SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
 # 上游在 09:25 撮合完成后报 'matched'，09:30 开盘后才转 'closed'；两者都表示竞价已终态。
 FINAL_PHASES = frozenset({'matched', 'closed'})
-CONTRACT_VERSION = '2.0'
+CONTRACT_VERSION = '2.1'
 SCHEMA_VERSION = 2
 REPORT_KINDS = ('first_report', 'diagnostic')
 DEGRADED_CAUSES = ('observed', 'assembly', 'run', 'ready')
@@ -48,14 +48,20 @@ TIMING_CLAIMS = ('实时', '盘中', '即时')
 TIMING_CLOCK = re.compile(r'09:26(?!:)')
 # A report may never assert an expectation outcome or a trade call.
 JUDGEMENT_CLAIMS = ('超预期', '不及预期', '低于预期', '符合预期', '看多', '看空',
-                    '建议买入', '建议卖出', '目标价', '大概率', '必涨', '必跌')
+                    '建议买入', '建议卖出', '买入指令', '卖出指令', '目标价',
+                    '大概率', '必涨', '必跌', '净流入', '真实订单')
+# An observation-only forecast may describe counts but must not assert a direction.
+DIRECTIONAL_CLAIMS = ('偏多', '偏空', '看涨', '看跌')
+
+FORECAST_KEYS = ('kind', 'statement', 'conditions', 'support', 'counter', 'recheck_0935')
+FORECAST_KINDS = ('provisional', 'observation_only')
 
 REQUIRED_KEYS = ('schema_version', 'target_date', 'observed_at', 'assembled_at',
                  'run_started_at', 'artifact_ready_at', 'send_requested_at',
                  'server_confirmed_at', 'stage', 'data_status', 'degraded',
                  'degraded_cause', 'report_kind', 'request', 'universe', 'universe_source',
                  'quotes', 'sector_groups', 'sentiment', 'benchmark', 'recheck_anchors',
-                 'holdings_note', 'gaps', 'timing', 'delivery')
+                 'holdings_note', 'gaps', 'timing', 'delivery', 'forecast')
 HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
                  'missing_quotes', 'gaps')
 TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status')
@@ -472,6 +478,35 @@ def _validate_delivery(record, errors):
         errors.append('delivery.verified 只在本条消息已送达时为 true')
 
 
+def _validate_forecast(forecast, errors):
+    if not isinstance(forecast, dict):
+        errors.append('forecast 必须是对象')
+        return
+    if forecast.get('kind') not in FORECAST_KINDS:
+        errors.append('forecast.kind 必须是 ' + '/'.join(FORECAST_KINDS))
+    if not _is_text(forecast.get('statement')):
+        errors.append('forecast.statement 必须是非空字符串')
+    for key in ('conditions', 'support', 'counter', 'recheck_0935'):
+        values = forecast.get(key)
+        if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+            errors.append(f'forecast.{key} 必须是非空字符串数组')
+    texts = [forecast.get('statement') or '']
+    for key in ('conditions', 'support', 'counter', 'recheck_0935'):
+        texts += [item for item in forecast.get(key) or [] if isinstance(item, str)]
+    for phrase in TIMING_CLAIMS + JUDGEMENT_CLAIMS:
+        if any(phrase in text for text in texts):
+            errors.append(f'forecast 文本出现禁用措辞「{phrase}」')
+    if forecast.get('kind') == 'observation_only' and _is_text(forecast.get('statement')):
+        found = [phrase for phrase in DIRECTIONAL_CLAIMS
+                 if phrase in forecast['statement']]
+        if found:
+            errors.append('forecast.kind=observation_only 时 statement 不得含方向结论'
+                          f'（出现 {"、".join(found)}）')
+    for key in ('sample_breadth', 'market_breadth'):
+        if key in forecast and not isinstance(forecast[key], dict):
+            errors.append(f'forecast.{key} 必须是对象')
+
+
 def _validate_anchors(anchors, errors):
     if not isinstance(anchors, list):
         errors.append('recheck_anchors 必须是数组')
@@ -584,6 +619,7 @@ def validate_auction(payload):
     _validate_sentiment(payload.get('sentiment'), errors)
     _validate_benchmark(payload.get('benchmark'), errors)
     _validate_anchors(payload.get('recheck_anchors'), errors)
+    _validate_forecast(payload.get('forecast'), errors)
     _validate_holdings(payload.get('holdings_note'), errors)
     _validate_timing(payload.get('timing'), errors)
     _validate_delivery(payload.get('delivery'), errors)
@@ -598,6 +634,34 @@ def validate_auction(payload):
         if field in keys:
             errors.append(f'不得出现私有账户字段 {field}')
     return errors
+
+
+def ensure_forecast(result):
+    """Attach a provisional forecast derived from the same snapshot, once."""
+    if isinstance(result.get('forecast'), dict):
+        return result['forecast']
+    import metrics as _metrics
+    result['forecast'] = _metrics.derive_forecast(
+        result['quotes'],
+        benchmark=result.get('benchmark'),
+        sector_groups=result.get('sector_groups'),
+        sentiment=result.get('sentiment'),
+        universe=result.get('universe'),
+        observed_at=result.get('observed_at'),
+        optional_evidence=result.get('optional_evidence'))
+    return result['forecast']
+
+
+def _breadth_line(breadth, label):
+    if not isinstance(breadth, dict):
+        return f'- {label}：N/A（无数据）'
+    if breadth.get('up') is None or breadth.get('down') is None:
+        return (f'- {label}：N/A（全市场口径未取得，不补 0；'
+                f'观察池样本不作为市场宽度）')
+    return (f"- {label}：上涨 {breadth.get('up')} / 下跌 {breadth.get('down')} / "
+            f"平盘 {breadth.get('flat')}，分母 {breadth.get('denominator')}，"
+            f"覆盖 {breadth.get('coverage')}，"
+            f"来源时点 {breadth.get('observed_at') or '未知'}")
 
 
 # ----------------------------------------------------------------------- markdown
@@ -652,6 +716,21 @@ def _provenance(result):
         f"契约版本：{CONTRACT_VERSION}（schema_version={SCHEMA_VERSION}）",
     ]
     lines.append(_degraded_line(result))
+    return lines
+
+
+def _forecast_block(forecast):
+    """Statement first, then the breadth split and the falsifiable conditions.
+
+    Rendered as one contiguous block so Markdown and the message carry identical text.
+    """
+    lines = [forecast['statement'],
+             _breadth_line(forecast.get('market_breadth'), '全市场宽度').lstrip('- '),
+             _breadth_line(forecast.get('sample_breadth'), '观察池样本宽度').lstrip('- ')]
+    for label, key in (('关键条件', 'conditions'), ('支持证据', 'support'),
+                       ('反向证据', 'counter'), ('09:35 复核点', 'recheck_0935')):
+        lines.append(f'{label}：')
+        lines += [f'  - {item}' for item in forecast.get(key) or []]
     return lines
 
 
@@ -804,7 +883,10 @@ def _section_footer():
 def render_markdown(result):
     """auction.md: provenance header, every result block, no conclusion."""
     gate_contamination(result)
-    lines = [f"# A 股集合竞价快照 {result['target_date']}", '']
+    forecast = ensure_forecast(result)
+    lines = [f"# A 股集合竞价快照 {result['target_date']}"]
+    lines += _forecast_block(forecast)
+    lines.append('')
     lines += [f'- {line}' for line in _provenance(result)]
     lines.append('')
     lines += _section_quotes(result['quotes'])
@@ -861,7 +943,10 @@ def _message_holdings(note):
 def render_message(result):
     """Feishu body for T6: plain text, no emoji, no pipes, no backticks."""
     gate_contamination(result)
-    lines = [f"A 股集合竞价速报 {result['target_date']}", '']
+    forecast = ensure_forecast(result)
+    lines = [f"A 股集合竞价速报 {result['target_date']}"]
+    lines += _forecast_block(forecast)
+    lines.append('')
     lines += _provenance(result)
     lines.append('')
     lines += _message_quotes(result['quotes'])

@@ -193,6 +193,13 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
         'recheck_anchors': metrics.recheck_anchors(quotes, risk_codes),
         'holdings_note': notes,
         'gaps': gaps,
+        'forecast': metrics.derive_forecast(
+            quotes,
+            benchmark=benchmark,
+            sector_groups=sector_groups,
+            sentiment=metrics.sentiment(quotes),
+            universe=entries,
+            observed_at=observed_at),
     }
 
 
