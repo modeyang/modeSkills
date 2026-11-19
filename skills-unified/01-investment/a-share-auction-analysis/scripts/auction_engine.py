@@ -14,6 +14,7 @@ import datasource
 import deliver
 import holdings
 import metrics
+import premarket
 import render
 import universe
 
@@ -219,6 +220,7 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
                'source': 'fixture' if args.fixture else 'hithink-finance'}
 
     today = source.today()
+    handoff_gaps = premarket.load(today.isoformat())['gaps']
     # The ladder window needs no gate input, so it is read alongside the trading-day gate;
     # that overlap is what keeps the three upstream reads inside the 1.5s budget.
     ladder_read = background(load_ladder, source)
@@ -295,6 +297,7 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
             if assembled is not None else {})
     result = build_result(today, snapshot, codes, request, assembled, note,
                           benchmark, benchmark_gaps, run_started_at=started_at)
+    result['gaps'].extend(handoff_gaps)
     result['delivery'] = deliver.disabled_record()
     result['timing'] = budget(started)
     # Readiness is a separate clock: a run that started in time but only became

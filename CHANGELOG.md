@@ -1,5 +1,10 @@
 ## Unreleased
 
+### feat(a-share-auction-analysis): 盘前交接输入 (#141)
+- 需求与实现：生成可跨进程复用的私有盘前交接，记录复盘、早报、观察池的来源哈希、时点、目标日及缺口；竞价引擎将交接缺口并入报告。
+- 验证：技能离线单测覆盖完整、缺失、过期、版本冲突、新进程复用、隐私和引擎降级；全量结果见技能交付。
+- 限制：来源主题和代码由使用者整理，新鲜度依据声明的目标日，未接入真实来源或验证实际定时运行。
+
 ### feat(a-share-auction-analysis): 契约 2.0 拆分五个时点并封住越窗发送 (#140)
 - 需求：#139 规格要求把“响应组装时间”与“市场观测时间”分开，且 09:30 之后不得再出首报或补推缺口。
 - 实现：`auction.json` 新增 `observed_at`（供应商未提供时为 null）、`assembled_at`、`artifact_ready_at`、`send_requested_at`、`server_confirmed_at`、`degraded_cause`、`report_kind`；删除语义含混的 `as_of`。09:30 改为严格截止（恰好 09:30 即越窗）。`deliver()` 在调用任何 CLI 前拒绝诊断产物，记 `skipped` + `past-deadline`。幂等摘要排除单次运行记账字段。

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "target_date": "2026-11-11",
+  "prepared_at": "2026-11-11T09:00:00+08:00",
+  "sources": {
+    "review": {
+      "ref": "review.md",
+      "sha256": "f814472ad6c5ea7186e3f4c2eab5dbc04c5a78b5dd99884f424a5ef2669e39b3",
+      "observed_at": "2026-11-10T20:00:00+08:00",
+      "published_at": "2026-11-11T08:00:00+08:00",
+      "topics": [
+        "人工智能"
+      ],
+      "codes": [
+        "600519.SH"
+      ]
+    },
+    "briefing": {
+      "ref": "briefing.md",
+      "sha256": "4f21e4b5957e7d89bbd3eb894ef9321064622e3d12808973cc1b20d0a7243dfd",
+      "observed_at": "2026-11-10T20:00:00+08:00",
+      "published_at": "2026-11-11T08:00:00+08:00",
+      "topics": [
+        "人工智能"
+      ],
+      "codes": [
+        "600519.SH"
+      ]
+    },
+    "watchlist": {
+      "ref": "watchlist.md",
+      "sha256": "24ddf15baaa442b02d6d0d7a3dbdb97f553e1e21efbeb82137fa6a470eb2b012",
+      "observed_at": "2026-11-10T20:00:00+08:00",
+      "published_at": "2026-11-11T08:00:00+08:00",
+      "topics": [
+        "人工智能"
+      ],
+      "codes": [
+        "600519.SH"
+      ]
+    }
+  },
+  "gaps": [],
+  "version": "sha256:6e5a7e3cf1a9bdd8571d4d97a44f60c0501744d8c4a9acb8668024961bcb63bc"
+}

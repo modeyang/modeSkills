@@ -1,0 +1,38 @@
+{
+  "review": {
+    "ref": "review.md",
+    "target_date": "2026-11-11",
+    "observed_at": "2026-11-10T20:00:00+08:00",
+    "published_at": "2026-11-11T08:00:00+08:00",
+    "topics": [
+      "人工智能"
+    ],
+    "codes": [
+      "600519.SH"
+    ]
+  },
+  "briefing": {
+    "ref": "briefing.md",
+    "target_date": "2026-11-11",
+    "observed_at": "2026-11-10T20:00:00+08:00",
+    "published_at": "2026-11-11T08:00:00+08:00",
+    "topics": [
+      "人工智能"
+    ],
+    "codes": [
+      "600519.SH"
+    ]
+  },
+  "watchlist": {
+    "ref": "watchlist.md",
+    "target_date": "2026-11-11",
+    "observed_at": "2026-11-10T20:00:00+08:00",
+    "published_at": "2026-11-11T08:00:00+08:00",
+    "topics": [
+      "人工智能"
+    ],
+    "codes": [
+      "600519.SH"
+    ]
+  }
+}
