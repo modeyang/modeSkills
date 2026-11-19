@@ -48,7 +48,7 @@ learned:
 
 ## Endpoints
 - 通用 Header 规范：
-  - `authorization: Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA`
+  - `authorization: Bearer {web_bearer}`（X Web 客户端通用公开静态常量，从浏览器 Network 面板任一 GraphQL 请求头直接读取）
   - `x-csrf-token: {ct0}`（从会话 Cookie `ct0` 读取）
   - `content-type: application/json`
 - 用户 ID 解析：`GET /i/api/graphql/IGgvgiOx4QZndDHuD3x9TQ/UserByScreenName?variables={"screen_name":"{handle}","withSafetyModeUserFields":true}`。返回用户内部 rest_id。 (✓ 2026-11-15)
