@@ -40,12 +40,18 @@ def failure(code, message, status):
     return status
 
 
-def budget(started):
+def stage_ms(started):
+    """Wall time since `started`, in whole milliseconds (0 stays 0, never None)."""
+    return int(round((time.monotonic() - started) * 1000))
+
+
+def budget(started, stages=None):
     """Engine data-stage wall time, honestly marked over budget instead of rounded down."""
     # Ceiling keeps any measurable run at >=1ms, so a 0ms budget cannot round the overrun away.
     elapsed_ms = math.ceil((time.monotonic() - started) * 1000)
     return {'elapsed_ms': elapsed_ms, 'budget_ms': BUDGET_MS,
-            'budget_status': 'over' if elapsed_ms > BUDGET_MS else 'ok'}
+            'budget_status': 'over' if elapsed_ms > BUDGET_MS else 'ok',
+            'stages': stages or {'fetch_ms': None, 'render_ms': None, 'delivery_ms': None}}
 
 
 def parse_codes(values):
@@ -287,6 +293,7 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         return failure('artifact-exists',
                        f"{out_dir} 已存在 {'、'.join(existing)}，拒绝覆盖", EXIT_CONTRACT)
 
+    fetched_at = stage_ms(started)
     try:
         snapshot, (benchmark, benchmark_gaps), prior = fetch_inputs(
             source, codes, calendar, today, pre_benchmark=pre_benchmark)
@@ -340,7 +347,10 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     result['gaps'].extend(handoff_gaps)
     result['gaps'].extend(opt_gaps)
     result['delivery'] = deliver.disabled_record()
-    result['timing'] = budget(started)
+    rendered_at = stage_ms(started)
+    result['timing'] = budget(started, {'fetch_ms': fetched_at,
+                                        'render_ms': rendered_at - fetched_at,
+                                        'delivery_ms': None})
     # Readiness is a separate clock: a run that started in time but only became
     # readable after 09:30 is a diagnostic, and a diagnostic is never sent.
     render.stamp_ready(result, ready_at or dt.datetime.now(datasource.SHANGHAI))
@@ -358,9 +368,11 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         return failure(exc.code, exc.message, EXIT_CONTRACT)
     if args.deliver:
         result['delivery'] = deliver.deliver(result, receipt_dir=receipt_dir, runner=runner)
-    elif args.deliver and result['report_kind'] == 'diagnostic':
-        print(f"ℹ️ 产物是诊断（degraded_cause={result['degraded_cause']}），"
-              f"不是 09:26 首报，不会发送", file=sys.stderr)
+        # Only a requested delivery has a duration; "not sent" stays null, never 0 ms.
+        result['timing']['stages']['delivery_ms'] = stage_ms(started) - rendered_at
+        if result['report_kind'] == 'diagnostic':
+            print(f"ℹ️ 产物是诊断（degraded_cause={result['degraded_cause']}），"
+                  f"不是 09:26 首报，不会发送", file=sys.stderr)
     # The artifact is written after delivery so the outcome is recorded in it.
     try:
         written = write_artifacts(out_dir, render.artifacts(result))

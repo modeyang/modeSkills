@@ -28,7 +28,7 @@ SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
 # 上游在 09:25 撮合完成后报 'matched'，09:30 开盘后才转 'closed'；两者都表示竞价已终态。
 FINAL_PHASES = frozenset({'matched', 'closed'})
-CONTRACT_VERSION = '2.1'
+CONTRACT_VERSION = '2.2'
 SCHEMA_VERSION = 2
 REPORT_KINDS = ('first_report', 'diagnostic')
 DEGRADED_CAUSES = ('observed', 'assembly', 'run', 'ready')
@@ -64,7 +64,8 @@ REQUIRED_KEYS = ('schema_version', 'target_date', 'observed_at', 'assembled_at',
                  'holdings_note', 'gaps', 'timing', 'delivery', 'forecast')
 HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
                  'missing_quotes', 'gaps')
-TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status')
+TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status', 'stages')
+STAGE_KEYS = ('fetch_ms', 'render_ms', 'delivery_ms')
 BUDGET_STATUSES = ('ok', 'over')
 DELIVERY_KEYS = ('status', 'reason', 'detail', 'idempotency_key', 'artifact_digest',
                  'contract_version', 'verified')
@@ -435,6 +436,17 @@ def _validate_timing(timing, errors):
     for key in ('elapsed_ms', 'budget_ms'):
         if not _is_int(timing.get(key)) or timing[key] < 0:
             errors.append(f'timing.{key} 必须是非负整数')
+    stages = timing.get('stages')
+    if stages is not None and not isinstance(stages, dict):
+        errors.append('timing.stages 必须是对象或 null（分段耗时）')
+    elif stages is not None:
+        unknown = sorted(set(stages) - set(STAGE_KEYS))
+        if unknown:
+            errors.append(f'timing.stages 出现契约外键 {unknown}')
+        for key in STAGE_KEYS:
+            value = stages.get(key)
+            if value is not None and (not _is_int(value) or value < 0):
+                errors.append(f'timing.stages.{key} 必须是非负整数或 null')
     status = timing.get('budget_status')
     if status not in BUDGET_STATUSES:
         errors.append('timing.budget_status 必须是 ' + '/'.join(BUDGET_STATUSES))

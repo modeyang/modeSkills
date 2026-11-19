@@ -1,5 +1,12 @@
 ## Unreleased
 
+### feat(a-share-auction-analysis): 分段时效观测与文档同步 (#146)
+- 需求：#139 要求能定位 09:26 首报各环节耗时，并在真实交易日复核；超预算须如实标注而非掩盖。
+- 实现：`timing` 新增 `stages`（`fetch_ms`/`render_ms`/`delivery_ms`），未投递该段为 `null` 而非 0；契约升至 2.2（向后兼容新增键，`schema_version` 仍为 2），校验器接受 `stages` 为对象或 `null`。
+- 验证：新增分段耗时与超预算用例，全量 176 项通过；`skill_harness.py registry validate` 通过。
+- 限制：**真实交易日只读运行尚未执行**，因此没有真实网络延迟样本；`lock check` 在未改动的 `main` 上即报 `profile_budget_exceeded`（10 个候选、8222 > 8000 token），属既有问题，本次未修。
+- 交付：`scripts/auction_engine.py`、`scripts/render.py`、`OUTPUT_CONTRACT.md`、测试与变更记录。
+
 ### feat(a-share-auction-analysis): 盘前交接输入 (#141)
 - 需求与实现：生成可跨进程复用的私有盘前交接，记录复盘、早报、观察池的来源哈希、时点、目标日及缺口；竞价引擎将交接缺口并入报告。
 - 验证：技能离线单测覆盖完整、缺失、过期、版本冲突、新进程复用、隐私和引擎降级；全量结果见技能交付。

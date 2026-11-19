@@ -108,7 +108,7 @@ class ContractTest(unittest.TestCase):
     def test_emitted_artifact_satisfies_the_contract(self):
         self.assertEqual(render.validate_auction(self.payload), [])
         self.assertEqual(self.payload['schema_version'], render.SCHEMA_VERSION)
-        self.assertEqual(render.CONTRACT_VERSION, '2.1')
+        self.assertEqual(render.CONTRACT_VERSION, '2.2')
         self.assertEqual(render.CONTRACT_VERSION.split('.')[0],
                          str(self.payload['schema_version']))
 

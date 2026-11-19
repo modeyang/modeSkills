@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -137,6 +138,42 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(render.validate_auction(payload), [])
         payload['artifact_ready_at'] = '2026-11-11T09:31:00+08:00'
         self.assertIn('degraded_cause', ' '.join(render.validate_auction(payload)))
+
+
+class StageTimingTest(unittest.TestCase):
+    def test_artifact_records_each_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = restamped(directory, dt.datetime(2026, 11, 11, 9, 26, 0,
+                                                       tzinfo=SHANGHAI))
+            out = Path(directory) / 'out'
+            args = engine.argparse.Namespace(
+                today=True, codes=[','.join(CODES)], codes_file=None, out_dir=str(out),
+                fixture=str(fixture), json=False, deliver=False)
+            engine.run(args, datasource.FixtureSource(fixture),
+                       started_at=dt.datetime(2026, 11, 11, 9, 26, 3, tzinfo=SHANGHAI),
+                       ready_at=dt.datetime(2026, 11, 11, 9, 26, 4, tzinfo=SHANGHAI))
+            payload = json.loads((out / 'auction.json').read_text(encoding='utf-8'))
+        stages = payload['timing']['stages']
+        self.assertIsInstance(stages['fetch_ms'], int)
+        self.assertIsInstance(stages['render_ms'], int)
+        self.assertIsNone(stages['delivery_ms'], '未投递时该段为 null，不补 0')
+        self.assertEqual(render.validate_auction(payload), [])
+
+    def test_over_budget_names_the_stage_split(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = restamped(directory, dt.datetime(2026, 11, 11, 9, 26, 0,
+                                                       tzinfo=SHANGHAI))
+            out = Path(directory) / 'out'
+            args = engine.argparse.Namespace(
+                today=True, codes=[','.join(CODES)], codes_file=None, out_dir=str(out),
+                fixture=str(fixture), json=False, deliver=False)
+            with unittest.mock.patch.object(engine, 'BUDGET_MS', 0):
+                engine.run(args, datasource.FixtureSource(fixture),
+                           started_at=dt.datetime(2026, 11, 11, 9, 26, 3, tzinfo=SHANGHAI),
+                           ready_at=dt.datetime(2026, 11, 11, 9, 26, 4, tzinfo=SHANGHAI))
+            payload = json.loads((out / 'auction.json').read_text(encoding='utf-8'))
+        self.assertEqual(payload['timing']['budget_status'], 'over')
+        self.assertTrue(any('时延超预算' in gap for gap in payload['gaps']))
 
 
 class DeliveryGateTest(unittest.TestCase):
