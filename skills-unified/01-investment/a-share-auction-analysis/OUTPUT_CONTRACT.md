@@ -1,12 +1,12 @@
 # 集合竞价分析产物契约
 
 本文件是 `scripts/render.py` 的说明文档，二者必须一致：`render.py` 里的
-`validate_auction()`、`render_markdown()`、`render_message()` 与门禁函数就是本契约的执行体。
+`validate_auction()`、`render_markdown()`、`render_message()`、`message_blocks()` 与门禁函数就是本契约的执行体；`scripts/deliver.py` 负责第四节描述的卡片投递。
 契约版本 **2.1**，对应 `auction.json` 的 `schema_version: 2`。
 
 - 契约版本（`CONTRACT_VERSION`）与 `schema_version` 的映射：**2.x ↔ schema_version 2**。新增键（向后兼容）只升次版本号；删键、改名、改类型、收紧门禁属破坏性变更，必须同时把 `schema_version` 加 1 并升主版本号。校验器只接受当前 `schema_version`。
 - 2.1 新增 `forecast` 段（向后兼容的新键，契约次版本号 +1）：预判与宽度证据进入产物与消息，`schema_version` 不变。2.0 是破坏性变更：1.1 的 `as_of` 同时承担"响应组装时刻"和"行情观测时刻"两种含义，无法在产物内部区分。2.0 拆成 `observed_at`（可为 `null`）与 `assembled_at`，并新增运行/就绪/发送/确认四个时点与 `report_kind`。1.1 产物不再通过校验，需按归档快照只读保存，不重写。
-- 产物只有两个：`auction.json`（机器可读、契约版本化）与 `auction.md`（人读，同时也是消息正文的来源）。消息正文由 `render_message(result)` 单独生成，T6 负责送达。
+- 产物只有两个：`auction.json`（机器可读、契约版本化）与 `auction.md`（人读）。投递正文由 `render.message_blocks()` 产出一份文本，`render_message()` 把它排成纯文本留档，`deliver.py` 把它排成飞书卡片（见第四节）。
 - 门禁失败即拒绝：引擎以退出码 `5` 结束、打印 `{"ok":false,"code":"...","message":"..."}`，并且**不创建**输出目录。宁可不出产物，也不出一个与契约或时点不符的产物。
 
 ## 一、`auction.json` 顶层键
@@ -80,48 +80,67 @@
 8. `## 缺口`：逐条列出 `gaps`；无缺口写"无"。
 9. `## 数据说明`：数据源、复算口径、时点口径、免责声明。
 
-## 四、消息正文（Feishu 格式，T6 使用）
+## 四、投递卡片（Feishu 格式，T6 使用）
 
-纯文本，**不使用 emoji、竖线 `|`、反引号**（群内排版约定），不使用 Markdown 表格。段落间空一行，小节用中文序号：
+首报以**飞书卡片**送达投资群，`scripts/deliver.py` 调用 `lark-cli im +messages-send
+--msg-type interactive --content <卡片 JSON>`。卡片是唯一发送格式：
 
-```text
-A 股集合竞价速报 2026-11-11
+- 纯文本消息（`render_message(result)`）只作为本地留档与测试比对，**不再发送**。卡片与正文共用 `render.message_blocks()` 的同一份文本，两者不会各自演化。
+- 卡片预发送校验（结构 → 措辞/隐私 → 体积）任一不过即拒绝发送，`delivery` 记 `failed`（`reason: privacy-refused` 或 `message-too-long`）。**不降级成纯文本，也不重试**。
+- 措辞禁令（第二节第 6、7 条）与私有字段扫描只作用于卡片的**文本字段**（`header.title.content` 与每个 `div.text.content`），不扫卡片 JSON 的结构字段；体积按整张卡片 JSON 的 UTF-8 字节计。
+- 卡片最后一个文本元素是投递身份：`投递幂等键：<sha256>`。发送前的服务端回读查重靠它命中，删掉它会破坏幂等。
 
-目标交易日：2026-11-11
-观测时间（observed_at）：未知（供应商未提供，仅声明目标日 final）
-响应组装（assembled_at）：2026-11-11T09:26:00+08:00（接口返回时刻，不等于市场观测时间）
-运行开始 / 产物就绪：2026-11-11T09:26:03+08:00 / 2026-11-11T09:26:04+08:00
-发送请求 / 服务端确认：未知 / 未知
-阶段 / 数据状态：final / final
-请求：market.auction-snapshot --stage final，15 个标的，来源 hithink-finance
-契约版本：2.0（schema_version=2）
-时点标记：竞价 final（degraded=false）——观测/组装/运行/就绪均早于 09:30
+卡片 JSON 2.0 只有 `config`、`header`、`elements` 三个顶层键，元素只用 `div`（`text.tag: lark_md`）与 `hr`。分节顺序固定：
 
-一、竞价快照
-<thscode> <name> 竞价 <auction_price>，涨跌幅 <auction_pct>%，量比 <auction_volume_ratio>
+| 卡片分节 | 内容 |
+| --- | --- |
+| `header.title` | `A 股集合竞价速报 <target_date>` |
+| 预判 | `forecast.statement`，首屏第一句 |
+| 宽度与条件 | 全市场/观察池宽度、关键条件、支持证据、反向证据、`forecast.recheck_0935` |
+| 时点索引 | `observed_at`、`assembled_at`、运行/就绪/发送/确认、契约版本、时点标记 |
+| 观察池样本 | 每只标的的 `thscode`、名称、竞价价格、涨跌幅、量比 |
+| 板块分组 | `sector_groups` 每组一行 |
+| 市场情绪 | 开盘分布、均值与中位数 |
+| 前一日基准 | 基准条数与连板梯队 |
+| 09:35 复核点 | `recheck_anchors` |
+| 持仓联动 | 脱敏代码数与竞价分布 |
+| 缺口 | `gaps` |
+| 页脚 | 数据源、免责声明、投递幂等键 |
 
-二、板块分组
-<label> <count> 只，均值 <mean_pct>%
+脱敏样例（键值已截断，群 ID 与消息 ID 为占位符，不是真实值）：
 
-三、市场情绪
-样本 N 只；涨停价开盘 a，高开 b，平开 c，低开 d
-
-四、前一日基准
-<date>，N 条（仅作对照）
-
-五、09:35 复核锚点
-1. <anchor text>
-
-六、持仓联动
-来源 <source>，coverage=unknown，脱敏代码 N 只
-
-七、缺口
-1. <gap>
+```json
+{
+  "config": {"wide_screen_mode": true},
+  "header": {
+    "title": {"tag": "plain_text", "content": "A 股集合竞价速报 2026-11-11"},
+    "template": "blue"
+  },
+  "elements": [
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "**预判**\n暂定预判：…（不给方向结论）"}},
+    {"tag": "hr"},
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "**宽度与条件**\n全市场宽度：N/A（未取得，不补 0）\n…"}},
+    {"tag": "hr"},
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "**时点索引**\n目标交易日：2026-11-11\n…\n时点标记：竞价 final（degraded=false）…"}},
+    {"tag": "hr"},
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "**观察池样本**\n600519.SH 示例标的 竞价 1445，涨跌幅 0.35%，量比 1.2"}},
+    {"tag": "hr"},
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "**缺口**\n1. 全市场宽度未取得，保持 N/A"}},
+    {"tag": "hr"},
+    {"tag": "div", "text": {"tag": "lark_md",
+      "content": "数据源：同花顺集合竞价 final 快照（market.auction-snapshot --stage final）\n仅供理论学习和理论练习使用，不构成投资建议\n投递幂等键：<sha256>"}}
+  ]
+}
 ```
 
-越窗时，时点标记那一行替换为对应文案（观测/组装/运行/就绪越窗），并写明"不作为竞价前推送"。
+越窗的产物是诊断，`deliver()` 在调用任何 CLI 之前就返回 `skipped` + `past-deadline`，卡片不会被构造。
 
-T6 送达时，`scripts/deliver.py` 在正文末尾追加一行 `投递幂等键：<sha256>`，用于发送前在服务端消息列表里查重；该行由 `deliver.py` 追加，`render.py` 不感知。发送前正文还要通过 `gate_wording()`、私有字段扫描与飞书 30 KB content 上限，任一不过即不发送并记 `delivery: failed`。发送顺序固定为 **门禁 → 校验 → 投递 → 落盘**。
+飞书单条消息 content 上限 30 KB（30720 字节）；卡片 JSON 超过即 `message-too-long`，不截断、不拆分。发送顺序固定为 **门禁 → 校验 → 投递 → 落盘**。
 
 ## 五、校验
 

@@ -60,17 +60,21 @@ def completed(argv, payload, code=0):
 
 
 class FakeLark:
-    """Records argv and answers like lark-cli for a known chat."""
+    """Records argv and answers like lark-cli for a known chat.
 
-    def __init__(self, existing=(), send_ok=True, list_ok=True, echo=True,
-                 message_id=SEND_MESSAGE_ID):
+    ``chat`` is the server-side message list; pass the same list object to two fakes to
+    simulate two processes talking to one group.
+    """
+
+    def __init__(self, existing=(), chat=None, send_ok=True, list_ok=True, echo=True,
+                 message_id=SEND_MESSAGE_ID, no_message_id=False):
         self.calls: list[list[str]] = []
-        self.existing = [dict(message) for message in existing]
+        self.chat = chat if chat is not None else [dict(message) for message in existing]
         self.send_ok = send_ok
         self.list_ok = list_ok
         self.echo = echo
         self.message_id = message_id
-        self.sent: list[dict] = []
+        self.no_message_id = no_message_id
 
     @property
     def sends(self):
@@ -85,15 +89,18 @@ class FakeLark:
         if argv[2] == '+chat-messages-list':
             if not self.list_ok:
                 return completed(argv, {'ok': False, 'msg': 'permission denied'}, 1)
-            messages = self.existing + (self.sent if self.echo else [])
+            messages = self.chat if self.echo else []
             return completed(argv, {'ok': True,
-                                    'data': {'messages': messages, 'has_more': False}})
+                                    'data': {'messages': list(messages), 'has_more': False}})
         if argv[2] == '+messages-send':
             if not self.send_ok:
                 return completed(argv, {'ok': False, 'msg': 'send rejected'}, 1)
-            text = argv[argv.index('--text') + 1]
-            self.sent.append({'message_id': self.message_id, 'content': text,
-                              'msg_type': 'text', 'create_time': '1794360360'})
+            self.chat.append({'message_id': self.message_id,
+                              'content': argv[argv.index('--content') + 1],
+                              'msg_type': argv[argv.index('--msg-type') + 1],
+                              'create_time': '1794360360'})
+            if self.no_message_id:
+                return completed(argv, {'ok': True, 'data': {}})
             return completed(argv, {'ok': True, 'data': {'message_id': self.message_id}})
         raise AssertionError(f'unexpected lark-cli argv: {argv}')
 
@@ -182,9 +189,16 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(send[:3], ['lark-cli', 'im', '+messages-send'])
         self.assertEqual(send[send.index('--as') + 1], 'bot')
         self.assertEqual(send[send.index('--chat-id') + 1], deliver.GROUP_ID)
-        body = send[send.index('--text') + 1]
-        self.assertIn(record['idempotency_key'], body)
-        self.assertTrue(body.startswith(render.render_message(self.result).splitlines()[0]))
+        self.assertEqual(send[send.index('--msg-type') + 1], 'interactive')
+        self.assertNotIn('--text', send, 'the plain-text send path is gone')
+        card = json.loads(send[send.index('--content') + 1])
+        self.assertEqual(card['header']['title']['content'],
+                         render.render_message(self.result).splitlines()[0])
+        texts = list(deliver.card_texts(card))
+        self.assertTrue(any(record['idempotency_key'] in text for text in texts))
+        self.assertIn(f'{deliver.MARKER}{record["idempotency_key"]}', texts[-1],
+                      'the marker stays in the last card element')
+        self.assertEqual(card['elements'][-1]['text']['tag'], 'lark_md')
 
         listing = fake.lists[0]
         self.assertEqual(listing[:3], ['lark-cli', 'im', '+chat-messages-list'])
@@ -261,16 +275,21 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(fake.calls, [])
         self.assertEqual(receipts(self.receipts), [])
 
-    def test_forbidden_wording_in_the_body_is_refused(self):
+    def test_forbidden_wording_in_the_card_is_refused(self):
+        card = deliver.build_card(sample_result())
+        card['elements'][0]['text']['content'] = '该股超预期，建议买入'
         with self.assertRaises(deliver.DeliveryError) as caught:
-            deliver.guard_body('A 股集合竞价速报\n该股超预期，建议买入\n')
+            deliver.guard_card(card)
         self.assertEqual(caught.exception.code, 'privacy-refused')
 
-    def test_message_length_boundary_uses_the_documented_limit(self):
+    def test_card_length_boundary_uses_the_documented_limit(self):
         self.assertEqual(deliver.MAX_TEXT_BYTES, 30 * 1024)
-        deliver.guard_body('a' * deliver.MAX_TEXT_BYTES)
+        card = deliver.build_card(sample_result())
+        deliver.guard_card(card)
+        padded = deliver.build_card(sample_result())
+        padded['elements'][0]['text']['content'] += 'a' * deliver.MAX_TEXT_BYTES
         with self.assertRaises(deliver.DeliveryError) as caught:
-            deliver.guard_body('a' * (deliver.MAX_TEXT_BYTES + 1))
+            deliver.guard_card(padded)
         self.assertEqual(caught.exception.code, 'message-too-long')
 
     def test_idempotency_key_is_stable_and_ignores_the_delivery_block(self):
@@ -304,6 +323,125 @@ class DeliveryTest(unittest.TestCase):
         payload['delivery'] = record
         payload['timing'] = {'elapsed_ms': 12, 'budget_ms': 1500, 'budget_status': 'ok'}
         self.assertEqual(render.validate_auction(payload), [])
+
+
+class CardTest(unittest.TestCase):
+    """The Feishu card is the only format: no plain-text path, no fallback on refusal."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.receipts = Path(self._tmp.name)
+        self.result = sample_result()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def sent_card(self, fake):
+        send = fake.sends[0]
+        self.assertNotIn('--text', send, 'the plain-text send path is gone')
+        self.assertEqual(send[send.index('--msg-type') + 1], 'interactive')
+        return json.loads(send[send.index('--content') + 1])
+
+    def test_message_id_comes_back_and_the_server_list_matches_the_key(self):
+        fake = FakeLark()
+        record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        self.assertEqual(record['status'], 'sent', record)
+        card = self.sent_card(fake)
+        self.assertEqual(card['elements'][-1]['tag'], 'div')
+        self.assertEqual(fake.chat[-1]['msg_type'], 'interactive')
+        self.assertIn(record['idempotency_key'], fake.chat[-1]['content'])
+
+    def test_card_is_a_2_0_card_with_lark_md_elements(self):
+        card = deliver.build_card(self.result)
+        self.assertEqual(sorted(card), ['config', 'elements', 'header'])
+        self.assertEqual(card['header']['title']['tag'], 'plain_text')
+        for element in card['elements']:
+            self.assertIn(element['tag'], ('div', 'hr'))
+            if element['tag'] == 'div':
+                self.assertEqual(element['text']['tag'], 'lark_md')
+                self.assertTrue(element['text']['content'].strip())
+
+    def test_card_sections_are_ordered_and_carry_the_whole_message(self):
+        card = deliver.build_card(self.result)
+        labels = [element['text']['content'].splitlines()[0]
+                  for element in card['elements'] if element['tag'] == 'div']
+        self.assertEqual(labels[:-1], [f'**{label}**' for label in render.CARD_SECTIONS])
+        texts = '\n'.join(deliver.card_texts(card))
+        for line in render.render_message(self.result).splitlines():
+            if line.strip() and line not in render.MESSAGE_SECTIONS:
+                self.assertIn(line, texts)
+
+    def test_malformed_card_is_refused_and_never_degraded_to_text(self):
+        broken = ({'elements': []},
+                  {'config': {}, 'header': {},
+                   'elements': 'not-a-list'},
+                  {'config': {}, 'header': {'title': {'tag': 'plain_text', 'content': ''}},
+                   'elements': [{'tag': 'div'}]},
+                  {'config': {}, 'header': {'title': {'tag': 'plain_text', 'content': 'x'}},
+                   'elements': [{'tag': 'div', 'text': {'tag': 'plain_text', 'content': 'x'}}]})
+        for card in broken:
+            with self.subTest(card=card):
+                with self.assertRaises(deliver.DeliveryError) as caught:
+                    deliver.guard_card(card)
+                self.assertEqual(caught.exception.code, 'privacy-refused')
+
+        fake = FakeLark()
+        original = deliver.build_card
+        deliver.build_card = lambda *args, **kwargs: {'elements': []}
+        try:
+            record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake)
+        finally:
+            deliver.build_card = original
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'privacy-refused')
+        self.assertFalse(record['verified'])
+        self.assertEqual(fake.calls, [], 'a refused card is not sent, and not as text either')
+        self.assertEqual(receipts(self.receipts), [])
+
+    def test_gates_scan_the_text_fields_not_the_json_around_them(self):
+        card = deliver.build_card(self.result)
+        card['header']['template'] = '盘中'
+        deliver.guard_card(card)
+        card['elements'][0]['text']['content'] = '盘中实时快照'
+        with self.assertRaises(deliver.DeliveryError) as caught:
+            deliver.guard_card(card)
+        self.assertEqual(caught.exception.code, 'privacy-refused')
+
+    def test_card_json_stays_under_the_size_limit_and_carries_no_private_field(self):
+        card = deliver.build_card(self.result)
+        size = len(deliver.card_json(card).encode('utf-8'))
+        self.assertLess(size, deliver.MAX_TEXT_BYTES)
+        self.assertGreater(size, 500)
+        for text in deliver.card_texts(card):
+            self.assertIsNone(deliver._FIELD_PATTERN.search(text))
+
+    def test_two_processes_without_receipts_send_one_card(self):
+        chat: list = []
+        first = FakeLark(chat=chat)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'a', runner=first)
+        self.assertEqual(record['status'], 'sent', record)
+        second = FakeLark(chat=chat)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=second)
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'already-delivered')
+        self.assertEqual(second.sends, [])
+        self.assertEqual(len(chat), 1, 'the same report must land in the group once')
+
+    def test_unknown_delivery_does_not_send_again(self):
+        chat: list = []
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'a',
+                                 runner=FakeLark(chat=chat, no_message_id=True))
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertEqual(record['reason'], 'send-unverified')
+        self.assertEqual(len(chat), 1, 'exactly one send, no automatic retry')
+        self.assertEqual(receipts(self.receipts / 'a'), [])
+
+        again = FakeLark(chat=chat)
+        record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=again)
+        self.assertEqual(record['status'], 'skipped', record)
+        self.assertEqual(record['reason'], 'already-delivered')
+        self.assertEqual(again.sends, [])
+        self.assertEqual(len(chat), 1)
 
 
 class EngineDeliveryTest(unittest.TestCase):
