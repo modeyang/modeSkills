@@ -4,6 +4,13 @@
 
 ## 未发布
 
+### sites — 同步 Kaze 浏览器站点画像（cls.cn、xueqiu.com）
+
+- **需求与实现**：用户要求把 Kaze 浏览器里各站点的 `site.md` 同步进本仓。Kaze 画像位于 `~/Library/Application Support/Kite/agent/workspace/*.site.md`，实测共 6 份：`cls`、`iwencai`、`robo`、x.com（两份同内容）、`xueqiu`。其中 `x.com`、`iwencai.com` 与仓内既有版逐字一致，`robo.datayes.com` 仓内为更晚整理的精简画像，均不改动；本次新增 `sites/cls.cn/site.md` 与 `sites/xueqiu.com/site.md`，按 `sites/README.md` 的 profile 结构（frontmatter + `## Overview` / `Page map` / `How to` / `Endpoints` / `Where the data is` / `Pitfalls`，逐行标注 `(✓ 2026-11-16)`）重写，保留全部端点、参数契约、签名算法与踩坑项。同步时按仓规脱敏：删除 Kaze 原文中的登录账号名，`Cookie` 示例里被替换为占位符的 cookie 名统一还原为公开的 `xq_a_token`，不写入任何令牌、账户 ID 或用户数据。`sites/README.md` 画像表补两行。
+- **验证**：`grep -rn "SECRET\|modeyangg" sites/` 无命中；两份新画像逐行对照 Kaze 原文核对端点与参数，未新增未经验证的事实（只做格式归并与同一事实的合并复述）。未运行站点实测，日期沿用 Kaze 原文的 2026-11-16 核验时间。
+- **限制**：`cls_telegraph.js` 脚本仍在 Kaze 工作区，未复制入仓；`xueqiu` 的免登录 token 引导只保留逻辑说明，不含可直接运行的凭据。Kaze 工作区里只有这 6 个站点画像，`tzzb.10jqka.com.cn` 早已单独入库且 Kaze 侧无新版本。
+- **交付文件**：`sites/cls.cn/site.md`、`sites/xueqiu.com/site.md`、`sites/iwencai.com/site.md`、`sites/robo.datayes.com/site.md`、`sites/x.com/site.md`、`sites/README.md`、`CHANGELOG.md`。
+
 ### agent-archive — 接入 Antigravity (`agy` CLI) 与 Gemini macOS app 采集
 
 - **需求与实现**：用户要求该技能在既有 MemHub / Pi / Codex / Workbuddy / Qoder / Grok Bot 之外，增加对 `agy`（Antigravity CLI）与 Gemini app 的对话内容收集。新增 `scripts/agent_archive/gemini_clients.py`，含两个适配器并复用既有 manifest / checksum / 脱敏管线。①`AntigravityAdapter`：默认根 `~/.gemini/antigravity-cli`（同一目录结构也适用于 `~/.gemini/antigravity`、`~/.gemini/antigravity-ide`），按 `conversations/*.db` 只读打开每个会话库，把 `steps.step_payload` 的 protobuf 按已知字段解码成记录——用户提问（field 19/2）、助手回复与思维过程（field 20/1、20/3）、助手工具调用（20/7）、工具执行步骤（body 4/2、4/3）、子代理消息（field 114/2/10/1）；时间取 body field 1（秒+纳秒），项目名取 `conversation_summaries.db` 的 `workspace_uris` 末级目录。无法解码或无时间戳的步骤计入 `unrecognized_steps` / `unassignable_timestamp_count` 并写入 `coverage.gaps`，上游改字段时表现为缺口而不是静默丢内容。②`GeminiAppAdapter`：默认根 `~/Library/Caches/com.google.GeminiMacOS`，`Gemini/*/ChatInfo2.store` 的正文列 `ZENCRYPTEDPROTOBYTES` 为密文（4 字节魔数 + nonce + 密文，本地无密钥），因此只统计落在当日窗口的会话数与消息数，**不导出任何记录**，并在 gaps 中明写「正文加密、仅统计元数据」。CLI 侧新增 `--native-root agy=PATH`、`--native-root gemini-app=PATH`，二者与既有默认根一起参与裸跑，且被排除在 JSONL walker 之外（顺带消掉此前把 grokbot 目录再扫一遍产生的重复 `native_grokbot` 行）；`writer.py` 的 native 覆盖表补充 `unrecognized_steps` / `unreadable_conversations` / `messages_in_window` / `encrypted_message_bodies` 等计数列。
