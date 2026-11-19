@@ -268,3 +268,158 @@ def recheck_anchors(quotes, risk_codes=None):
                              if row['auction_pct'] < 0 and row.get('thscode') in risk_codes),
                             key=order)[:2]]
     return anchors
+
+
+def sample_breadth(quotes, universe=None, observed_at=None):
+    """Observation pool sample breadth: up, down, flat, sample size vs denominator."""
+    up = sum(1 for q in quotes if _number(q.get('auction_pct')) and q['auction_pct'] > 0)
+    down = sum(1 for q in quotes if _number(q.get('auction_pct')) and q['auction_pct'] < 0)
+    flat = sum(1 for q in quotes if _number(q.get('auction_pct')) and q['auction_pct'] == 0)
+    total = up + down + flat
+    denom = len(universe) if universe else len(quotes)
+    coverage = f'{total}/{denom}' if denom else 'N/A'
+    return {
+        'up': up,
+        'down': down,
+        'flat': flat,
+        'total': total,
+        'denominator': denom,
+        'coverage': coverage,
+        'observed_at': observed_at or '未知',
+    }
+
+
+def derive_forecast(quotes, benchmark=None, optional_evidence=None, sector_groups=None,
+                    sentiment=None, universe=None, observed_at=None, anchors=None, **kwargs):
+    """Derive provisional market forecast or observation_only report."""
+    sb = sample_breadth(quotes, universe=universe, observed_at=observed_at)
+    opt = optional_evidence or {}
+    raw_breadth = opt.get('breadth') if isinstance(opt, dict) else None
+
+    if (isinstance(raw_breadth, dict)
+            and _number(raw_breadth.get('up'))
+            and _number(raw_breadth.get('down'))):
+        m_up = raw_breadth.get('up')
+        m_down = raw_breadth.get('down')
+        m_flat = raw_breadth.get('flat') if _number(raw_breadth.get('flat')) else 0
+        m_total = raw_breadth.get('total')
+        if not _number(m_total):
+            m_total = m_up + m_down + m_flat
+        m_denom = raw_breadth.get('denominator')
+        m_coverage = raw_breadth.get('coverage') or (f'{m_total}/{m_denom}' if m_denom else 'N/A')
+        m_obs = raw_breadth.get('observed_at') or '未知'
+        mb = {
+            'up': m_up,
+            'down': m_down,
+            'flat': m_flat,
+            'total': m_total,
+            'denominator': m_denom,
+            'coverage': m_coverage,
+            'observed_at': m_obs,
+        }
+    else:
+        mb = {
+            'up': None,
+            'down': None,
+            'flat': None,
+            'total': None,
+            'denominator': None,
+            'coverage': 'N/A',
+            'observed_at': None,
+        }
+
+    # Core evidence check: if full market breadth is missing/insufficient or sample is 0 -> observation_only
+    if mb['up'] is None or mb['down'] is None or sb['total'] == 0:
+        kind = 'observation_only'
+        statement = (f"暂定预判：全市场竞价宽度缺失（N/A），观察池样本（上涨 {sb['up']} / 下跌 {sb['down']}，"
+                     f"覆盖 {sb['coverage']}）仅作客观观察，待 09:35 连续竞价验证，不给方向结论。")
+        conditions = [
+            '09:35 观察全市场开盘成交额与领涨领跌分布',
+            '观察池高开与涨停价开盘标的能否守住竞价开盘价',
+        ]
+        support = [
+            '全市场宽度：N/A（来源时点：无，未取得全市场竞价宽度，不补 0，不得将样本宽度当全市场宽度）',
+            f"观察池样本宽度：上涨 {sb['up']} 只，下跌 {sb['down']} 只，平盘 {sb['flat']} 只（分母 {sb['denominator']}，覆盖率 {sb['coverage']}，来源时点 {sb['observed_at']}）",
+        ]
+        counter = [
+            '全市场宽度数据 N/A，无法评估全市场广度支持',
+            '观察池样本数量有限，不得将样本宽度视为全市场或行业板块宽度',
+        ]
+        recheck_0935 = [
+            '09:35 复核：全市场开盘放量情况与多空力量分布',
+            '09:35 复核：观察池重点标的是否出现开盘跳水或未匹配卖单增加',
+        ]
+    else:
+        kind = 'provisional_forecast'
+        m_up = mb['up']
+        m_down = mb['down']
+        m_cov = mb['coverage']
+        if m_up > m_down:
+            statement = (f"暂定预判：全市场竞价涨多跌少（上涨 {m_up} / 下跌 {m_down}，覆盖 {m_cov}），"
+                         f"若 09:35 领涨板块守住开盘价且承接量能放大，早盘开局多头占优；反之若高开回补则转入震荡。")
+            conditions = [
+                '关键条件1：09:35 观察核心权重与竞价领涨标的是否守住开盘价',
+                '关键条件2：开盘 5 分钟成交量能有效放大，承接资金未见明显衰竭',
+            ]
+            support = [
+                f"全市场宽度：上涨 {m_up} 只，下跌 {m_down} 只，平盘 {mb['flat']} 只（分母 {mb['denominator']}，覆盖率 {m_cov}，来源时点 {mb['observed_at']}）",
+                f"观察池样本宽度：上涨 {sb['up']} 只，下跌 {sb['down']} 只，平盘 {sb['flat']} 只（分母 {sb['denominator']}，覆盖率 {sb['coverage']}，来源时点 {sb['observed_at']}）",
+            ]
+            counter = [
+                f"全市场仍有下跌 {m_down} 只，防范局部冲高回落与分化风险",
+                '若 09:35 领涨标的开盘缺口快速被回补或转绿，则多头占优预判失效',
+            ]
+            recheck_0935 = [
+                '09:35 复核：全市场涨跌家数比是否维持在 1.0 以上',
+                '09:35 复核：观察池高开个股承接量能与封单持续性',
+            ]
+        elif m_down > m_up:
+            statement = (f"暂定预判：全市场竞价跌多涨少（上涨 {m_up} / 下跌 {m_down}，覆盖 {m_cov}），"
+                         f"若 09:35 跌幅未能收窄且低开承接乏力，早盘空头占优；反之若快速反弹回升则转入震荡。")
+            conditions = [
+                '关键条件1：09:35 观察低开个股是否有主动买盘入场承接',
+                '关键条件2：观察下跌标的是否出现恐慌性抛压扩散',
+            ]
+            support = [
+                f"全市场宽度：下跌 {m_down} 只，上涨 {m_up} 只，平盘 {mb['flat']} 只（分母 {mb['denominator']}，覆盖率 {m_cov}，来源时点 {mb['observed_at']}）",
+                f"观察池样本宽度：下跌 {sb['down']} 只，上涨 {sb['up']} 只，平盘 {sb['flat']} 只（分母 {sb['denominator']}，覆盖率 {sb['coverage']}，来源时点 {sb['observed_at']}）",
+            ]
+            counter = [
+                f"全市场仍有上涨 {m_up} 只，局部结构性机会可能逆势活跃",
+                '若 09:35 权重股带动指数快速翻红，则空头占优预判失效',
+            ]
+            recheck_0935 = [
+                '09:35 复核：全市场跌幅超 3% 家数是否收窄',
+                '09:35 复核：低开标的是否跌破关键支撑位',
+            ]
+        else:
+            statement = (f"暂定预判：全市场竞价涨跌均衡（上涨 {m_up} / 下跌 {m_down}，覆盖 {m_cov}），"
+                         f"多空势均力敌，早盘开局方向待连续竞价确认。")
+            conditions = [
+                '关键条件1：09:35 观察开盘后率先放量拉升的主线板块',
+                '关键条件2：观察涨跌家数比在开盘 5 分钟内的倾斜方向',
+            ]
+            support = [
+                f"全市场宽度：上涨 {m_up} 只，下跌 {m_down} 只，平盘 {mb['flat']} 只（分母 {mb['denominator']}，覆盖率 {m_cov}，来源时点 {mb['observed_at']}）",
+                f"观察池样本宽度：上涨 {sb['up']} 只，下跌 {sb['down']} 只，平盘 {sb['flat']} 只（分母 {sb['denominator']}，覆盖率 {sb['coverage']}，来源时点 {sb['observed_at']}）",
+            ]
+            counter = [
+                '多空势均力敌，早盘震荡分化概率高',
+                '若 09:35 仍无明确主线放量，盘面易陷入无序轮动',
+            ]
+            recheck_0935 = [
+                '09:35 复核：开盘 5 分钟领涨板块是否具有板块效应',
+                '09:35 复核：观察池核心标的方向选择',
+            ]
+
+    return {
+        'kind': kind,
+        'statement': statement,
+        'conditions': conditions,
+        'support': support,
+        'counter': counter,
+        'recheck_0935': recheck_0935,
+        'sample_breadth': sb,
+        'market_breadth': mb,
+    }
+
