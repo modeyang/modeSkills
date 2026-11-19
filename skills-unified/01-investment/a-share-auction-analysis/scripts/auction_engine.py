@@ -12,6 +12,7 @@ from pathlib import Path
 
 import datasource
 import deliver
+import evidence
 import holdings
 import metrics
 import premarket
@@ -125,9 +126,12 @@ def background(function, *args):
     return future
 
 
-def fetch_inputs(source, codes, calendar, today):
-    """Two independent reads; run them together to stay inside the 1.5s CLI budget."""
+def fetch_inputs(source, codes, calendar, today, pre_benchmark=None):
+    """Fetch inputs; prioritizes premarket benchmark and falls back to concurrent read."""
     prior = prior_trading_day(calendar, today)
+    if pre_benchmark is not None:
+        snapshot = source.auction_final(codes)
+        return snapshot, (pre_benchmark, []), prior
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         snapshot = pool.submit(source.auction_final, codes)
         benchmark = pool.submit(load_benchmark, source, prior)
@@ -220,10 +224,13 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
                'source': 'fixture' if args.fixture else 'hithink-finance'}
 
     today = source.today()
-    handoff_gaps = premarket.load(today.isoformat())['gaps']
-    # The ladder window needs no gate input, so it is read alongside the trading-day gate;
-    # that overlap is what keeps the three upstream reads inside the 1.5s budget.
-    ladder_read = background(load_ladder, source)
+    handoff = premarket.load(today.isoformat())
+    handoff_gaps = handoff.get('gaps', [])
+    pre_benchmark = handoff.get('benchmark')
+    pre_ladder = handoff.get('ladder')
+
+    # Ladder is read in background alongside the trading-day gate only if not already pre-fetched.
+    ladder_read = None if pre_ladder is not None else background(load_ladder, source)
     try:
         calendar = source.trading_calendar()
     except datasource.SourceError as exc:
@@ -253,6 +260,18 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         extra = [entry['thscode'] for entry in note_inputs[0]
                  if entry['thscode'] not in codes]
         codes = codes + extra
+
+    # Single-batch deduplication and CAP truncation
+    truncation_gaps = []
+    deduped_codes = list(dict.fromkeys(codes))
+    if len(deduped_codes) > universe.CAP:
+        truncation_gaps.append(
+            f'截断 {len(deduped_codes) - universe.CAP} 只（上限 {universe.CAP} 只）：'
+            f'去重后 {len(deduped_codes)} 只，按输入优先序保留前 {universe.CAP} 只'
+        )
+        codes = deduped_codes[:universe.CAP]
+    else:
+        codes = deduped_codes
     request['codes'] = codes
 
     out_dir = Path(args.out_dir) if args.out_dir else SKILL_DIR / 'user-data' / today.isoformat()
@@ -263,12 +282,16 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
 
     try:
         snapshot, (benchmark, benchmark_gaps), prior = fetch_inputs(
-            source, codes, calendar, today)
+            source, codes, calendar, today, pre_benchmark=pre_benchmark)
     except datasource.InputError as exc:
         return failure('universe-unavailable', str(exc), EXIT_UNIVERSE)
     except datasource.SourceError as exc:
         return failure('upstream-unavailable', str(exc), EXIT_UPSTREAM)
-    ladder, ladder_gaps = prior_ladder(prior, *ladder_read.result())
+
+    if pre_ladder is not None:
+        ladder, ladder_gaps = pre_ladder, []
+    else:
+        ladder, ladder_gaps = prior_ladder(prior, *ladder_read.result())
 
     if benchmark is not None and ladder is not None:
         # Extends the existing context block instead of inventing a parallel one.
@@ -295,9 +318,20 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     note = (holdings.analyze(today.isoformat(), snapshot['items'], assembled,
                              preloaded=note_inputs)
             if assembled is not None else {})
+
+    elapsed_so_far = time.monotonic() - started
+    remaining_budget = max(0.0, (BUDGET_MS / 1000.0) - elapsed_so_far)
+    opt_evidence, opt_gaps = evidence.collect_optional_evidence(
+        source, remaining_timeout=remaining_budget
+    )
+
     result = build_result(today, snapshot, codes, request, assembled, note,
                           benchmark, benchmark_gaps, run_started_at=started_at)
+    if opt_evidence:
+        result['optional_evidence'] = opt_evidence
+    result['gaps'].extend(truncation_gaps)
     result['gaps'].extend(handoff_gaps)
+    result['gaps'].extend(opt_gaps)
     result['delivery'] = deliver.disabled_record()
     result['timing'] = budget(started)
     # Readiness is a separate clock: a run that started in time but only became
