@@ -181,6 +181,9 @@ def from_watchlist(target, assembled=None):
         'target_trade_date': _scalar(source.get('target_trade_date')),
         'matched': _scalar(source.get('matched')),
         'positions': len(entries),
+        # 观察池声明的版本时点就是这条持仓腿的来源/发布时点（不冒充实时）。
+        'source_time': _scalar(source.get('version_time')),
+        'published_at': _scalar(source.get('version_time')),
     }
     return entries, evidence
 

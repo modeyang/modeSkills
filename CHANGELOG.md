@@ -1,5 +1,12 @@
 ## Unreleased
 
+### feat(a-share-auction-analysis): 持仓多维竞价与观察池、指数首报优化（#148）
+- 需求：#148 规格要求首报卡片先给市场背景与持仓风险，指数简明且分口径、持仓逐只给多维竞价事实、观察池按用途呈现，缺数明确 `N/A`，完整证据留在底稿。
+- 实现：`datasource` 新增 `index snapshot` 裁剪腿（`level/reference_close/pct`，禁止连续竞价字段）；`metrics` 新增 `indices_context`、`threshold_distance`、`watchlist_groups`、共用 `units` 只读核验；`holdings` 输出逐只 `items`、来源/发布时点与 `mismatch`；`universe` 只在 watchlist 显式提供时读取 `threshold/direction/condition`，不解析自由文本；`render` 卡片重排为预判 → 指数 → 持仓 → 观察池 → 09:35 复核点 → 缺口，底稿保留全部明细，卡片对绝对路径脱敏并给详情入口说明；契约升至 2.3（`schema_version` 仍 2，全部为向后兼容新键）。
+- 验证：技能离线单测 219 项全绿；新增 2026-11-20 已授权竞价/指数快照离线回放（`tests/fixtures/replay_20261120/`）断言产物、卡片与缺口一致；`render.py --validate` 对 2.2 旧产物仍通过。
+- 限制：真实交易日 09:26 网络延迟与飞书真实群渲染未实测；`auction_yesterday_ratio_pct` 缺供应商口径证据，保持 `N/A`；指数观测时间依赖供应商声明，未声明时仍为未知。
+- 交付：关闭 #149–#153，关联 #148；改动集中在 `skills-unified/01-investment/a-share-auction-analysis/{scripts,tests,SKILL.md,OUTPUT_CONTRACT.md,CHANGELOG.md}`。
+
 ## Unreleased
 
 ### fix(a-share-auction-analysis): 投递截止/并发、预算降级、盘前交接消费与观察池发布证据（PR #147 审查修复）
