@@ -291,6 +291,28 @@ def _validate_universe(universe, errors):
         roles = row.get('source_roles')
         if not isinstance(roles, list) or not roles or not all(_is_text(role) for role in roles):
             errors.append(f'universe[{index}].source_roles 必须是非空字符串数组')
+        for key in ('direction', 'declared_role', 'condition_text', 'invalidation_text'):
+            if row.get(key) is not None and not isinstance(row.get(key), str):
+                errors.append(f'universe[{index}].{key} 必须是字符串或 null')
+        if 'threshold' in row:
+            _validate_threshold(row.get('threshold'), index, errors)
+
+
+def _validate_threshold(value, index, errors):
+    """2.3 结构化冻结阈值：只允许 close_price + >=/<= + 数值 + close 窗口。"""
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        errors.append(f'universe[{index}].threshold 必须是对象或 null')
+        return
+    if value.get('metric') != 'close_price':
+        errors.append(f"universe[{index}].threshold.metric 必须是 'close_price'")
+    if value.get('op') not in ('>=', '<='):
+        errors.append(f"universe[{index}].threshold.op 必须是 '>=' 或 '<='")
+    if value.get('window') != 'close':
+        errors.append(f"universe[{index}].threshold.window 必须是 'close'")
+    if not _is_number(value.get('value')):
+        errors.append(f'universe[{index}].threshold.value 必须是数值')
 
 
 def _validate_quotes(quotes, errors):
@@ -549,9 +571,10 @@ def _validate_indices(indices, errors):
         if not isinstance(item, dict):
             errors.append(f'indices.items[{index}] 必须是对象')
             continue
-        for key in ('thscode', 'name'):
-            if not _is_text(item.get(key)):
-                errors.append(f'indices.items[{index}].{key} 必须是非空字符串')
+        if not _is_text(item.get('thscode')):
+            errors.append(f'indices.items[{index}].thscode 必须是非空字符串')
+        if item.get('name') is not None and not isinstance(item.get('name'), str):
+            errors.append(f'indices.items[{index}].name 必须是字符串或 null')
         for key in ('level', 'reference_close', 'pct'):
             if key not in item:
                 errors.append(f'indices.items[{index}] 缺少 {key}')
@@ -1182,6 +1205,9 @@ def _message_indices(indices):
     for item in indices.get('items') or []:
         lines.append(f"{item.get('name') or 'N/A'} {_num(item.get('level'))}，"
                      f"对前收 {_num(item.get('pct'))}%")
+    lines.append(f"来源：{indices.get('source') or 'N/A'}；响应组装 "
+                 f"{_clock_text(indices.get('assembled_at'))}；市场观测 "
+                 f"{_clock_text(indices.get('observed_at'))}")
     lines.append(f"口径：{indices.get('caliber') or 'N/A'}")
     return lines
 

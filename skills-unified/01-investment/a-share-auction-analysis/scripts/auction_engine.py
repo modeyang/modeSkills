@@ -197,8 +197,10 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
     sector_groups, sector_gaps = metrics.sector_groups(quotes, grouping)
     risk_codes = {row['thscode'] for row in entries if 'risk' in row['source_roles']}
     notes = holdings_note or {}
-    # A fallback that answered is not a report-level gap; reader failures stay in the note.
-    holdings_gaps = [] if notes.get('source') else (notes.get('gaps') or [])
+    # 读取器回退成功不算报告级缺口（'持仓腿 …' 前缀留在 note），但口径与不一致缺口必须进报告。
+    holdings_gaps = [gap for gap in notes.get('gaps') or []
+                     if not gap.startswith('持仓腿')] if notes.get('source') \
+        else list(notes.get('gaps') or [])
     gaps = gaps + sector_gaps + list(benchmark_gaps) + holdings_gaps
     cause = render.degraded_cause(observed_at, assembled_at, run_started_at, ready_at)
     return {

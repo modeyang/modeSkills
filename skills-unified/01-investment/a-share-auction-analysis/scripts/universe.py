@@ -223,17 +223,22 @@ def assemble(data, gaps):
                 entry = entries[thscode] = {'ticker': ticker, 'name': None,
                                             'thscode': thscode, 'source_roles': []}
             item = item if isinstance(item, dict) else {}
-            entry['direction'] = direction if isinstance(direction, str) else None
-            entry['declared_role'] = role if isinstance(role, str) else None
-            entry['condition_text'] = (item.get('condition')
-                                       if isinstance(item.get('condition'), str) else None)
-            entry['invalidation_text'] = (item.get('invalidation')
-                                          if isinstance(item.get('invalidation'), str) else None)
-            entry['threshold'] = threshold(item, gaps)
-            entry['name'] = entry['name'] or name
-            if entry.get('condition_text') is None and isinstance(item, dict) \
-                    and isinstance(item.get('condition'), str):
+            for field in ('direction', 'declared_role', 'condition_text', 'invalidation_text'):
+                entry.setdefault(field, None)
+            # 后续用途只会补齐它自己声明的字段，绝不把前面的声明覆盖成 None。
+            if isinstance(direction, str) and direction.strip():
+                entry['direction'] = entry['direction'] or direction
+            if isinstance(role, str) and role.strip():
+                entry['declared_role'] = entry['declared_role'] or role
+            if isinstance(item.get('condition'), str) and not entry['condition_text']:
                 entry['condition_text'] = item['condition']
+            if isinstance(item.get('invalidation'), str) and not entry['invalidation_text']:
+                entry['invalidation_text'] = item['invalidation']
+            declared = threshold(item, gaps)
+            if declared is not None and entry.get('threshold') is None:
+                entry['threshold'] = declared
+            entry.setdefault('threshold', None)
+            entry['name'] = entry['name'] or name
             if purpose not in entry['source_roles']:
                 entry['source_roles'].append(purpose)
             _record_grouping(grouping, thscode, direction, role, gaps)

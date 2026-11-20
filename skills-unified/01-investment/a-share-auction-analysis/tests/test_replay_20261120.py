@@ -3,6 +3,7 @@
 fixture 来自 ~/.investrag/assets/.../2026-11-20/raw/ 的竞价终态与指数快照，
 观察池为脱敏重放样本（无账户字段、无数量/成本/市值）。
 """
+import copy
 import importlib
 import json
 import os
@@ -75,11 +76,25 @@ class ReplayTest(unittest.TestCase):
         self.assertAlmostEqual(threshold['distance_abs'], -0.17, places=4)
         self.assertEqual(threshold['status'], 'pending_close')
 
+    def test_two_two_artifact_still_validates_without_the_new_keys(self):
+        legacy = copy.deepcopy(self.payload)
+        for key in ('indices', 'watchlist_groups', 'direction_entries'):
+            legacy.pop(key, None)
+        legacy['holdings_note'].pop('items', None)
+        legacy['holdings_note'].pop('mismatch', None)
+        self.assertEqual(render.validate_auction(legacy), [])
+
     def test_direction_entry_is_a_gap_not_a_stock(self):
         self.assertEqual(self.payload['direction_entries'],
                          [{'purpose': 'core_candidates', 'label': '白酒'}])
         self.assertTrue(any('方向级条目' in gap and '白酒' in gap
                             for gap in self.payload['gaps']))
+
+    def test_holdings_caliber_gap_reaches_the_report_and_the_card(self):
+        self.assertTrue(any('相对昨日指标口径未核实' in gap
+                            for gap in self.payload['gaps']))
+        card = deliver.build_card(self.payload)
+        self.assertIn('相对昨日指标口径未核实', '\n'.join(deliver.card_texts(card)))
 
     def test_card_matches_artifact_and_hides_private_or_local_paths(self):
         card = deliver.build_card(self.payload)
