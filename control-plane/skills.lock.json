@@ -1,5 +1,5 @@
 {
-  "hash": "6c20a0d1adfe18a372f86fad7b9b5de97115233a581c23136260d903f99f6673",
+  "hash": "72db364cd8531864d105efb227e0623e831fe33e0fa0424440f18aa0f92edebd",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "f4c0d179466bba861c285d4d08a4ba4ca9b8c43dc7afa2111f964350b44f705e",
+      "hash": "22f79e37861d1d8f67a71b7eab4b72f0ed6d7b08312ae5dcdda93707244534ec",
       "selected_count": 9,
       "skills": [
         {
@@ -122,18 +122,18 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a",
+          "hash": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543",
           "id": "mode/a-share-auction-analysis",
           "install_name": "a-share-auction-analysis",
           "path": "skills-unified/01-investment/a-share-auction-analysis",
           "token_estimate": 328,
-          "tree_sha256": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a"
+          "tree_sha256": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543"
         }
       ],
       "total_tokens": 7458
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "9ad84ed5ba0708a344aaa2dd990c8a6c71ce3e487c41d388840ff3be165232ce",
+      "hash": "86d7819e7897a6afdbb617e9e7e00c3005e8d33670396fc974504b934b61f9ca",
       "selected_count": 10,
       "skills": [
         {
@@ -219,12 +219,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a",
+          "hash": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543",
           "id": "mode/a-share-auction-analysis",
           "install_name": "a-share-auction-analysis",
           "path": "skills-unified/01-investment/a-share-auction-analysis",
           "token_estimate": 328,
-          "tree_sha256": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a"
+          "tree_sha256": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543"
         },
         {
           "active_core": false,
@@ -240,7 +240,7 @@
       "total_tokens": 8000
     },
     "project/modeskills": {
-      "hash": "9109d7a3f16ed6e9b8e4c9c2c09de7a8e85b5232a4181b21a515c308da216a5f",
+      "hash": "d4cdcba641ac95f442f165153c0d913c83993fdfa38dd1d2a6fa808f128c07a3",
       "selected_count": 7,
       "skills": [
         {
@@ -296,12 +296,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a",
+          "hash": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543",
           "id": "mode/a-share-auction-analysis",
           "install_name": "a-share-auction-analysis",
           "path": "skills-unified/01-investment/a-share-auction-analysis",
           "token_estimate": 328,
-          "tree_sha256": "1736ddfc2ae3476d6be2c2ce0b75f21aa98de95d25ba4bcc2ba89ec05c794c3a"
+          "tree_sha256": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543"
         },
         {
           "active_core": false,
@@ -317,6 +317,6 @@
       "total_tokens": 7451
     }
   },
-  "registry_hash": "3f75d8153d2bcc02ca507509d153bcdca0e01e3e8ddc008b5db66d7e9e2ec547",
+  "registry_hash": "755a365be74c1df762b4e85b9da0e397b73a64c712cf7803752d9aa70f5672ac",
   "version": 1
 }
