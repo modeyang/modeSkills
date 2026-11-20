@@ -20,6 +20,26 @@ AUCTION_FIELDS = (
 )
 # Ladder entries carry no prices; only these fields are meaningful to the baseline.
 LADDER_FIELDS = ('thscode', 'ticker', 'name', 'board_num', 'seal_nextday', 'sign_level')
+# 主要指数（上证 + 科技成长代表 + 中小盘代表）。指数没有集合竞价撮合价，
+# `index snapshot` 给的是响应时刻的点位与前收，只能作为参考，不能当竞价成交价。
+DEFAULT_INDICES = (('000001.SH', '上证指数'), ('399006.SZ', '创业板指'),
+                   ('000905.SH', '中证500'))
+# Vendor names differ across domains; map them to contract names at the boundary.
+INDEX_RENAMES = {'last_price': 'level', 'prev_price': 'reference_close',
+                 'price_change_ratio_pct': 'pct'}
+INDEX_FIELDS = ('thscode', 'ticker', 'level', 'reference_close', 'pct')
+
+
+def sanitize_indices(envelope):
+    """index snapshot -> {timestamp, item[]} with contract names and no session fields."""
+    data = envelope.get('data') or {}
+    items = []
+    for item in data.get('item') or []:
+        if not isinstance(item, dict):
+            continue
+        renamed = {INDEX_RENAMES.get(key, key): item.get(key) for key in item}
+        items.append({field: renamed[field] for field in INDEX_FIELDS if field in renamed})
+    return {'timestamp': data.get('timestamp'), 'item': items}
 
 
 def sanitize_ladder(envelope):
@@ -120,6 +140,11 @@ class HithinkSource:
     def limit_up_ladder(self):
         return sanitize_ladder(self._call(['special', 'limit-up-ladder', '--format', 'json']))
 
+    def auction_indices(self):
+        codes = ','.join(code for code, _ in DEFAULT_INDICES)
+        return sanitize_indices(self._call(['index', 'snapshot', '--thscodes', codes,
+                                            '--format', 'json']))
+
 
 class FixtureSource:
     """Replays recorded responses; never touches the network."""
@@ -156,3 +181,7 @@ class FixtureSource:
     def limit_up_ladder(self):
         # No recorded ladder is a gap, not a zero baseline.
         return sanitize_ladder(self._load('limit-up-ladder.json'))
+
+    def auction_indices(self):
+        # A recording without the optional index leg is a gap, never a zero.
+        return sanitize_indices(self._load('index-snapshot.json'))

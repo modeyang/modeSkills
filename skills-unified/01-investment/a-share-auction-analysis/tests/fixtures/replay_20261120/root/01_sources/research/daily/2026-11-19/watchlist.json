@@ -1,0 +1,66 @@
+{
+ "schema": "watchlist-daily/0.2-replay",
+ "target_trade_date": "2026-11-20",
+ "as_of_date": "2026-11-19",
+ "published_at": "2026-11-19T20:30:00+08:00",
+ "created_at": "2026-11-19T20:00:00+08:00",
+ "holdings": {
+  "status": "partial",
+  "deidentified_security_ids": [
+   "603186.SH",
+   "002396.SZ",
+   "300209.SZ"
+  ]
+ },
+ "core_candidates": {
+  "items": [
+   {
+    "code": "603186.SH",
+    "name": "华正新材",
+    "direction": "PCB与覆铜板",
+    "role": "portfolio_holding",
+    "condition": "2026-11-20 收盘 ≥ 116.97 → 维持反弹观察",
+    "invalidation": "收盘 < 116.97",
+    "threshold": {
+     "metric": "close_price",
+     "op": ">=",
+     "value": 116.97,
+     "window": "close",
+     "source": "watchlist"
+    }
+   },
+   {
+    "code": "sector-白酒",
+    "direction": "白酒",
+    "role": "sector_check"
+   }
+  ]
+ },
+ "bellwether": {
+  "items": [
+   {
+    "code": "603030.SH",
+    "name": "全筑股份",
+    "direction": "建筑装饰",
+    "role": "连板高度"
+   },
+   {
+    "code": "002771.SZ",
+    "name": "真视通",
+    "direction": "算力租赁",
+    "role": "连板高度"
+   }
+  ]
+ },
+ "risk": {
+  "items": [
+   {
+    "code": "605255.SH",
+    "name": "天普股份",
+    "direction": "汽车零部件",
+    "role": "高位补跌",
+    "invalidation": "跌停延续则记风险兑现"
+   }
+  ]
+ }
+}

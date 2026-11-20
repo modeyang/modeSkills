@@ -364,10 +364,16 @@ class EarlierDayRuleTest(unittest.TestCase):
         self.assertEqual(grouping['roles']['002578.SZ'], ['连板高度板', '高位背离'])
         self.assertEqual(grouping['roles']['601595.SH'], ['sentiment_leader'])
 
-    def test_direction_is_not_added_to_universe_rows(self):
+    def test_universe_rows_carry_only_declared_freeze_fields(self):
+        # 2.3 起 universe 行带上声明过的方向/条件/阈值，仍然不猜测未声明的字段。
         assembled = universe.from_watchlist(TARGET_DAY, base=WATCHLIST_METRICS)
+        expected = ['condition_text', 'declared_role', 'direction', 'invalidation_text',
+                    'name', 'source_roles', 'threshold', 'thscode', 'ticker']
         for row in assembled['universe']:
-            self.assertEqual(sorted(row), ['name', 'source_roles', 'thscode', 'ticker'])
+            self.assertEqual(sorted(row), expected)
+            declared = assembled['grouping']['directions'].get(row['thscode'])
+            self.assertEqual(row['direction'], declared)
+            self.assertIsNone(row['threshold'], '未声明的阈值必须为 None，不解析自由文本')
 
     def test_conflicting_directions_keep_the_first_and_record_a_gap(self):
         with tempfile.TemporaryDirectory() as root:
@@ -441,14 +447,13 @@ class EngineMetricsTest(unittest.TestCase):
             self.assertEqual(ladder['max_board_num'], 7)
             self.assertEqual(ladder['tier_counts']['two_board'], 15)
             self.assertEqual(ladder['continuation']['rate'], 0.35)
-            # The baseline is rendered in the 前一日基准 section and in the Feishu body.
+            # #152：前一日基准明细只留在底稿，飞书卡片不再重复。
             markdown = render.render_markdown(payload)
             message = render.render_message(payload)
             self.assertIn('连板高度：7 板', markdown)
-            self.assertIn('连板高度 7 板', message)
-            for text in (markdown, message):
-                self.assertIn('0.35', text)
-                self.assertNotIn('未取得前一日梯队', text)
+            self.assertIn('0.35', markdown)
+            self.assertNotIn('未取得前一日梯队', markdown)
+            self.assertNotIn('连板高度', message)
 
             self.assertEqual([(row['kind'], row['thscode']) for row in payload['recheck_anchors']],
                              [('limit_up_price_open', '600715.SH'),

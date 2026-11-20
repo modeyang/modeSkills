@@ -19,7 +19,7 @@ TRADING_DAY = FIXTURES / 'trading_day'
 RECORDED_DAY = '2026-11-11'
 DAILY = Path('01_sources/research/daily')
 NOTE_KEYS = ['source', 'coverage', 'codes', 'freshness', 'distribution',
-             'missing_quotes', 'gaps']
+             'missing_quotes', 'items', 'gaps']
 
 sys.path.insert(0, str(SKILL / 'scripts'))
 datasource: Any = importlib.import_module('datasource')

@@ -197,8 +197,10 @@ def build_result(today, snapshot, codes, request, assembled=None, holdings_note=
     sector_groups, sector_gaps = metrics.sector_groups(quotes, grouping)
     risk_codes = {row['thscode'] for row in entries if 'risk' in row['source_roles']}
     notes = holdings_note or {}
-    # A fallback that answered is not a report-level gap; reader failures stay in the note.
-    holdings_gaps = [] if notes.get('source') else (notes.get('gaps') or [])
+    # 读取器回退成功不算报告级缺口（'持仓腿 …' 前缀留在 note），但口径与不一致缺口必须进报告。
+    holdings_gaps = [gap for gap in notes.get('gaps') or []
+                     if not gap.startswith('持仓腿')] if notes.get('source') \
+        else list(notes.get('gaps') or [])
     gaps = gaps + sector_gaps + list(benchmark_gaps) + holdings_gaps
     cause = render.degraded_cause(observed_at, assembled_at, run_started_at, ready_at)
     return {
@@ -412,6 +414,16 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     result['gaps'].extend(truncation_gaps)
     result['gaps'].extend(handoff_gaps)
     result['gaps'].extend(opt_gaps)
+    # 指数只是参考：取不到就写缺口与 N/A，不影响核心产物与退出码。
+    indices = metrics.indices_context(
+        (opt_evidence or {}).get('indices') if isinstance(opt_evidence, dict) else None)
+    result['indices'] = indices
+    result['gaps'].extend(indices['gaps'])
+    if assembled is not None:
+        # 观察池按冻结用途分组；方向级条目已由 universe 记缺口，不在这里猜个股。
+        result['watchlist_groups'] = metrics.watchlist_groups(result['universe'],
+                                                              result['quotes'])
+        result['direction_entries'] = assembled.get('direction_entries') or []
     result['delivery'] = deliver.disabled_record()
     rendered_at = stage_ms(started)
     result['timing'] = budget(started, {'fetch_ms': fetched_at,
