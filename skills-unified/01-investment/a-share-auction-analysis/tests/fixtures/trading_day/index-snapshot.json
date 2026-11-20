@@ -1,0 +1,5 @@
+{"ok": true, "command": "index.snapshot", "data": {"item": [
+ {"thscode": "000001.SH", "ticker": "1A0001", "last_price": 3527.3, "price_change": -50.32, "price_change_ratio_pct": -1.406522, "open_price": 3527.3, "high_price": 3527.3, "low_price": 3527.3, "prev_price": 3577.62},
+ {"thscode": "399006.SZ", "ticker": "399006", "last_price": 2244.062, "price_change": -49.2796, "price_change_ratio_pct": -2.148812, "open_price": 2244.062, "high_price": 2244.062, "low_price": 2244.062, "prev_price": 2293.3416},
+ {"thscode": "000905.SH", "ticker": "1B0905", "last_price": 6146.79, "price_change": -105.17, "price_change_ratio_pct": -1.6822, "open_price": 6146.79, "high_price": 6146.79, "low_price": 6146.79, "prev_price": 6251.96}
+], "timestamp": 1795138043000, "total": 3}}

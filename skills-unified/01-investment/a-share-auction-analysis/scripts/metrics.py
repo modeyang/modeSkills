@@ -5,8 +5,11 @@ auction-stage fields are read, and all bucket edges live in this module.
 Thresholds are descriptive, never calibrated or validated; anything that reads like
 a judgement is free text for a human to verify.
 """
+import datetime as dt
 import statistics
 from collections import Counter
+
+import datasource
 
 LIMIT_UP_PRICE_PCT = 9.9
 VOLUME_RATIO_EDGES = ((2.0, '>=2'), (1.0, '1-2'), (0.5, '0.5-1'))
@@ -20,6 +23,9 @@ LADDER_TIERS = ('seven_over', 'six_board', 'five_board', 'four_board', 'three_bo
 LADDER_FIELDS = ('thscode', 'name', 'board_num', 'seal_nextday')
 THRESHOLD_NOTE = ('涨停价开盘按 auction_pct >= 9.9 近似（未区分 ST/科创/创业/北交所涨跌幅限制）；'
                   '开平与量比分档均为描述性阈值，未校准、未回测，仅作人工核验线索')
+INDEX_SOURCE = 'hithink-finance index snapshot（index snapshot）'
+INDEX_CALIBER = ('指数没有集合竞价撮合价：点位是响应时刻的指数参考值，'
+                 '变动为对前收之比，不等于竞价成交价或开盘后涨跌幅')
 BENCHMARK_NOTE = '前一日竞价基准，仅作对照；不参与分档阈值，也不作为当日强度结论'
 LADDER_NOTE = ('前一日涨停梯队，仅作对照；连板高度取梯队内最高 board_num，延续率为 '
                'seal_nextday 为 true 的占比（首板/连板延续的近似代理），未校准、未回测')
@@ -27,6 +33,12 @@ LADDER_NOTE = ('前一日涨停梯队，仅作对照；连板高度取梯队内�
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _sum_numbers(values):
+    """Sum only real numbers; nulls never become 0."""
+    return sum(float(value) for value in values
+               if isinstance(value, (int, float)) and not isinstance(value, bool))
 
 
 def pct_bucket(value):
@@ -161,6 +173,53 @@ def sector_groups(quotes, grouping=None):
         gaps.append(f'{len(buckets[UNCLASSIFIED]["quotes"])} 只无 watchlist direction，'
                     f'归入 {UNCLASSIFIED}（不按名称或行情猜测板块/题材）')
     return groups, gaps
+
+
+def indices_context(raw, wanted=None):
+    """主要指数参考块：点位/对前收之比，指数没有竞价撮合价。
+
+    `observed_at` 只在供应商显式给出时才有值；`timestamp` 只是响应组装时刻，
+    因此这里默认 `null`，绝不用组装时间冒充观测时间。缺点位写缺口，不补 0。
+    """
+    wanted = wanted or datasource.DEFAULT_INDICES
+    if raw is None:
+        return {'role': 'context_only', 'source': INDEX_SOURCE, 'assembled_at': None,
+                'observed_at': None, 'caliber': INDEX_CALIBER,
+                'items': [{'thscode': code, 'name': name, 'level': None,
+                           'reference_close': None, 'pct': None} for code, name in wanted],
+                'gaps': ['指数缺口: 未取得指数快照，保持 N/A（不补 0）']}
+    raw = raw if isinstance(raw, dict) else {}
+    by_code = {item.get('thscode'): item for item in raw.get('item') or []
+               if isinstance(item, dict)}
+    assembled = raw.get('timestamp')
+    assembled_at = (dt.datetime.fromtimestamp(assembled / 1000, datasource.SHANGHAI).isoformat()
+                    if isinstance(assembled, (int, float)) and not isinstance(assembled, bool)
+                    and assembled > 0 else None)
+    items = []
+    gaps = []
+    if assembled_at is None:
+        gaps.append('指数缺口: 快照缺少 timestamp，响应组装时间未知（不补 0）')
+    for thscode, name in wanted:
+        item = by_code.get(thscode)
+        level = item.get('level') if item else None
+        reference = item.get('reference_close') if item else None
+        pct = item.get('pct') if item else None
+        if (not isinstance(level, (int, float)) or isinstance(level, bool)
+                or not isinstance(reference, (int, float)) or isinstance(reference, bool)
+                or reference == 0):
+            gaps.append(f'指数缺口: {name}({thscode}) 未取得可用点位或前收，保持 N/A')
+            items.append({'thscode': thscode, 'name': name, 'level': None,
+                          'reference_close': None, 'pct': None})
+            continue
+        if not _number(pct):
+            pct = round((level - reference) / reference * 100, 4)
+            gaps.append(f'指数缺口: {name}({thscode}) 未返回涨跌幅，按点位与前收复算')
+        items.append({'thscode': thscode, 'name': name, 'level': level,
+                      'reference_close': reference, 'pct': pct})
+    return {'role': 'context_only', 'source': INDEX_SOURCE, 'assembled_at': assembled_at,
+            'observed_at': raw.get('observed_at') if isinstance(raw.get('observed_at'), str)
+            else None,
+            'caliber': INDEX_CALIBER, 'items': items, 'gaps': gaps}
 
 
 def benchmark_context(raw, requested_date):
@@ -304,7 +363,7 @@ def derive_forecast(quotes, benchmark=None, optional_evidence=None, sector_group
         m_flat = raw_breadth.get('flat') if _number(raw_breadth.get('flat')) else 0
         m_total = raw_breadth.get('total')
         if not _number(m_total):
-            m_total = m_up + m_down + m_flat
+            m_total = _sum_numbers((m_up, m_down, m_flat))
         m_denom = raw_breadth.get('denominator')
         m_coverage = raw_breadth.get('coverage') or (f'{m_total}/{m_denom}' if m_denom else 'N/A')
         m_obs = raw_breadth.get('observed_at') or '未知'

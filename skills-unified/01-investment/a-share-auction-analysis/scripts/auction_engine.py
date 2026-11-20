@@ -412,6 +412,11 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
     result['gaps'].extend(truncation_gaps)
     result['gaps'].extend(handoff_gaps)
     result['gaps'].extend(opt_gaps)
+    # 指数只是参考：取不到就写缺口与 N/A，不影响核心产物与退出码。
+    indices = metrics.indices_context(
+        (opt_evidence or {}).get('indices') if isinstance(opt_evidence, dict) else None)
+    result['indices'] = indices
+    result['gaps'].extend(indices['gaps'])
     result['delivery'] = deliver.disabled_record()
     rendered_at = stage_ms(started)
     result['timing'] = budget(started, {'fetch_ms': fetched_at,

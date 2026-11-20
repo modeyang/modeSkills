@@ -80,12 +80,12 @@ DERIVED_NUMBERS = ('unmatched_share', 'turnover_pct', 'amount_to_float_cap_pct')
 QUOTE_NUMBERS = ('auction_price', 'auction_pct', 'auction_volume', 'auction_amount',
                  'auction_unmatched', 'auction_volume_ratio')
 
-SECTIONS = ('竞价快照', '板块分组', '市场情绪', '前一日基准', '09:35 复核锚点',
+SECTIONS = ('竞价快照', '指数', '板块分组', '市场情绪', '前一日基准', '09:35 复核锚点',
             '持仓联动', '缺口', '数据说明')
-MESSAGE_SECTIONS = ('一、竞价快照', '二、板块分组', '三、市场情绪', '四、前一日基准',
-                    '五、09:35 复核锚点', '六、持仓联动', '七、缺口')
+MESSAGE_SECTIONS = ('一、竞价快照', '二、指数', '三、板块分组', '四、市场情绪',
+                    '五、前一日基准', '六、09:35 复核锚点', '七、持仓联动', '八、缺口')
 # Card section labels, in the order message_blocks() emits them.
-CARD_SECTIONS = ('预判', '宽度与条件', '时点索引', '观察池样本', '板块分组',
+CARD_SECTIONS = ('预判', '宽度与条件', '指数', '时点索引', '观察池样本', '板块分组',
                  '市场情绪', '前一日基准', '09:35 复核点', '持仓联动', '缺口')
 
 
@@ -522,6 +522,41 @@ def _validate_forecast(forecast, errors):
             errors.append(f'forecast.{key} 必须是对象')
 
 
+def _validate_indices(indices, errors):
+    """2.3 新增键：指数参考块，缺数保持 null，观测时间可为 null。"""
+    if not isinstance(indices, dict):
+        errors.append('indices 必须是对象')
+        return
+    if indices.get('role') != 'context_only':
+        errors.append("indices.role 必须是 'context_only'")
+    for key in ('source', 'caliber'):
+        if not _is_text(indices.get(key)):
+            errors.append(f'indices.{key} 必须是非空字符串')
+    for key in ('assembled_at', 'observed_at'):
+        value = indices.get(key)
+        if value is not None and not _is_as_of(value):
+            errors.append(f'indices.{key} 必须是带时区的 ISO8601 字符串或 null')
+    items = indices.get('items')
+    if not isinstance(items, list):
+        errors.append('indices.items 必须是数组')
+        return
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append(f'indices.items[{index}] 必须是对象')
+            continue
+        for key in ('thscode', 'name'):
+            if not _is_text(item.get(key)):
+                errors.append(f'indices.items[{index}].{key} 必须是非空字符串')
+        for key in ('level', 'reference_close', 'pct'):
+            if key not in item:
+                errors.append(f'indices.items[{index}] 缺少 {key}')
+            elif item[key] is not None and not _is_number(item[key]):
+                errors.append(f'indices.items[{index}].{key} 必须是数值或 null')
+    if not isinstance(indices.get('gaps'), list) or not all(
+            isinstance(gap, str) for gap in indices['gaps']):
+        errors.append('indices.gaps 必须是字符串数组')
+
+
 def _validate_anchors(anchors, errors):
     if not isinstance(anchors, list):
         errors.append('recheck_anchors 必须是数组')
@@ -635,6 +670,8 @@ def validate_auction(payload):
     _validate_benchmark(payload.get('benchmark'), errors)
     _validate_anchors(payload.get('recheck_anchors'), errors)
     _validate_forecast(payload.get('forecast'), errors)
+    if 'indices' in payload:
+        _validate_indices(payload.get('indices'), errors)
     _validate_holdings(payload.get('holdings_note'), errors)
     _validate_timing(payload.get('timing'), errors)
     _validate_delivery(payload.get('delivery'), errors)
@@ -765,8 +802,27 @@ def _section_quotes(quotes):
     return lines + ['']
 
 
-def _section_sectors(groups):
+def _section_indices(indices):
+    """主要指数参考点位：没有竞价撮合价，缺数写 N/A，观测时间未知即未知。"""
     lines = [f'## {SECTIONS[1]}', '']
+    if not indices:
+        return lines + ['- 未取得指数快照，保持 N/A（不补 0）', '']
+    for item in indices.get('items') or []:
+        lines.append(f"- {item.get('name') or 'N/A'}（{item.get('thscode')}）："
+                     f"点位 {_num(item.get('level'))}，"
+                     f"对前收 {_num(item.get('pct'))}%，"
+                     f"前收 {_num(item.get('reference_close'))}")
+    lines += [
+        f"- 来源：{indices.get('source') or 'N/A'}",
+        f"- 响应组装：{_clock_text(indices.get('assembled_at'))}；"
+        f"市场观测：{_clock_text(indices.get('observed_at'))}",
+        f"- 口径：{indices.get('caliber') or 'N/A'}",
+    ]
+    return lines + ['']
+
+
+def _section_sectors(groups):
+    lines = [f'## {SECTIONS[2]}', '']
     if not groups:
         return lines + ['- 无分组数据', '']
     for group in groups:
@@ -784,7 +840,7 @@ def _section_sentiment(sentiment):
     distribution = sentiment.get('open_distribution') or {}
     buckets = {name: distribution.get(name) or {} for name in SENTIMENT_BUCKETS}
     ratio_buckets = sentiment.get('volume_ratio_buckets') or {}
-    lines = [f'## {SECTIONS[2]}', '',
+    lines = [f'## {SECTIONS[3]}', '',
              f"- 样本 {sentiment.get('sample_size')} 只（有涨跌幅 "
              f"{sentiment.get('priced_sample_size')} 只，缺失 "
              f"{sentiment.get('missing_pct_count')} 只）"]
@@ -830,7 +886,7 @@ def _ladder_lines(ladder):
 
 
 def _section_benchmark(benchmark):
-    lines = [f'## {SECTIONS[3]}', '']
+    lines = [f'## {SECTIONS[4]}', '']
     if not benchmark:
         return lines + ['- 未取得前一日基准（见缺口），不编造基线', '']
     tags = '、'.join(f"{row.get('tag')} {row.get('count')}"
@@ -846,7 +902,7 @@ def _section_benchmark(benchmark):
 
 
 def _section_anchors(anchors):
-    lines = [f'## {SECTIONS[4]}', '']
+    lines = [f'## {SECTIONS[5]}', '']
     if not anchors:
         return lines + ['- 无复核锚点', '']
     for anchor in anchors:
@@ -855,7 +911,7 @@ def _section_anchors(anchors):
 
 
 def _section_holdings(note):
-    lines = [f'## {SECTIONS[5]}', '']
+    lines = [f'## {SECTIONS[6]}', '']
     if not note:
         return lines + ['- 未启用：本次为显式 --codes 运行，未读取任何持仓来源', '']
     source = note.get('source') or '无可用读取器（详见缺口）'
@@ -880,14 +936,14 @@ def _section_holdings(note):
 
 
 def _section_gaps(gaps):
-    lines = [f'## {SECTIONS[6]}', '']
+    lines = [f'## {SECTIONS[7]}', '']
     if not gaps:
         return lines + ['- 无', '']
     return lines + [f'- {gap}' for gap in gaps] + ['']
 
 
 def _section_footer():
-    return [f'## {SECTIONS[7]}', '',
+    return [f'## {SECTIONS[8]}', '',
             f'- 数据源：{SOURCE_NOTE}',
             '- 口径：所有数字可用本文件 auction.json 的 quotes 复算；分档阈值为描述性，'
             '未校准、未回测，仅作人工核验线索',
@@ -905,6 +961,7 @@ def render_markdown(result):
     lines += [f'- {line}' for line in _provenance(result)]
     lines.append('')
     lines += _section_quotes(result['quotes'])
+    lines += _section_indices(result.get('indices'))
     lines += _section_sectors(result['sector_groups'])
     lines += _section_sentiment(result['sentiment'])
     lines += _section_benchmark(result['benchmark'])
@@ -929,6 +986,17 @@ def _message_quotes(quotes):
     return lines
 
 
+def _message_indices(indices):
+    if not indices:
+        return ['未取得指数快照，保持 N/A']
+    lines = []
+    for item in indices.get('items') or []:
+        lines.append(f"{item.get('name') or 'N/A'} {_num(item.get('level'))}，"
+                     f"对前收 {_num(item.get('pct'))}%")
+    lines.append(f"口径：{indices.get('caliber') or 'N/A'}")
+    return lines
+
+
 def _message_ladder(ladder):
     """One plain-text line for the prior-day 连板 baseline; never a zero when absent."""
     if not ladder:
@@ -945,7 +1013,7 @@ def _message_ladder(ladder):
 
 
 def _message_holdings(note):
-    lines = [MESSAGE_SECTIONS[5]]
+    lines = [MESSAGE_SECTIONS[6]]
     if not note:
         return lines + ['未启用（显式 --codes 运行）']
     lines.append(f"来源 {note.get('source') or '无可用读取器'}，"
@@ -1010,21 +1078,23 @@ def message_blocks(result):
          'lines': forecast_lines[:1]},
         {'label': None, 'card': CARD_SECTIONS[1], 'break_before': False,
          'lines': forecast_lines[1:]},
-        {'label': None, 'card': CARD_SECTIONS[2], 'break_before': True,
+        {'label': MESSAGE_SECTIONS[1], 'card': CARD_SECTIONS[2], 'break_before': True,
+         'lines': _message_indices(result.get('indices'))},
+        {'label': None, 'card': CARD_SECTIONS[3], 'break_before': True,
          'lines': _provenance(result)},
-        {'label': MESSAGE_SECTIONS[0], 'card': CARD_SECTIONS[3], 'break_before': True,
+        {'label': MESSAGE_SECTIONS[0], 'card': CARD_SECTIONS[4], 'break_before': True,
          'lines': _message_quotes(result['quotes'])[1:]},
-        {'label': MESSAGE_SECTIONS[1], 'card': CARD_SECTIONS[4], 'break_before': True,
-         'lines': _message_sectors(result['sector_groups'])},
         {'label': MESSAGE_SECTIONS[2], 'card': CARD_SECTIONS[5], 'break_before': True,
-         'lines': _message_sentiment(result['sentiment'])},
+         'lines': _message_sectors(result['sector_groups'])},
         {'label': MESSAGE_SECTIONS[3], 'card': CARD_SECTIONS[6], 'break_before': True,
-         'lines': _message_benchmark(result['benchmark'])},
+         'lines': _message_sentiment(result['sentiment'])},
         {'label': MESSAGE_SECTIONS[4], 'card': CARD_SECTIONS[7], 'break_before': True,
-         'lines': _message_anchors(result['recheck_anchors'])},
+         'lines': _message_benchmark(result['benchmark'])},
         {'label': MESSAGE_SECTIONS[5], 'card': CARD_SECTIONS[8], 'break_before': True,
-         'lines': _message_holdings(result['holdings_note'])[1:]},
+         'lines': _message_anchors(result['recheck_anchors'])},
         {'label': MESSAGE_SECTIONS[6], 'card': CARD_SECTIONS[9], 'break_before': True,
+         'lines': _message_holdings(result['holdings_note'])[1:]},
+        {'label': MESSAGE_SECTIONS[7], 'card': CARD_SECTIONS[10], 'break_before': True,
          'lines': _message_gaps(result['gaps'])},
         {'label': None, 'card': None, 'break_before': True,
          'lines': [f'数据源：{SOURCE_NOTE}', DISCLAIMER]},
