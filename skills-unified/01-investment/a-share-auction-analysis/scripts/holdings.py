@@ -20,6 +20,14 @@ LATEST = SKILL_DIR.parent / 'portfolio-sync' / 'scripts' / 'get_latest_holdings.
 DAILY = Path('01_sources/research/daily')
 TIMEOUT_SECONDS = 5
 METRICS = ('auction_pct', 'auction_volume_ratio')
+# 逐只展示的竞价字段；缺字段与真实 0 必须可区分，前者写 null 并进 missing_fields。
+ITEM_FIELDS = ('auction_price', 'auction_pct', 'auction_amount', 'auction_volume_ratio',
+               'auction_turnover_pct', 'auction_unmatched')
+# 供应商未给字段口径（分子/分母/单位未核实）：一律 N/A，不由名称推断成交额占比。
+YESTERDAY_CALIBER = 'unverified'
+UNMATCHED_CALIBER = 'raw-unverified'
+CALIBER_GAP = ('持仓相对昨日指标口径未核实（auction_yesterday_ratio_pct 的分子/分母/单位未由'
+               '供应商契约确认），保持 N/A；未匹配量只保留原值，不推断买卖方向或封单金额')
 
 
 class HoldingsError(Exception):
@@ -204,13 +212,66 @@ def _stats(values):
             'median': statistics.median(values), 'max': max(values)}
 
 
+def _units(quote):
+    """单位只读核验：amount ≈ price × volume × 100 成立才声明元/手，否则 N/A。"""
+    price, volume, amount = (quote.get('auction_price'), quote.get('auction_volume'),
+                             quote.get('auction_amount'))
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+               for value in (price, volume, amount)):
+        return {'amount_unit': None, 'volume_unit': None}
+    expected = price * volume * 100
+    if abs(amount - expected) <= max(1.0, abs(amount) * 0.02):
+        return {'amount_unit': 'yuan', 'volume_unit': 'hand'}
+    return {'amount_unit': None, 'volume_unit': None}
+
+
+def _items(entries, by_code):
+    """Per-holding auction facts; a missing quote is nulls plus listed fields, not zeros."""
+    items = []
+    for entry in sorted(entries, key=lambda row: row['thscode']):
+        quote = by_code.get(entry['thscode']) or {}
+        item = {'thscode': entry['thscode'], 'name': entry['name'] or quote.get('name')}
+        missing = []
+        for field in ITEM_FIELDS:
+            value = quote.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                item[field] = value
+            else:
+                item[field] = None
+                missing.append(field)
+        # 原值可留，方向与含义不可推断；相对昨日指标口径未核实，恒为 null。
+        item.update(_units(quote))
+        item['unmatched_caliber'] = UNMATCHED_CALIBER
+        item['yesterday_ratio'] = None
+        item['yesterday_caliber'] = YESTERDAY_CALIBER
+        item['missing_fields'] = missing
+        items.append(item)
+    return items
+
+
+def _mismatch(entries, assembled):
+    """Watchlist 持仓代码与读取器结果的差异；不一致即 unknown，不静默取其一。"""
+    declared = sorted(row['thscode'] for row in (assembled or {}).get('universe') or []
+                      if 'holdings' in (row.get('source_roles') or []))
+    if not declared:
+        return None
+    read = sorted(entry['thscode'] for entry in entries)
+    only_watchlist = [code for code in declared if code not in read]
+    only_reader = [code for code in read if code not in declared]
+    if not only_watchlist and not only_reader:
+        return None
+    return {'status': 'unknown', 'only_in_watchlist': only_watchlist,
+            'only_in_reader': only_reader}
+
+
 def analyze(target, quotes, assembled=None, allow_subprocess=True, preloaded=None):
-    """Build the holdings_note block: masked codes plus auction distribution."""
+    """Build the holdings_note block: masked codes plus per-holding auction facts."""
     if preloaded is not None:
         entries, evidence, kind, gaps = preloaded
     else:
         entries, evidence, kind, gaps = read(target, assembled, allow_subprocess)
     by_code = {quote.get('thscode'): quote for quote in quotes}
+    items = _items(entries, by_code)
     series = {metric: [] for metric in METRICS}
     missing = []
     for entry in entries:
@@ -222,12 +283,26 @@ def analyze(target, quotes, assembled=None, allow_subprocess=True, preloaded=Non
             value = quote.get(metric)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 series[metric].append(value)
-    return {
+    mismatch = _mismatch(entries, assembled)
+    # 口径缺口在前，读取器失败在后：最后一条仍是「为何没有持仓来源」。
+    gaps = [CALIBER_GAP] + list(gaps)
+    if mismatch:
+        gaps.append(
+            f"持仓不一致: watchlist 独有 {mismatch['only_in_watchlist'] or '无'}，"
+            f"读取器独有 {mismatch['only_in_reader'] or '无'}；覆盖记 unknown，不静默合并")
+    freshness = dict(evidence)
+    freshness.setdefault('source_time', None)
+    freshness.setdefault('published_at', evidence.get('fetched_at') or evidence.get('generated_at'))
+    note = {
         'source': kind,
         'coverage': 'unknown',
         'codes': len(entries),
-        'freshness': evidence,
+        'freshness': freshness,
         'distribution': {metric: _stats(values) for metric, values in series.items()},
         'missing_quotes': missing,
+        'items': items,
         'gaps': gaps,
     }
+    if mismatch:
+        note['mismatch'] = mismatch
+    return note

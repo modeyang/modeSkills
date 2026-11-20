@@ -64,6 +64,10 @@ REQUIRED_KEYS = ('schema_version', 'target_date', 'observed_at', 'assembled_at',
                  'holdings_note', 'gaps', 'timing', 'delivery', 'forecast')
 HOLDINGS_KEYS = ('source', 'coverage', 'codes', 'freshness', 'distribution',
                  'missing_quotes', 'gaps')
+# 2.3 新增（向后兼容）：逐只竞价事实与持仓来源差异，缺省时不出现。
+HOLDINGS_OPTIONAL = ('items', 'mismatch')
+HOLDING_ITEM_NUMBERS = ('auction_price', 'auction_pct', 'auction_amount',
+                        'auction_volume_ratio', 'auction_turnover_pct', 'auction_unmatched')
 TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status', 'stages')
 STAGE_KEYS = ('fetch_ms', 'render_ms', 'delivery_ms')
 BUDGET_STATUSES = ('ok', 'over')
@@ -574,7 +578,7 @@ def _validate_holdings(note, errors):
     if not isinstance(note, dict):
         errors.append('holdings_note 必须是对象（未启用时为空对象）')
         return
-    unknown = sorted(set(note) - set(HOLDINGS_KEYS))
+    unknown = sorted(set(note) - set(HOLDINGS_KEYS) - set(HOLDINGS_OPTIONAL))
     if unknown:
         errors.append(f'holdings_note 出现契约外键 {unknown}')
     if not note:
@@ -593,6 +597,50 @@ def _validate_holdings(note, errors):
         values = note.get(key)
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             errors.append(f'holdings_note.{key} 必须是字符串数组')
+    if 'items' in note:
+        _validate_holding_items(note.get('items'), errors)
+    if 'mismatch' in note:
+        mismatch = note.get('mismatch')
+        if not isinstance(mismatch, dict):
+            errors.append('holdings_note.mismatch 必须是对象')
+        else:
+            if mismatch.get('status') != 'unknown':
+                errors.append("holdings_note.mismatch.status 必须是 'unknown'")
+            for key in ('only_in_watchlist', 'only_in_reader'):
+                values = mismatch.get(key)
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    errors.append(f'holdings_note.mismatch.{key} 必须是字符串数组')
+
+
+def _validate_holding_items(items, errors):
+    """逐只竞价事实：缺字段为 null 并列 missing_fields，真实 0 保持 0。"""
+    if not isinstance(items, list):
+        errors.append('holdings_note.items 必须是数组')
+        return
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append(f'holdings_note.items[{index}] 必须是对象')
+            continue
+        if not _is_text(item.get('thscode')):
+            errors.append(f'holdings_note.items[{index}].thscode 必须是非空字符串')
+        if item.get('name') is not None and not isinstance(item.get('name'), str):
+            errors.append(f'holdings_note.items[{index}].name 必须是字符串或 null')
+        for key in ('unmatched_caliber', 'yesterday_caliber'):
+            if not _is_text(item.get(key)):
+                errors.append(f'holdings_note.items[{index}].{key} 必须是非空字符串')
+        for key in HOLDING_ITEM_NUMBERS:
+            if key not in item:
+                errors.append(f'holdings_note.items[{index}] 缺少 {key}')
+            elif item[key] is not None and not _is_number(item[key]):
+                errors.append(f'holdings_note.items[{index}].{key} 必须是数值或 null')
+        if item.get('yesterday_ratio') is not None:
+            errors.append('holdings_note.items[].yesterday_ratio 口径未核实，必须是 null')
+        for key in ('amount_unit', 'volume_unit'):
+            if item.get(key) not in (None, 'yuan', 'hand'):
+                errors.append(f'holdings_note.items[{index}].{key} 只能是 null/yuan/hand')
+        missing = item.get('missing_fields')
+        if not isinstance(missing, list) or not all(isinstance(v, str) for v in missing):
+            errors.append(f'holdings_note.items[{index}].missing_fields 必须是字符串数组')
 
 
 def validate_auction(payload):
@@ -910,6 +958,23 @@ def _section_anchors(anchors):
     return lines + ['以上为人工核验条件，脚本不给结论。', '']
 
 
+def _holding_line(item):
+    """One holding line: price/pct/amount/ratio/turnover, N/A when a field is missing."""
+    amount = (f"{_num(item.get('auction_amount'))} 元"
+              if item.get('amount_unit') == 'yuan' else 'N/A（金额单位未核实）')
+    unmatched = (f"{_num(item.get('auction_unmatched'))}（原值，符号/单位未核实）"
+                 if item.get('auction_unmatched') is not None
+                 else 'N/A（未返回）')
+    return (f"{item.get('thscode')} {item.get('name') or 'N/A'}："
+            f"竞价 {_num(item.get('auction_price'))}，"
+            f"涨跌幅 {_num(item.get('auction_pct'))}%，"
+            f"成交额 {amount}，"
+            f"量比 {_num(item.get('auction_volume_ratio'))}，"
+            f"换手率 {_num(item.get('auction_turnover_pct'))}%，"
+            f"未匹配量 {unmatched}，"
+            f"相对昨日 N/A（口径未核实）")
+
+
 def _section_holdings(note):
     lines = [f'## {SECTIONS[6]}', '']
     if not note:
@@ -924,6 +989,18 @@ def _section_holdings(note):
         if isinstance(value, (str, int, float, bool)))
     if evidence:
         lines.append(f'- 快照证据：{evidence}')
+    freshness = note.get('freshness') or {}
+    lines.append(f"- 来源时点 {freshness.get('source_time') or '未知'}；发布时点 "
+                 f"{freshness.get('published_at') or '未知'}；coverage={note.get('coverage')}"
+                 f"（覆盖 unknown，不推断持仓完整度）")
+    for item in note.get('items') or []:
+        lines.append('- ' + _holding_line(item))
+    if note.get('mismatch'):
+        mismatch = note['mismatch']
+        lines.append(f"- 持仓不一致（status=unknown）：watchlist 独有 "
+                     f"{'、'.join(mismatch.get('only_in_watchlist') or []) or '无'}；"
+                     f"读取器独有 "
+                     f"{'、'.join(mismatch.get('only_in_reader') or []) or '无'}")
     stats = [f'{metric} n={row.get("n")} min={_num(row.get("min"))} '
              f'median={_num(row.get("median"))} max={_num(row.get("max"))}'
              for metric, row in sorted((note.get('distribution') or {}).items())
@@ -1018,6 +1095,16 @@ def _message_holdings(note):
         return lines + ['未启用（显式 --codes 运行）']
     lines.append(f"来源 {note.get('source') or '无可用读取器'}，"
                  f"coverage={note.get('coverage')}，脱敏代码 {note.get('codes')} 只")
+    freshness = note.get('freshness') or {}
+    lines.append(f"来源时点 {freshness.get('source_time') or '未知'}；"
+                 f"发布时点 {freshness.get('published_at') or '未知'}")
+    for item in note.get('items') or []:
+        lines.append(_holding_line(item))
+    if note.get('mismatch'):
+        mismatch = note['mismatch']
+        lines.append(f"持仓不一致（unknown）：watchlist 独有 "
+                     f"{'、'.join(mismatch.get('only_in_watchlist') or []) or '无'}；"
+                     f"读取器独有 {'、'.join(mismatch.get('only_in_reader') or []) or '无'}")
     if note.get('missing_quotes'):
         lines.append('无竞价数据：' + '、'.join(note['missing_quotes']))
     return lines
