@@ -447,14 +447,13 @@ class EngineMetricsTest(unittest.TestCase):
             self.assertEqual(ladder['max_board_num'], 7)
             self.assertEqual(ladder['tier_counts']['two_board'], 15)
             self.assertEqual(ladder['continuation']['rate'], 0.35)
-            # The baseline is rendered in the 前一日基准 section and in the Feishu body.
+            # #152：前一日基准明细只留在底稿，飞书卡片不再重复。
             markdown = render.render_markdown(payload)
             message = render.render_message(payload)
             self.assertIn('连板高度：7 板', markdown)
-            self.assertIn('连板高度 7 板', message)
-            for text in (markdown, message):
-                self.assertIn('0.35', text)
-                self.assertNotIn('未取得前一日梯队', text)
+            self.assertIn('0.35', markdown)
+            self.assertNotIn('未取得前一日梯队', markdown)
+            self.assertNotIn('连板高度', message)
 
             self.assertEqual([(row['kind'], row['thscode']) for row in payload['recheck_anchors']],
                              [('limit_up_price_open', '600715.SH'),

@@ -33,6 +33,7 @@ SCHEMA_VERSION = 2
 REPORT_KINDS = ('first_report', 'diagnostic')
 DEGRADED_CAUSES = ('observed', 'assembly', 'run', 'ready')
 DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
+DETAIL_NOTE = '完整底稿在本机产物 auction.md/auction.json，未提供可访问链接'
 WATCHLIST_NOTE = '单只或少数样本只作为个股样本，不代表行业宽度或板块确认'
 SOURCE_NOTE = '同花顺集合竞价 final 快照（market.auction-snapshot --stage final）'
 
@@ -87,11 +88,10 @@ QUOTE_NUMBERS = ('auction_price', 'auction_pct', 'auction_volume', 'auction_amou
 
 SECTIONS = ('竞价快照', '指数', '板块分组', '市场情绪', '前一日基准', '09:35 复核锚点',
             '持仓联动', '观察池', '缺口', '数据说明')
-MESSAGE_SECTIONS = ('一、竞价快照', '二、指数', '三、板块分组', '四、市场情绪',
-                    '五、前一日基准', '六、09:35 复核锚点', '七、持仓联动', '八、缺口')
+MESSAGE_SECTIONS = ('一、指数', '二、持仓', '三、观察池', '四、09:35 复核点',
+                    '五、缺口')
 # Card section labels, in the order message_blocks() emits them.
-CARD_SECTIONS = ('预判', '宽度与条件', '指数', '时点索引', '观察池样本', '板块分组',
-                 '市场情绪', '前一日基准', '09:35 复核点', '持仓联动', '缺口')
+CARD_SECTIONS = ('预判', '宽度与条件', '指数', '持仓', '观察池', '09:35 复核点', '缺口')
 
 
 class ContractError(Exception):
@@ -1202,9 +1202,9 @@ def _message_ladder(ladder):
 
 
 def _message_holdings(note):
-    lines = [MESSAGE_SECTIONS[6]]
+    lines = []
     if not note:
-        return lines + ['未启用（显式 --codes 运行）']
+        return ['未启用（显式 --codes 运行）']
     lines.append(f"来源 {note.get('source') or '无可用读取器'}，"
                  f"coverage={note.get('coverage')}，脱敏代码 {note.get('codes')} 只")
     freshness = note.get('freshness') or {}
@@ -1261,18 +1261,55 @@ def _message_anchors(anchors):
     return [f"{index}. {anchor.get('text')}" for index, anchor in enumerate(anchors, 1)]
 
 
+LOCAL_PATH = re.compile(r'(?<![\w])/(?:[\w.\-]+/)+[\w.\-]+')
+
+
+def _no_local_paths(text):
+    """卡片不暴露本机绝对路径；底稿保留完整来源。"""
+    return LOCAL_PATH.sub('<本机路径>', text)
+
+
 def _message_gaps(gaps):
     if not gaps:
         return ['无']
-    return [f'{index}. {gap}' for index, gap in enumerate(gaps, 1)]
+    return [f'{index}. {_no_local_paths(gap)}' for index, gap in enumerate(gaps, 1)]
+
+
+MATERIAL_GAP_TOKENS = ('指数', '持仓', '口径', '方向', '宽度', '超预算', '截断',
+                       '未返回竞价数据', '不一致')
+
+
+def _material_gaps(gaps):
+    """卡片只留影响解读的缺口；完整缺口仍在 auction.md 与 auction.json。"""
+    kept = [gap for gap in gaps or [] if any(token in gap for token in MATERIAL_GAP_TOKENS)]
+    return kept or ['无影响解读的缺口（其余见底稿 auction.md）']
+
+
+def _message_recheck(result):
+    """9:35 复核点：有证据的结构化条件 + 异常样本，去重后最多 5 条。"""
+    forecast = result.get('forecast') or {}
+    anchors = [anchor.get('text') for anchor in result.get('recheck_anchors') or []
+               if anchor.get('text')]
+    points = list(forecast.get('recheck_0935') or []) + anchors
+    unique = list(dict.fromkeys(points))[:5]
+    return [f'{index}. {text}' for index, text in enumerate(unique, 1)] or ['无复核点']
+
+
+def _time_summary(result):
+    """卡片只留一行时点摘要；完整时点索引在 auction.md。"""
+    observed = result.get('observed_at')
+    return [f"目标交易日 {result['target_date']}；观测时间 "
+            f"{observed if observed else '未知（供应商未提供）'}；响应组装 "
+            f"{result['assembled_at']}；契约 {CONTRACT_VERSION}",
+            _degraded_line(result)]
 
 
 def message_blocks(result):
-    """The message as ordered blocks: plain-text section label, card label, lines.
+    """Card/message blocks in reading order: market, holdings, pool, recheck, gaps.
 
-    ``render_message()`` flattens these blocks into the plain-text body; the Feishu card
-    renders one element per block. Both formats therefore carry the same text, and the
-    title (first block) and the footer (last block) are reused by the card as-is.
+    The full ledger stays in auction.md/auction.json; the card drops the repeated
+    sentiment/baseline/sector detail and the full clock index, and keeps one line of
+    timeline plus a detail-entry notice (never a local absolute path).
     """
     gate_contamination(result)
     forecast = ensure_forecast(result)
@@ -1284,26 +1321,19 @@ def message_blocks(result):
          'lines': forecast_lines[:1]},
         {'label': None, 'card': CARD_SECTIONS[1], 'break_before': False,
          'lines': forecast_lines[1:]},
-        {'label': MESSAGE_SECTIONS[1], 'card': CARD_SECTIONS[2], 'break_before': True,
+        {'label': MESSAGE_SECTIONS[0], 'card': CARD_SECTIONS[2], 'break_before': True,
          'lines': _message_indices(result.get('indices'))},
-        {'label': None, 'card': CARD_SECTIONS[3], 'break_before': True,
-         'lines': _provenance(result)},
-        {'label': MESSAGE_SECTIONS[0], 'card': CARD_SECTIONS[4], 'break_before': True,
+        {'label': MESSAGE_SECTIONS[1], 'card': CARD_SECTIONS[3], 'break_before': True,
+         'lines': _message_holdings(result['holdings_note'])},
+        {'label': MESSAGE_SECTIONS[2], 'card': CARD_SECTIONS[4], 'break_before': True,
          'lines': _message_watchlist(result)},
-        {'label': MESSAGE_SECTIONS[2], 'card': CARD_SECTIONS[5], 'break_before': True,
-         'lines': _message_sectors(result['sector_groups'])},
-        {'label': MESSAGE_SECTIONS[3], 'card': CARD_SECTIONS[6], 'break_before': True,
-         'lines': _message_sentiment(result['sentiment'])},
-        {'label': MESSAGE_SECTIONS[4], 'card': CARD_SECTIONS[7], 'break_before': True,
-         'lines': _message_benchmark(result['benchmark'])},
-        {'label': MESSAGE_SECTIONS[5], 'card': CARD_SECTIONS[8], 'break_before': True,
-         'lines': _message_anchors(result['recheck_anchors'])},
-        {'label': MESSAGE_SECTIONS[6], 'card': CARD_SECTIONS[9], 'break_before': True,
-         'lines': _message_holdings(result['holdings_note'])[1:]},
-        {'label': MESSAGE_SECTIONS[7], 'card': CARD_SECTIONS[10], 'break_before': True,
-         'lines': _message_gaps(result['gaps'])},
+        {'label': MESSAGE_SECTIONS[3], 'card': CARD_SECTIONS[5], 'break_before': True,
+         'lines': _message_recheck(result)},
+        {'label': MESSAGE_SECTIONS[4], 'card': CARD_SECTIONS[6], 'break_before': True,
+         'lines': _message_gaps(_material_gaps(result['gaps']))},
         {'label': None, 'card': None, 'break_before': True,
-         'lines': [f'数据源：{SOURCE_NOTE}', DISCLAIMER]},
+         'lines': _time_summary(result)
+                  + [f'数据源：{SOURCE_NOTE}', DISCLAIMER, DETAIL_NOTE]},
     ]
 
 
