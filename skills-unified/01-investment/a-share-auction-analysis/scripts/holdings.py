@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import metrics
 import universe
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -212,19 +213,6 @@ def _stats(values):
             'median': statistics.median(values), 'max': max(values)}
 
 
-def _units(quote):
-    """单位只读核验：amount ≈ price × volume × 100 成立才声明元/手，否则 N/A。"""
-    price, volume, amount = (quote.get('auction_price'), quote.get('auction_volume'),
-                             quote.get('auction_amount'))
-    if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-               for value in (price, volume, amount)):
-        return {'amount_unit': None, 'volume_unit': None}
-    expected = price * volume * 100
-    if abs(amount - expected) <= max(1.0, abs(amount) * 0.02):
-        return {'amount_unit': 'yuan', 'volume_unit': 'hand'}
-    return {'amount_unit': None, 'volume_unit': None}
-
-
 def _items(entries, by_code):
     """Per-holding auction facts; a missing quote is nulls plus listed fields, not zeros."""
     items = []
@@ -240,7 +228,7 @@ def _items(entries, by_code):
                 item[field] = None
                 missing.append(field)
         # 原值可留，方向与含义不可推断；相对昨日指标口径未核实，恒为 null。
-        item.update(_units(quote))
+        item.update(metrics.units(quote))
         item['unmatched_caliber'] = UNMATCHED_CALIBER
         item['yesterday_ratio'] = None
         item['yesterday_caliber'] = YESTERDAY_CALIBER

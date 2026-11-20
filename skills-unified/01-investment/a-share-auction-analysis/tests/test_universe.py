@@ -399,8 +399,11 @@ class EngineUniverseTest(unittest.TestCase):
                 for private in PRIVATE_KEYS:
                     self.assertNotIn(private, key.lower())
             for row in payload['universe']:
+                # 2.3 起新增冻结条件与结构化阈值；私有字段仍不得出现。
                 self.assertEqual(sorted(row),
-                                 ['name', 'source_roles', 'thscode', 'ticker'])
+                                 ['condition_text', 'declared_role', 'direction',
+                                  'invalidation_text', 'name', 'source_roles', 'threshold',
+                                  'thscode', 'ticker'])
 
     def test_no_usable_universe_exits_three_with_the_gap_reason(self):
         with tempfile.TemporaryDirectory() as directory:

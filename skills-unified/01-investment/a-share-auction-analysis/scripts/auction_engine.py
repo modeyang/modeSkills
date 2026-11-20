@@ -417,6 +417,11 @@ def run(args, source=None, runner=None, receipt_dir=None, started_at=None, ready
         (opt_evidence or {}).get('indices') if isinstance(opt_evidence, dict) else None)
     result['indices'] = indices
     result['gaps'].extend(indices['gaps'])
+    if assembled is not None:
+        # 观察池按冻结用途分组；方向级条目已由 universe 记缺口，不在这里猜个股。
+        result['watchlist_groups'] = metrics.watchlist_groups(result['universe'],
+                                                              result['quotes'])
+        result['direction_entries'] = assembled.get('direction_entries') or []
     result['delivery'] = deliver.disabled_record()
     rendered_at = stage_ms(started)
     result['timing'] = budget(started, {'fetch_ms': fetched_at,

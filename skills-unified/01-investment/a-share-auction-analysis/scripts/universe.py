@@ -18,6 +18,10 @@ PURPOSES = ('holdings', 'core_candidates', 'bellwether', 'risk')
 PREFIXES = (('920', 'BJ'), ('9', 'SH'), ('6', 'SH'), ('0', 'SZ'), ('3', 'SZ'),
             ('4', 'BJ'), ('8', 'BJ'))
 CAP = 15
+# 观察池可选的结构化冻结阈值：只读显式字段，**绝不从 condition 自由文本解析**。
+THRESHOLD_KEYS = ('metric', 'op', 'value', 'window')
+THRESHOLD_OPS = ('>=', '<=')
+THRESHOLD_METRICS = ('close_price',)
 # 方向级条目（无个股代码，如 'sector-白酒'）是观察池声明的合法输入，不是坏代码。
 SECTOR_PREFIX = 'sector-'
 CST = timezone(timedelta(hours=8))
@@ -138,7 +142,7 @@ def _purpose_entries(data, purpose, gaps):
         if not isinstance(ids, list):
             gaps.append('持仓腿缺失: watchlist 无 holdings.deidentified_security_ids')
             return []
-        return [(value, None, None, None) for value in ids]
+        return [(value, None, None, None, None) for value in ids]
     items = block.get('items') if isinstance(block, dict) else None
     if not isinstance(items, list):
         gaps.append(f'watchlist schema 冲突: 用途 {purpose} 缺少 items 列表')
@@ -153,7 +157,7 @@ def _purpose_entries(data, purpose, gaps):
         role = item.get('role')
         rows.append((item['code'], name if isinstance(name, str) else None,
                      direction if isinstance(direction, str) else None,
-                     role if isinstance(role, str) else None))
+                     role if isinstance(role, str) else None, item))
     return rows
 
 
@@ -173,21 +177,43 @@ def _record_grouping(grouping, thscode, direction, role, gaps):
             roles.append(role)
 
 
+def threshold(item, gaps):
+    """显式结构化阈值 -> 契约形状；缺字段/类型不对 -> None + 缺口（不解析自由文本）。"""
+    raw = item.get('threshold') if isinstance(item, dict) else None
+    if raw is None:
+        return None
+    label = item.get('code') or '?'
+    if not isinstance(raw, dict):
+        gaps.append(f'阈值不可识别 {label}: threshold 不是对象，交人工核验')
+        return None
+    metric, op, value, window = raw.get('metric'), raw.get('op'), raw.get('value'), raw.get('window')
+    if (metric not in THRESHOLD_METRICS or op not in THRESHOLD_OPS
+            or not isinstance(value, (int, float)) or isinstance(value, bool)
+            or window != 'close'):
+        gaps.append(f'阈值不可识别 {label}: 需要 metric=close_price、op=>=/<=、'
+                    f'numeric value、window=close；交人工核验')
+        return None
+    return {'metric': metric, 'op': op, 'value': value, 'window': window,
+            'source': raw.get('source') if isinstance(raw.get('source'), str) else None}
+
+
 def assemble(data, gaps):
     """watchlist data -> (capped entries, per-purpose declared counts, unique count, grouping)."""
     entries = {}
     counts = {}
+    direction_entries = []
     grouping = {'directions': {}, 'roles': {}}
     for purpose in PURPOSES:
         rows = _purpose_entries(data, purpose, gaps)
         counts[purpose] = len(rows)
-        for raw, name, direction, role in rows:
+        for raw, name, direction, role, item in rows:
             normalized = normalize(raw)
             if normalized is None:
                 label = direction_label(raw)
                 if label:
                     gaps.append(f'方向级条目未纳入竞价（无个股代码，不代表板块宽度）: '
                                 f'{label} (用途 {purpose})')
+                    direction_entries.append({'purpose': purpose, 'label': label})
                     continue
                 gaps.append(f'代码无法归一: {raw!r} (用途 {purpose})')
                 continue
@@ -196,7 +222,18 @@ def assemble(data, gaps):
             if entry is None:
                 entry = entries[thscode] = {'ticker': ticker, 'name': None,
                                             'thscode': thscode, 'source_roles': []}
+            item = item if isinstance(item, dict) else {}
+            entry['direction'] = direction if isinstance(direction, str) else None
+            entry['declared_role'] = role if isinstance(role, str) else None
+            entry['condition_text'] = (item.get('condition')
+                                       if isinstance(item.get('condition'), str) else None)
+            entry['invalidation_text'] = (item.get('invalidation')
+                                          if isinstance(item.get('invalidation'), str) else None)
+            entry['threshold'] = threshold(item, gaps)
             entry['name'] = entry['name'] or name
+            if entry.get('condition_text') is None and isinstance(item, dict) \
+                    and isinstance(item.get('condition'), str):
+                entry['condition_text'] = item['condition']
             if purpose not in entry['source_roles']:
                 entry['source_roles'].append(purpose)
             _record_grouping(grouping, thscode, direction, role, gaps)
@@ -209,7 +246,7 @@ def assemble(data, gaps):
     kept = {entry['thscode'] for entry in ordered[:CAP]}
     grouping = {kind: {code: value for code, value in mapping.items() if code in kept}
                 for kind, mapping in grouping.items()}
-    return ordered[:CAP], counts, len(ordered), grouping
+    return ordered[:CAP], counts, len(ordered), grouping, direction_entries
 
 
 def from_watchlist(target_date, base=None):
@@ -219,10 +256,12 @@ def from_watchlist(target_date, base=None):
               'version_time': None, 'matched': False, 'counts': {}, 'unique': 0, 'kept': 0, 'truncated': 0}
     empty = {'directions': {}, 'roles': {}}
     if path is None:
-        return {'universe': [], 'source': source, 'gaps': gaps, 'grouping': empty}
-    entries, counts, unique, grouping = assemble(data, gaps)
+        return {'universe': [], 'source': source, 'gaps': gaps, 'grouping': empty,
+                'direction_entries': []}
+    entries, counts, unique, grouping, direction_entries = assemble(data, gaps)
     source.update({'path': str(path), 'matched': True, 'counts': counts, 'unique': unique,
                    'version_time': max(stamp for _, stamp in declared_stamps(data)).isoformat(),
                    'kept': len(entries), 'truncated': unique - len(entries),
                    'target_trade_date': (data or {}).get('target_trade_date')})
-    return {'universe': entries, 'source': source, 'gaps': gaps, 'grouping': grouping}
+    return {'universe': entries, 'source': source, 'gaps': gaps, 'grouping': grouping,
+            'direction_entries': direction_entries}

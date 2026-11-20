@@ -222,6 +222,76 @@ def indices_context(raw, wanted=None):
             'caliber': INDEX_CALIBER, 'items': items, 'gaps': gaps}
 
 
+def units(quote):
+    """只读核验：amount ≈ price × volume × 100 成立才声明元/手，否则 N/A。"""
+    price, volume, amount = (quote.get('auction_price'), quote.get('auction_volume'),
+                             quote.get('auction_amount'))
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+               for value in (price, volume, amount)):
+        return {'amount_unit': None, 'volume_unit': None}
+    if abs(amount - price * volume * 100) <= max(1.0, abs(amount) * 0.02):
+        return {'amount_unit': 'yuan', 'volume_unit': 'hand'}
+    return {'amount_unit': None, 'volume_unit': None}
+
+
+def threshold_distance(quote, value):
+    """竞价价对冻结收盘阈值的距离；收盘条件永远 pending，不当作已证伪/已确认。"""
+    if not isinstance(value, dict) or not _number(value.get('value')):
+        return None
+    target = value['value']
+    price = quote.get('auction_price')
+    base = {'metric': value.get('metric'), 'op': value.get('op'), 'value': target,
+            'window': value.get('window'), 'price': price if _number(price) else None,
+            'status': 'pending_close'}
+    if not _number(price):
+        return {**base, 'distance_abs': None, 'distance_pct': None, 'side': None}
+    delta = round(price - target, 4)
+    return {**base, 'distance_abs': delta,
+            'distance_pct': round(delta / target * 100, 4) if target else None,
+            'side': 'above' if delta > 0 else 'below' if delta < 0 else 'at'}
+
+
+PURPOSE_LABELS = {'holdings': '持仓', 'core_candidates': '核心候选',
+                  'bellwether': '风向标', 'risk': '风险'}
+WATCHLIST_NOTE = '单只或少数样本只作为个股样本，不代表行业宽度或板块确认'
+
+
+def watchlist_groups(universe, quotes):
+    """按冻结用途分组；同一证券多用途保留角色，方向级条目单独记缺口。"""
+    by_code = {quote.get('thscode'): quote for quote in quotes}
+    groups = []
+    for purpose in ('holdings', 'core_candidates', 'bellwether', 'risk'):
+        rows = [row for row in universe or []
+                if purpose in (row.get('source_roles') or [])]
+        members = []
+        seen = set()
+        for row in rows:
+            code = row.get('thscode')
+            if code in seen:
+                continue
+            seen.add(code)
+            quote = by_code.get(code) or {}
+            members.append({
+                'thscode': code, 'name': row.get('name'),
+                'direction': row.get('direction'),
+                'declared_role': row.get('declared_role'),
+                'source_roles': list(row.get('source_roles') or []),
+                'condition_text': row.get('condition_text'),
+                'invalidation_text': row.get('invalidation_text'),
+                'auction_price': quote.get('auction_price'),
+                'auction_pct': quote.get('auction_pct'),
+                'auction_amount': quote.get('auction_amount'),
+                'amount_unit': units(quote)['amount_unit'],
+                'auction_volume_ratio': quote.get('auction_volume_ratio'),
+                'threshold': row.get('threshold'),
+                'threshold_distance': threshold_distance(quote, row.get('threshold')),
+                'status': 'pending_close' if row.get('threshold') else 'manual',
+            })
+        groups.append({'purpose': purpose, 'label': PURPOSE_LABELS[purpose],
+                       'count': len(members), 'members': members})
+    return groups
+
+
 def benchmark_context(raw, requested_date):
     """Prior-day auction benchmark: context only, sanitized, with its own date."""
     raw = raw or {}

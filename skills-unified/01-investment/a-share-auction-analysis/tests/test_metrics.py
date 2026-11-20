@@ -364,10 +364,16 @@ class EarlierDayRuleTest(unittest.TestCase):
         self.assertEqual(grouping['roles']['002578.SZ'], ['连板高度板', '高位背离'])
         self.assertEqual(grouping['roles']['601595.SH'], ['sentiment_leader'])
 
-    def test_direction_is_not_added_to_universe_rows(self):
+    def test_universe_rows_carry_only_declared_freeze_fields(self):
+        # 2.3 起 universe 行带上声明过的方向/条件/阈值，仍然不猜测未声明的字段。
         assembled = universe.from_watchlist(TARGET_DAY, base=WATCHLIST_METRICS)
+        expected = ['condition_text', 'declared_role', 'direction', 'invalidation_text',
+                    'name', 'source_roles', 'threshold', 'thscode', 'ticker']
         for row in assembled['universe']:
-            self.assertEqual(sorted(row), ['name', 'source_roles', 'thscode', 'ticker'])
+            self.assertEqual(sorted(row), expected)
+            declared = assembled['grouping']['directions'].get(row['thscode'])
+            self.assertEqual(row['direction'], declared)
+            self.assertIsNone(row['threshold'], '未声明的阈值必须为 None，不解析自由文本')
 
     def test_conflicting_directions_keep_the_first_and_record_a_gap(self):
         with tempfile.TemporaryDirectory() as root:
