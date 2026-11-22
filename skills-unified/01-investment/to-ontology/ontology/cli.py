@@ -12,6 +12,7 @@ from .build import render
 from .config import SLUG, load, yaml_error
 from .coverage import coverage
 from .graph import query, export, shock
+from .purity import format_pure_plays_table
 
 
 def scaffold(target, name, title, force):
@@ -92,6 +93,7 @@ def main():
     direction.add_argument('--downstream', action='store_true')
     query_parser.add_argument('--depth', type=int, default=1)
     query_parser.add_argument('--pure-plays', action='store_true')
+    query_parser.add_argument('--include-adjacent', action='store_true')
     query_parser.add_argument('--theses', action='store_true', help='show declared theses')
     query_parser.add_argument('--stage')
     query_parser.add_argument('--json', action='store_true')
@@ -131,7 +133,10 @@ def main():
                 print(export(data, args.format))
             else:
                 result = query(data, args) if args.command == 'query' else shock(data, args)
-                print(json.dumps(result, ensure_ascii=False, indent=2))
+                if args.command == 'query' and args.pure_plays and not args.json:
+                    print(format_pure_plays_table(result, node_id=args.node))
+                else:
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
         except ValueError as exc:
             print(f'{args.command}: {exc}', file=sys.stderr)
             return 2
