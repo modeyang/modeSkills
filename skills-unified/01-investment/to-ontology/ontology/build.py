@@ -11,6 +11,13 @@ from .config import (
     RELATION_SEMANTICS,
     STAGE_LABELS,
 )
+from .purity import (
+    RANKING_POLICY,
+    TIER_3_NOTICE,
+    TIER_METADATA,
+    TIER_ORDER,
+    pure_plays_for_node,
+)
 
 
 def _relative_links(data, out, values):
@@ -28,6 +35,46 @@ def render(data, out, manifest):
         companies.append(item)
     heat_paths = [dict(path, evidence=_relative_links(data, out, path.get('evidence') or []))
                   for path in data.get('heat_paths', [])]
+
+    def _viewer_purity_entry(entry):
+        exposure = entry.get('exposure') or {}
+        return {
+            'company_id': entry['company_id'],
+            'name': entry['name'],
+            'ticker': entry.get('ticker'),
+            'market': entry.get('market'),
+            'listings': list(entry.get('listings') or []),
+            'business_id': entry['business_id'],
+            'node': entry['node'],
+            'role': entry.get('role'),
+            'purity_tier': entry['purity_tier'],
+            'verification_status': entry.get('verification_status'),
+            'revenue_exposure_pct': entry.get('revenue_exposure_pct'),
+            'profit_contribution_pct': entry.get('profit_contribution_pct'),
+            'supply_tier': entry.get('supply_tier'),
+            'commercial': entry.get('commercial'),
+            'customer_anchors': list(entry.get('customer_anchors') or []),
+            'legacy': bool(entry.get('legacy')),
+            'as_of': exposure.get('as_of'),
+            'evidence': list(exposure.get('evidence') or []),
+            **({'global_alignment': entry['global_alignment']} if entry.get('global_alignment') is not None else {}),
+        }
+
+    node_purity_tiers = {}
+    for node in config['nodes']:
+        direct_only = pure_plays_for_node(companies, node['id'], include_adjacent=False)
+        with_adjacent = pure_plays_for_node(companies, node['id'], include_adjacent=True)
+        node_purity_tiers[node['id']] = {
+            'direct_only': {
+                tier: [_viewer_purity_entry(item) for item in direct_only['tiers'][tier]]
+                for tier in TIER_ORDER
+            },
+            'with_adjacent': {
+                tier: [_viewer_purity_entry(item) for item in with_adjacent['tiers'][tier]]
+                for tier in TIER_ORDER
+            },
+        }
+
     payload = json.dumps({
         'title': config['title'], 'subtitle': config['subtitle'],
         'segments': config['segments'], 'facets': config['facets'],
@@ -35,6 +82,11 @@ def render(data, out, manifest):
         'heatPaths': heat_paths, 'relationLabels': config.get('relation_labels', {}),
         'relations': RELATION_SEMANTICS, 'confidenceLabels': CONFIDENCE_LABELS,
         'stageLabels': STAGE_LABELS, 'alignmentLabels': GLOBAL_ALIGNMENT_LABELS,
+        'nodePurityTiers': node_purity_tiers,
+        'purityTierOrder': list(TIER_ORDER),
+        'purityTierMetadata': {k: dict(v) for k, v in TIER_METADATA.items()},
+        'purityRankingPolicy': dict(RANKING_POLICY),
+        'purityTier3Notice': TIER_3_NOTICE,
     }, ensure_ascii=False)
     payload = payload.replace('<', r'\u003c').replace('\u2028', r'\u2028').replace('\u2029', r'\u2029')
     escape = html.escape
@@ -124,7 +176,7 @@ g[role="button"]{{cursor:pointer}}g:focus .node{{stroke:#b44100;stroke-width:4}}
 .badge{{padding:.1rem .4rem;border-radius:.3rem;font-weight:bold}}.direct{{background:#c6ecd5}}.adjacent{{background:#f6e2ac}}
 .badge.verify{{background:#ffe1cc;border:1px solid #a84300;color:#7a2f00}}.badge.verify.verified{{background:#c6ecd5;border-color:#2d6a4f;color:#14361f}}
 .alignment{{color:#40525e;font-style:italic}}.relation{{margin:.15rem 0}}.confidence{{font-weight:bold}}.confidence.low{{color:#a84300}}.legend{{font-size:.9rem;color:#40525e}}
-.path-node{{margin:.15rem}}@media(prefers-reduced-motion:reduce){{*,*::before,*::after{{scroll-behavior:auto!important;transition:none!important}}}}
+.path-node{{margin:.15rem}}.purity-controls{{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;margin:.5rem 0}}.purity-tier{{margin:.75rem 0;padding-top:.5rem;border-top:1px solid #c4d1d8}}.purity-tier h4{{margin:.2rem 0 .35rem;font-size:1rem;color:#172b3a}}.purity-notice{{margin:.2rem 0 .45rem;padding:.45rem .65rem;background:#fff6dc;border-left:3px solid #a86400;font-size:.9rem;color:#5c3a00}}.purity-gap{{margin:.35rem 0;padding:.55rem .75rem;background:#f2f6f8;border-left:3px solid #577381;font-size:.92rem}}.purity-empty{{margin:.2rem 0 .5rem;color:#577381;font-size:.9rem;font-style:italic}}.table-wrap{{overflow-x:auto;max-width:100%;margin:.45rem 0 .85rem;border:1px solid #c4d1d8;border-radius:6px;background:#fff}}.purity-table{{border-collapse:collapse;width:100%;min-width:780px;font-size:.9rem;text-align:left}}.purity-table th,.purity-table td{{padding:.45rem .55rem;border-bottom:1px solid #d9e3e8;vertical-align:top;overflow-wrap:normal;word-break:normal}}.purity-table th{{background:#f2f6f8;font-weight:bold;white-space:nowrap;color:#172b3a}}.purity-table tbody tr:last-child td{{border-bottom:none}}.badge.legacy{{background:#e7ecf0;border:1px solid #6b7d8a;color:#2f4350;margin-left:.25rem}}.company-sub{{display:block;font-size:.82rem;color:#577381;margin-top:.15rem}}@media(prefers-reduced-motion:reduce){{*,*::before,*::after{{scroll-behavior:auto!important;transition:none!important}}}}
 </style></head><body>
 <h1>{escape(config['title'])}</h1><p>{escape(config['subtitle'])}</p>
 <p>静态结构图；市场数据缺失。仅供参考，不构成投资建议。</p>{warning}
