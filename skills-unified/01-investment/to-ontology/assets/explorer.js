@@ -22,7 +22,7 @@
     nodeCompanyNames.set(exposure.node, names);
   }));
 
-  let segment = '', relation = '', stage = '', focusedFacet = '', selected = '', selectedEdge = -1, zoom = 1, includeAdjacent = true;
+  let segment = '', relation = '', stage = '', focusedFacet = '', selected = '', selectedEdge = -1, zoom = 1, includeAdjacent = false;
   const label = id => nodes.get(id)?.name || id;
 
   // Confidence is a claim about the relation, never a verification result.
@@ -198,40 +198,7 @@
       || 'Tier 3（未量化 / 争议 / 过期 / 遗留）未参与纯度排序，仅按 company_id 与 business_id 升序排列。';
 
     const emptyBuckets = () => Object.fromEntries(tierOrder.map(tier => [tier, []]));
-    const fallbackNodeTiers = () => {
-      const directOnly = emptyBuckets();
-      const withAdj = emptyBuckets();
-      graph.companies.forEach(company => (company.exposures || [])
-        .filter(exposure => exposure.node === node.id)
-        .forEach(exposure => {
-          const item = {
-            company_id: company.company_id,
-            name: company.name,
-            ticker: company.ticker,
-            market: company.market || null,
-            listings: company.listings || [],
-            business_id: exposure.business_id,
-            node: exposure.node,
-            role: exposure.role,
-            purity_tier: 'tier_3_unquantified_or_disputed',
-            verification_status: exposure.verification_status || 'unverified',
-            revenue_exposure_pct: exposure.revenue_exposure_pct ?? null,
-            profit_contribution_pct: exposure.profit_contribution_pct ?? null,
-            supply_tier: exposure.supply_tier || null,
-            commercial: exposure.commercial || null,
-            global_alignment: exposure.global_alignment || null,
-            customer_anchors: exposure.customer_anchors || [],
-            legacy: Boolean(company.legacy_only || exposure.legacy),
-            as_of: exposure.as_of || null,
-            evidence: exposure.evidence || [],
-          };
-          withAdj.tier_3_unquantified_or_disputed.push(item);
-          if (exposure.role === 'direct') directOnly.tier_3_unquantified_or_disputed.push(item);
-        }));
-      return {direct_only: directOnly, with_adjacent: withAdj};
-    };
-
-    const nodeTiers = graph.nodePurityTiers?.[node.id] || fallbackNodeTiers();
+    const nodeTiers = graph.nodePurityTiers?.[node.id] || {};
     const directBuckets = nodeTiers.direct_only || emptyBuckets();
     const withAdjBuckets = nodeTiers.with_adjacent || emptyBuckets();
     const countBuckets = buckets => tierOrder.reduce((sum, tier) => sum + ((buckets[tier] || []).length), 0);
@@ -572,7 +539,7 @@
     selected = '';
     selectedEdge = -1;
     zoom = 1;
-    includeAdjacent = true;
+    includeAdjacent = false;
     updateHash('');
     render();
   });

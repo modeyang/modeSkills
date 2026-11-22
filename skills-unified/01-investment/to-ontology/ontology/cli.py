@@ -77,6 +77,28 @@ def _reroot(value, root):
     return value
 
 
+def _run_target_command(command_name, args, handler, *, before_load=None, extra_input_errors=()):
+    """Shared target-loading and sanitized error-handling wrapper for multi-ontology commands."""
+    try:
+        extra = before_load() if before_load is not None else None
+        ontologies, skipped = load_targets(
+            ontologies=args.ontology,
+            investrag_root=args.investrag_root,
+            registries=args.registry,
+            manifest=args.manifest,
+            skip_invalid=args.skip_invalid,
+        )
+        result = handler(ontologies, skipped) if before_load is None else handler(ontologies, skipped, extra)
+    except (TargetArgumentError, ValueError, *extra_input_errors) as exc:
+        print(f'{command_name}: {sanitize_error_text(str(exc))}', file=sys.stderr)
+        return 2
+    except TargetLoadError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description='Build an offline ontology graph')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -142,43 +164,23 @@ def main():
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
     if args.command == 'lookup':
-        try:
-            ontologies, skipped = load_targets(
-                ontologies=args.ontology,
-                investrag_root=args.investrag_root,
-                registries=args.registry,
-                manifest=args.manifest,
-                skip_invalid=args.skip_invalid,
-            )
-            result = run_lookup(
+        return _run_target_command(
+            'lookup',
+            args,
+            lambda ontologies, skipped: run_lookup(
                 ontologies,
                 skipped,
                 ticker=args.ticker,
                 query_text=args.query,
                 market=args.market,
                 depth=args.depth,
-            )
-        except TargetArgumentError as exc:
-            print(f'lookup: {exc}', file=sys.stderr)
-            return 2
-        except TargetLoadError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        except ValueError as exc:
-            print(f'lookup: {exc}', file=sys.stderr)
-            return 2
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+            ),
+        )
     if args.command == 'watchlist':
-        try:
-            ontologies, skipped = load_targets(
-                ontologies=args.ontology,
-                investrag_root=args.investrag_root,
-                registries=args.registry,
-                manifest=args.manifest,
-                skip_invalid=args.skip_invalid,
-            )
-            result = run_watchlist(
+        return _run_target_command(
+            'watchlist',
+            args,
+            lambda ontologies, skipped: run_watchlist(
                 ontologies,
                 skipped,
                 nodes=args.node,
@@ -188,42 +190,21 @@ def main():
                 markets=args.market,
                 role=args.role,
                 include_external=args.include_external,
-            )
-        except TargetArgumentError as exc:
-            print(f'watchlist: {exc}', file=sys.stderr)
-            return 2
-        except TargetLoadError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        except ValueError as exc:
-            print(f'watchlist: {exc}', file=sys.stderr)
-            return 2
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+            ),
+        )
     if args.command == 'xray':
-        try:
-            raw_input_text = read_portfolio_input(args.input)
-            ontologies, skipped = load_targets(
-                ontologies=args.ontology,
-                investrag_root=args.investrag_root,
-                registries=args.registry,
-                manifest=args.manifest,
-                skip_invalid=args.skip_invalid,
-            )
-            result = run_xray(
+        return _run_target_command(
+            'xray',
+            args,
+            lambda ontologies, skipped, raw_input_text: run_xray(
                 ontologies,
                 skipped,
                 raw_input_text=raw_input_text,
                 include_adjacent=args.include_adjacent,
-            )
-        except (TargetArgumentError, XRayInputError, ValueError) as exc:
-            print(f'xray: {sanitize_error_text(str(exc))}', file=sys.stderr)
-            return 2
-        except TargetLoadError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+            ),
+            before_load=lambda: read_portfolio_input(args.input),
+            extra_input_errors=(XRayInputError,),
+        )
     data, errors = load(args.ontology_dir, getattr(args, 'config', None))
     if args.command == 'build' and getattr(args, 'adapter', None) and data and data['config'].get('adapter') != args.adapter:
         errors.append(f'adapter: configuration does not match --adapter {args.adapter}')

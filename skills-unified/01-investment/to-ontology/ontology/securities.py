@@ -21,6 +21,30 @@ class CompanyEntity:
     records: list[tuple] = field(default_factory=list)  # list of (LoadedOntology, company_dict)
 
 
+def is_legacy_exposure(company: dict, exposure: dict) -> bool:
+    """Return True when either the company card or the exposure record is legacy-only."""
+    return bool(exposure.get('legacy') or company.get('legacy_only'))
+
+
+def effective_verification_status(company: dict, exposure: dict) -> str:
+    """Return effective verification status, forcing legacy records to 'unverified'."""
+    if is_legacy_exposure(company, exposure):
+        return 'unverified'
+    return exposure.get('verification_status', 'unverified')
+
+
+def serialize_entity_candidate(entity: CompanyEntity) -> dict:
+    """Serialize an ambiguous security candidate identically for lookup and xray."""
+    return {
+        'company_id': entity.company_id,
+        'name': entity.name,
+        'ticker': entity.ticker,
+        'market': entity.market,
+        'listings': entity.listings,
+        'ontologies': [onto.ontology_id for onto, _ in entity.records],
+    }
+
+
 def extract_company_listings(company: dict) -> list[dict]:
     """Extract normalized security listings from a validated company record."""
     listings = []
@@ -121,13 +145,28 @@ class SecurityIndex:
 
         listing_owner: dict[tuple, int] = {}
         private_owner: dict[str, int] = {}
+        symbol_explicit_targets: dict[str, set[tuple[str, str]]] = {}
+        bare_exact_explicit_targets: dict[str, set[tuple[str, str]]] = {}
+        bare_short_explicit_targets: dict[str, set[tuple[str, str]]] = {}
+        untyped_symbol_items: list[tuple[int, str]] = []
+
         for idx, (_, company, listings) in enumerate(raw_items):
             if listings:
                 for lst in listings:
-                    if lst['market'] in PUBLIC_MARKETS:
-                        key = ('market', lst['market'], lst['normalized_ticker'])
+                    market = lst['market']
+                    canonical = lst['normalized_ticker']
+                    if market in PUBLIC_MARKETS:
+                        key = ('market', market, canonical)
+                        target = (market, canonical)
+                        symbol_explicit_targets.setdefault(canonical, set()).add(target)
+                        exact_bare, short_bare = _bare_codes_for_listing(lst)
+                        for code in exact_bare:
+                            bare_exact_explicit_targets.setdefault(code, set()).add(target)
+                        for code in short_bare:
+                            bare_short_explicit_targets.setdefault(code, set()).add(target)
                     else:
-                        key = ('symbol', lst['normalized_ticker'])
+                        key = ('symbol', canonical)
+                        untyped_symbol_items.append((idx, canonical))
                     if key in listing_owner:
                         union(listing_owner[key], idx)
                     else:
@@ -140,12 +179,26 @@ class SecurityIndex:
                     else:
                         private_owner[cid] = idx
 
+        # Merge legacy market-less symbols into a unique explicit-market group;
+        # preserve ambiguity whenever 2+ distinct explicit markets share the symbol.
+        absorbed_untyped: set[tuple[int, str]] = set()
+        for idx, sym in untyped_symbol_items:
+            targets = set(symbol_explicit_targets.get(sym, ()))
+            if sym.isdigit():
+                targets.update(bare_exact_explicit_targets.get(sym, ()))
+                if len(sym) <= 5:
+                    targets.update(bare_short_explicit_targets.get(str(int(sym)), ()))
+            distinct_markets = {m for m, _ in targets}
+            if len(distinct_markets) == 1 and len(targets) == 1:
+                target_market, target_canonical = next(iter(targets))
+                union(listing_owner[('market', target_market, target_canonical)], idx)
+                absorbed_untyped.add((idx, sym))
+
         groups: dict[int, list[int]] = {}
         for idx in range(len(raw_items)):
             groups.setdefault(find(idx), []).append(idx)
 
         for indices in groups.values():
-            first_onto, first_company, _ = raw_items[indices[0]]
             merged_listings = []
             seen_listings = set()
             company_ids = []
@@ -167,6 +220,8 @@ class SecurityIndex:
                 if primary_market is None and isinstance(company.get('market'), str):
                     primary_market = company['market']
                 for lst in listings:
+                    if lst['market'] is None and (idx, lst['normalized_ticker']) in absorbed_untyped:
+                        continue
                     lkey = (lst['market'], lst['normalized_ticker'])
                     if lkey not in seen_listings:
                         seen_listings.add(lkey)

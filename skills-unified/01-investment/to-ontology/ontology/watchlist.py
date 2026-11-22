@@ -2,7 +2,7 @@
 from .companies import MARKETS, check_no_host_paths
 from .graph import contains_host_path
 from .purity import TIER_ORDER, classify_purity_tier
-from .securities import CompanyEntity, SecurityIndex
+from .securities import CompanyEntity, SecurityIndex, effective_verification_status, is_legacy_exposure
 
 WATCHLIST_NOTICE = (
     '本输出仅为静态产业链本体 Watchlist Contract，不包含实时行情、价格信号或买卖建议，不构成投资建议。'
@@ -214,8 +214,8 @@ def run_watchlist(
                 if thesis_filter_set and not (set(linked_thesis_ids) & thesis_filter_set):
                     continue
 
-                is_legacy = bool(exposure.get('legacy') or company.get('legacy_only'))
-                verification_status = 'unverified' if is_legacy else exposure.get('verification_status', 'unverified')
+                is_legacy = is_legacy_exposure(company, exposure)
+                verification_status = effective_verification_status(company, exposure)
                 purity_tier = classify_purity_tier(company, exposure)
 
                 exp_entry = {

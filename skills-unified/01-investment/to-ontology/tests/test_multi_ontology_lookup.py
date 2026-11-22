@@ -789,5 +789,194 @@ class MultiOntologyLookupTest(unittest.TestCase):
         self.assertEqual(payload['status'], 'matched')
         self.assertEqual([s['target'] for s in payload['skipped_ontologies']], ['investrag:corrupt'])
 
+    def test_mixed_explicit_market_and_legacy_untyped_merge_vs_collision(self):
+        # Ontology A: legacy-style card omitting `market` for ticker NVDA
+        write_card(
+            self.demo / 'companies/nvda_legacy.md',
+            {
+                'company_id': 'nvda-legacy-demo',
+                'name': '英伟达示例(遗留卡)',
+                'ticker': 'NVDA',
+                'exposures': [
+                    {
+                        'business_id': 'nvda-vision-legacy',
+                        'node': 'demo.sense.vision',
+                        'role': 'direct',
+                        'facets': ['form:box'],
+                        'commercial': '在售',
+                        'revenue_disclosed': '未知',
+                        'evidence': ['extracted/demo-alpha-vision.md'],
+                        'as_of': '2026-01-10',
+                        'verification_status': 'unverified',
+                    }
+                ],
+            },
+        )
+        # Ontology B: explicit `market: US` for the same symbol NVDA
+        write_card(
+            self.energy / 'companies/nvda_us.md',
+            {
+                'company_id': 'nvda-us-energy',
+                'name': 'NVIDIA Energy Example',
+                'market': 'US',
+                'ticker': 'NVDA',
+                'exposures': [
+                    {
+                        'business_id': 'nvda-grid-direct',
+                        'node': 'energy.dispatch.manager',
+                        'role': 'direct',
+                        'facets': ['scale:site'],
+                        'commercial': '在售',
+                        'revenue_disclosed': '未知',
+                        'evidence': ['extracted/synthetic-battery.md'],
+                        'as_of': '2026-01-15',
+                        'verification_status': 'verified',
+                    }
+                ],
+            },
+        )
+
+        # Regardless of ontology load order, unique explicit market US absorbs the untyped NVDA card.
+        for order in ((self.demo, self.energy), (self.energy, self.demo)):
+            with self.subTest(order=[p.name for p in order]):
+                res = self.run_cli(
+                    'lookup',
+                    '--ontology', order[0],
+                    '--ontology', order[1],
+                    '--ticker', 'NVDA',
+                    '--json',
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                payload = json.loads(res.stdout)
+                self.assertEqual(payload['status'], 'matched')
+                self.assertEqual(payload['normalized_key'], 'NVDA')
+                self.assertEqual(len(payload['matches']), 1)
+                match = payload['matches'][0]
+                self.assertEqual(match['market'], 'US')
+                self.assertEqual(
+                    {(lst['market'], lst['normalized_ticker']) for lst in match['listings']},
+                    {('US', 'NVDA')},
+                )
+                onto_ids = {item['ontology_id'] for item in match['exposures_by_ontology']}
+                self.assertEqual(onto_ids, {'demo-intralogistics', 'demo-energy'})
+
+        # Explicit --market US lookup also returns the unified entity with both ontologies.
+        res_market = self.run_cli(
+            'lookup', '--ontology', self.demo, '--ontology', self.energy,
+            '--ticker', 'NVDA', '--market', 'US', '--json',
+        )
+        self.assertEqual(res_market.returncode, 0, res_market.stderr)
+        m_payload = json.loads(res_market.stdout)
+        self.assertEqual(m_payload['status'], 'matched')
+        self.assertEqual(
+            {item['ontology_id'] for item in m_payload['matches'][0]['exposures_by_ontology']},
+            {'demo-intralogistics', 'demo-energy'},
+        )
+
+        # Portfolio X-Ray also resolves NVDA as a single mapped position across both ontologies.
+        xray_input = self.base / 'nvda_portfolio.json'
+        xray_input.write_text(json.dumps({'positions': [{'ticker': 'NVDA', 'weight': 0.5}]}), encoding='utf-8')
+        xray_res = self.run_cli(
+            'xray', '--ontology', self.demo, '--ontology', self.energy,
+            '--input', xray_input, '--json',
+        )
+        self.assertEqual(xray_res.returncode, 0, xray_res.stderr)
+        x_payload = json.loads(xray_res.stdout)
+        self.assertEqual(x_payload['coverage']['mapped_count'], 1)
+        self.assertEqual(x_payload['coverage']['ambiguous_count'], 0)
+        self.assertEqual(
+            set(x_payload['coverage']['mapped_positions'][0]['ontologies']),
+            {'demo-intralogistics', 'demo-energy'},
+        )
+
+        # Multi-market collision: 00700 in CN-A and HK, plus a third legacy card omitting market -> MUST stay ambiguous!
+        third_onto = self.base / 'third-legacy'
+        shutil.copytree(DEMO, third_onto)
+        third_cfg = yaml.safe_load((third_onto / 'ontology.yaml').read_text(encoding='utf-8'))
+        third_cfg['id'] = 'third-legacy'
+        (third_onto / 'ontology.yaml').write_text(yaml.safe_dump(third_cfg, allow_unicode=True), encoding='utf-8')
+
+        write_card(
+            self.demo / 'companies/cna_00700.md',
+            {
+                'company_id': 'cna-00700',
+                'name': 'A股00700示例',
+                'market': 'CN-A',
+                'ticker': '00700',
+                'exposures': [
+                    {
+                        'business_id': 'cna-00700-biz',
+                        'node': 'demo.sense.vision',
+                        'role': 'direct',
+                        'facets': ['form:box'],
+                        'commercial': '在售',
+                        'revenue_disclosed': '未知',
+                        'evidence': ['extracted/demo-alpha-vision.md'],
+                        'as_of': '2026-01-15',
+                        'verification_status': 'unverified',
+                    }
+                ],
+            },
+        )
+        write_card(
+            self.energy / 'companies/hk_00700.md',
+            {
+                'company_id': 'hk-00700',
+                'name': '港股00700示例',
+                'market': 'HK',
+                'ticker': '00700.HK',
+                'exposures': [
+                    {
+                        'business_id': 'hk-00700-biz',
+                        'node': 'energy.store.battery',
+                        'role': 'direct',
+                        'facets': ['scale:site'],
+                        'commercial': '在售',
+                        'revenue_disclosed': '未知',
+                        'evidence': ['extracted/synthetic-battery.md'],
+                        'as_of': '2026-01-15',
+                        'verification_status': 'unverified',
+                    }
+                ],
+            },
+        )
+        write_card(
+            third_onto / 'companies/legacy_00700.md',
+            {
+                'company_id': 'legacy-00700',
+                'name': '遗留00700示例',
+                'ticker': '00700',
+                'exposures': [
+                    {
+                        'business_id': 'legacy-00700-biz',
+                        'node': 'demo.sense.vision',
+                        'role': 'direct',
+                        'facets': ['form:box'],
+                        'commercial': '在售',
+                        'revenue_disclosed': '未知',
+                        'evidence': ['extracted/demo-alpha-vision.md'],
+                        'as_of': '2026-01-15',
+                        'verification_status': 'unverified',
+                    }
+                ],
+            },
+        )
+        amb_00700 = self.run_cli(
+            'lookup',
+            '--ontology', self.demo,
+            '--ontology', self.energy,
+            '--ontology', third_onto,
+            '--ticker', '00700',
+            '--json',
+        )
+        self.assertEqual(amb_00700.returncode, 0, amb_00700.stderr)
+        amb_payload = json.loads(amb_00700.stdout)
+        self.assertEqual(amb_payload['status'], 'ambiguous')
+        self.assertEqual(amb_payload['matches'], [])
+        self.assertEqual(
+            {c['company_id'] for c in amb_payload['candidates']},
+            {'cna-00700', 'hk-00700', 'legacy-00700'},
+        )
+
 if __name__ == '__main__':
     unittest.main()

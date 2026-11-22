@@ -2,6 +2,7 @@
 import unicodedata
 
 from .companies import infer_market_from_ticker
+from .securities import is_legacy_exposure
 
 TIER_1 = 'tier_1_verified_quantified'
 TIER_2 = 'tier_2_unverified_estimated'
@@ -71,7 +72,7 @@ def _pct_midpoint(value):
 
 
 def classify_purity_tier(company, exposure):
-    is_legacy = bool(company.get('legacy_only') or exposure.get('legacy'))
+    is_legacy = is_legacy_exposure(company, exposure)
     status = exposure.get('verification_status')
     revenue = exposure.get('revenue_exposure_pct')
     if is_legacy or revenue is None or status in ('disputed', 'outdated'):
@@ -128,7 +129,7 @@ def build_purity_entry(company, exposure, tier):
         'commercial': exposure.get('commercial'),
         'global_alignment': exposure.get('global_alignment'),
         'customer_anchors': list(exposure.get('customer_anchors') or []),
-        'legacy': bool(company.get('legacy_only') or exposure.get('legacy')),
+        'legacy': is_legacy_exposure(company, exposure),
         'exposure': exposure,
     }
 

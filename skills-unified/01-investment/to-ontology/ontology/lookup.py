@@ -1,6 +1,12 @@
 """Cross-ontology entity lookup over loaded ontology targets."""
 from .graph import contains_host_path, walk
-from .securities import CompanyEntity, SecurityIndex
+from .securities import (
+    CompanyEntity,
+    SecurityIndex,
+    effective_verification_status,
+    is_legacy_exposure,
+    serialize_entity_candidate,
+)
 
 LOOKUP_NOTICE = '本输出仅反映静态产业链本体语义映射，不包含实时行情、估值或财务预测，不构成投资建议。'
 
@@ -31,8 +37,8 @@ def _serialize_entity(entity: CompanyEntity, depth: int) -> dict:
         for exposure in company.get('exposures') or []:
             node_id = exposure['node']
             node = nodes_by_id.get(node_id, {})
-            is_legacy = bool(exposure.get('legacy') or company.get('legacy_only'))
-            verification_status = 'unverified' if is_legacy else exposure.get('verification_status', 'unverified')
+            is_legacy = is_legacy_exposure(company, exposure)
+            verification_status = effective_verification_status(company, exposure)
             linked_theses = theses_by_node.get(node_id, [])
             for thesis in linked_theses:
                 onto_theses_map[thesis['id']] = thesis
@@ -89,17 +95,6 @@ def _serialize_entity(entity: CompanyEntity, depth: int) -> dict:
     }
 
 
-def _serialize_candidate(entity: CompanyEntity) -> dict:
-    return {
-        'company_id': entity.company_id,
-        'name': entity.name,
-        'ticker': entity.ticker,
-        'market': entity.market,
-        'listings': entity.listings,
-        'ontologies': [onto.ontology_id for onto, _ in entity.records],
-    }
-
-
 def run_lookup(ontologies, skipped_ontologies, ticker=None, query_text=None, market=None, depth=0) -> dict:
     if depth < 0:
         raise ValueError('depth must be at least 0')
@@ -130,7 +125,7 @@ def run_lookup(ontologies, skipped_ontologies, ticker=None, query_text=None, mar
             for onto in ontologies
         ],
         'matches': [_serialize_entity(e, depth) for e in resolution['entities']],
-        'candidates': sorted((_serialize_candidate(e) for e in resolution['candidates']), key=lambda c: (c['company_id'], c['name'])),
+        'candidates': sorted((serialize_entity_candidate(e) for e in resolution['candidates']), key=lambda c: (c['company_id'], c['name'])),
         'skipped_ontologies': list(skipped_ontologies),
     }
     if contains_host_path(payload):

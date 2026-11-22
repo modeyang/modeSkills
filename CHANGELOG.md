@@ -18,8 +18,6 @@
 - 限制：P0 仅为静态语义底座，不含实时行情、外部信号叠加（`build --overlay` 属 P1+）或直连私有数据库；`xray` 依赖调用方权重或管道输入（市值归一化仅含股票不含现金/衍生品），`Max Blast Radius` 恒为 `non_additive: true` 不可跨桶加总；Tier 3 未量化/争议/过期/遗留记录硬隔离且不参与纯度排序；替代风险雷达仅扫描已建模的 `substitute_for` 边，`tipping_point` 缺失时标 `null` 不作预测。
 - 交付：关闭 [#156](https://github.com/modeyang/modeSkills/issues/156)–[#162](https://github.com/modeyang/modeSkills/issues/162)，关联 [#155](https://github.com/modeyang/modeSkills/issues/155) 与 [PR #163](https://github.com/modeyang/modeSkills/pull/163)；改动涵盖 `skills-unified/01-investment/to-ontology/{ontology,assets,tests,references,SKILL.md,README.md,LIMITATIONS.md,GLOSSARY.md,CHANGELOG.md}`、`docs/adr/0001-to-ontology-readonly-contracts.md`、`control-plane/skills.lock.json` 与根 `CHANGELOG.md`。
 
-## Unreleased
-
 ### feat(a-share-auction-analysis): 持仓多维竞价与观察池、指数首报优化（#148）
 - 需求：#148 规格要求首报卡片先给市场背景与持仓风险，指数简明且分口径、持仓逐只给多维竞价事实、观察池按用途呈现，缺数明确 `N/A`，完整证据留在底稿。
 - 实现：`datasource` 新增 `index snapshot` 裁剪腿（`level/reference_close/pct`，禁止连续竞价字段）；`metrics` 新增 `indices_context`、`threshold_distance`、`watchlist_groups`、共用 `units` 只读核验；`holdings` 输出逐只 `items`、来源/发布时点与 `mismatch`；`universe` 只在 watchlist 显式提供时读取 `threshold/direction/condition`，不解析自由文本；`render` 卡片重排为预判 → 指数 → 持仓 → 观察池 → 09:35 复核点 → 缺口，底稿保留全部明细，卡片对绝对路径脱敏并给详情入口说明；契约升至 2.3（`schema_version` 仍 2，全部为向后兼容新键）。

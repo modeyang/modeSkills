@@ -7,7 +7,13 @@ import sys
 
 from .companies import PUBLIC_MARKETS, normalize_ticker
 from .graph import contains_host_path
-from .securities import CompanyEntity, SecurityIndex
+from .securities import (
+    CompanyEntity,
+    SecurityIndex,
+    effective_verification_status,
+    is_legacy_exposure,
+    serialize_entity_candidate,
+)
 
 XRAY_NOTICE = (
     '本输出仅反映静态产业链本体结构暴露与替代风险，不包含实时行情、估值或收益预测，不构成投资建议；'
@@ -215,17 +221,6 @@ def read_portfolio_input(input_arg: str) -> str:
         raise XRayInputError(f'unable to read input file: {path.name}') from exc
 
 
-def _serialize_candidate(entity: CompanyEntity) -> dict:
-    return {
-        'company_id': entity.company_id,
-        'name': entity.name,
-        'ticker': entity.ticker,
-        'market': entity.market,
-        'listings': entity.listings,
-        'ontologies': [onto.ontology_id for onto, _ in entity.records],
-    }
-
-
 def _exposure_revenue_weighted(weight: float, rev_pct) -> float | list[float] | None:
     if rev_pct is None:
         return None
@@ -300,8 +295,8 @@ def _collect_exposure_hits(mapped_list: list[dict]) -> list[ExposureHit]:
                 node_id = exp['node']
                 node = nodes_by_id.get(node_id, {})
                 seg_id = node.get('segment', '')
-                is_legacy = bool(exp.get('legacy') or company.get('legacy_only'))
-                verification_status = 'unverified' if is_legacy else exp.get('verification_status', 'unverified')
+                is_legacy = is_legacy_exposure(company, exp)
+                verification_status = effective_verification_status(company, exp)
                 exp_facets = tuple(
                     (fid, facets_by_id.get(fid, fid))
                     for fid in (exp.get('facets') or [])
@@ -507,6 +502,25 @@ def _wrap_risk_bucket(direct_items: list[dict], adjacent_items: list[dict]) -> d
     }
 
 
+def _build_risk_bucket(
+    direct_hits: list[ExposureHit],
+    adjacent_hits: list[ExposureHit],
+    key_extractor,
+    meta_builder,
+    *,
+    include_adjacent_exposures: bool,
+) -> dict:
+    return _wrap_risk_bucket(
+        _build_dimension_items(direct_hits, key_extractor, meta_builder, include_exposures=False),
+        _build_dimension_items(
+            adjacent_hits,
+            key_extractor,
+            meta_builder,
+            include_exposures=include_adjacent_exposures,
+        ),
+    )
+
+
 def run_xray(
     ontologies,
     skipped_ontologies,
@@ -545,7 +559,7 @@ def run_xray(
                     'market': pos.market_hint,
                     'weight': pos.weight,
                     'candidates': sorted(
-                        (_serialize_candidate(c) for c in resolution['candidates']),
+                        (serialize_entity_candidate(c) for c in resolution['candidates']),
                         key=lambda c: (c['company_id'], c['name']),
                     ),
                 }
@@ -625,34 +639,20 @@ def run_xray(
     adjacent_hits = [h for h in all_hits if h.role == 'adjacent']
     adj_details = bool(include_adjacent)
 
-    by_ontology = _wrap_risk_bucket(
-        _build_dimension_items(
-            direct_hits,
-            lambda h: [(h.ontology_id, (h.ontology_title, h.adapter))],
-            lambda k, m, _: {'ontology_id': k, 'ontology_title': m[0], 'adapter': m[1]},
-            include_exposures=False,
-        ),
-        _build_dimension_items(
-            adjacent_hits,
-            lambda h: [(h.ontology_id, (h.ontology_title, h.adapter))],
-            lambda k, m, _: {'ontology_id': k, 'ontology_title': m[0], 'adapter': m[1]},
-            include_exposures=adj_details,
-        ),
+    by_ontology = _build_risk_bucket(
+        direct_hits,
+        adjacent_hits,
+        lambda h: [(h.ontology_id, (h.ontology_title, h.adapter))],
+        lambda k, m, _: {'ontology_id': k, 'ontology_title': m[0], 'adapter': m[1]},
+        include_adjacent_exposures=adj_details,
     )
 
-    by_segment = _wrap_risk_bucket(
-        _build_dimension_items(
-            direct_hits,
-            lambda h: [((h.ontology_id, h.segment_id), h.segment_label)],
-            lambda k, m, _: {'ontology_id': k[0], 'segment_id': k[1], 'segment_label': m},
-            include_exposures=False,
-        ),
-        _build_dimension_items(
-            adjacent_hits,
-            lambda h: [((h.ontology_id, h.segment_id), h.segment_label)],
-            lambda k, m, _: {'ontology_id': k[0], 'segment_id': k[1], 'segment_label': m},
-            include_exposures=adj_details,
-        ),
+    by_segment = _build_risk_bucket(
+        direct_hits,
+        adjacent_hits,
+        lambda h: [((h.ontology_id, h.segment_id), h.segment_label)],
+        lambda k, m, _: {'ontology_id': k[0], 'segment_id': k[1], 'segment_label': m},
+        include_adjacent_exposures=adj_details,
     )
 
     by_node = _wrap_risk_bucket(
@@ -660,57 +660,32 @@ def run_xray(
         _build_node_items(adjacent_hits, include_exposures=adj_details),
     )
 
-    by_global_alignment = _wrap_risk_bucket(
-        _build_dimension_items(
-            direct_hits,
-            lambda h: [(h.global_alignment or 'unknown', None)],
-            lambda k, _m, _: {'global_alignment': k},
-            include_exposures=False,
-        ),
-        _build_dimension_items(
-            adjacent_hits,
-            lambda h: [(h.global_alignment or 'unknown', None)],
-            lambda k, _m, _: {'global_alignment': k},
-            include_exposures=adj_details,
-        ),
+    by_global_alignment = _build_risk_bucket(
+        direct_hits,
+        adjacent_hits,
+        lambda h: [(h.global_alignment or 'unknown', None)],
+        lambda k, _m, _: {'global_alignment': k},
+        include_adjacent_exposures=adj_details,
     )
 
-    by_customer_anchor = _wrap_risk_bucket(
-        _build_dimension_items(
-            direct_hits,
-            lambda h: [(anchor, None) for anchor in h.customer_anchors],
-            lambda k, _m, _: {'customer_anchor': k},
-            include_exposures=False,
-        ),
-        _build_dimension_items(
-            adjacent_hits,
-            lambda h: [(anchor, None) for anchor in h.customer_anchors],
-            lambda k, _m, _: {'customer_anchor': k},
-            include_exposures=adj_details,
-        ),
+    by_customer_anchor = _build_risk_bucket(
+        direct_hits,
+        adjacent_hits,
+        lambda h: [(anchor, None) for anchor in h.customer_anchors],
+        lambda k, _m, _: {'customer_anchor': k},
+        include_adjacent_exposures=adj_details,
     )
 
-    by_facet = _wrap_risk_bucket(
-        _build_dimension_items(
-            direct_hits,
-            lambda h: [(fid, flabel) for fid, flabel in h.facets],
-            lambda k, m, bh: {
-                'facet_id': k,
-                'facet_label': m,
-                'ontologies': sorted({h.ontology_id for h in bh}),
-            },
-            include_exposures=False,
-        ),
-        _build_dimension_items(
-            adjacent_hits,
-            lambda h: [(fid, flabel) for fid, flabel in h.facets],
-            lambda k, m, bh: {
-                'facet_id': k,
-                'facet_label': m,
-                'ontologies': sorted({h.ontology_id for h in bh}),
-            },
-            include_exposures=adj_details,
-        ),
+    by_facet = _build_risk_bucket(
+        direct_hits,
+        adjacent_hits,
+        lambda h: [(fid, flabel) for fid, flabel in h.facets],
+        lambda k, m, bh: {
+            'facet_id': k,
+            'facet_label': m,
+            'ontologies': sorted({h.ontology_id for h in bh}),
+        },
+        include_adjacent_exposures=adj_details,
     )
 
     substitution_risks = _wrap_risk_bucket(

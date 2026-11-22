@@ -5,7 +5,13 @@ date: 2026-11-22
 
 # `to-ontology` 仅通过无状态脱敏只读契约与下游行情/持仓技能集成
 
-在现实投资工作流中，`to-ontology` 需要赋能盘中行情监控（`a-share-intraday-analysis`）、舆情预警（`finagent-monitor`）和持仓风控（`portfolio-sync` / `invest-review`），但我们决定让 `to-ontology` 严格保持为**低频静态语义底座**：绝不引入实时行情采集、绝不直连 `portfolio-sync` 私有 SQLite 数据库、绝不落盘任何私人持仓数据，也不为单个下游技能硬编码私有输出格式；所有跨技能协作统一通过无状态、带 `schema_version` 的只读契约（`watchlist` 导出、`lookup` 反查与纯内存脱敏 `xray` 持仓穿透）完成。
+## Context
+
+在现实投资工作流中，`to-ontology` 需要赋能盘中行情监控（`a-share-intraday-analysis`）、舆情预警（`finagent-monitor`）和持仓风控（`portfolio-sync` / `invest-review`）。如果为每个下游技能直接接入行情采集、私有持仓数据库或定制私有输出格式，会污染静态产业本体的真值边界并引入私人财务字段泄露风险。
+
+## Decision
+
+我们决定让 `to-ontology` 严格保持为**低频静态语义底座**：绝不引入实时行情采集、绝不直连 `portfolio-sync` 私有 SQLite 数据库、绝不落盘任何私人持仓数据，也不为单个下游技能硬编码私有输出格式；所有跨技能协作统一通过无状态、带 `schema_version` 的只读契约（`watchlist` 导出、`lookup` 反查与纯内存脱敏 `xray` 持仓穿透）完成。
 
 ## Considered Options
 
