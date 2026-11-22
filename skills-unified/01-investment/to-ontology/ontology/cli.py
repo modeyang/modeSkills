@@ -10,9 +10,12 @@ import yaml
 
 from .build import render
 from .config import SLUG, load, yaml_error
+from .companies import PUBLIC_MARKETS
 from .coverage import coverage
 from .graph import query, export, shock
+from .lookup import run_lookup
 from .purity import format_pure_plays_table
+from .targets import TargetArgumentError, TargetLoadError, add_target_arguments, load_targets
 
 
 def scaffold(target, name, title, force):
@@ -110,9 +113,45 @@ def main():
     init.add_argument('--name', required=True, help='ontology slug')
     init.add_argument('--title', required=True)
     init.add_argument('--force', action='store_true', help='merge without overwriting existing files')
+    lookup_parser = commands.add_parser('lookup', help='cross-ontology lookup by ticker or company name/id')
+    add_target_arguments(lookup_parser)
+    lookup_key = lookup_parser.add_mutually_exclusive_group(required=True)
+    lookup_key.add_argument('--ticker', help='security ticker or bare numeric code')
+    lookup_key.add_argument('--query', help='company name or company_id (includes PRIVATE entities)')
+    lookup_parser.add_argument('--market', choices=PUBLIC_MARKETS, help='optional market hint to disambiguate bare codes')
+    lookup_parser.add_argument('--depth', type=int, default=0, help='directed supply neighbor expansion depth (default: 0)')
+    lookup_parser.add_argument('--json', action='store_true', help='emit JSON output')
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
+    if args.command == 'lookup':
+        try:
+            ontologies, skipped = load_targets(
+                ontologies=args.ontology,
+                investrag_root=args.investrag_root,
+                registries=args.registry,
+                manifest=args.manifest,
+                skip_invalid=args.skip_invalid,
+            )
+            result = run_lookup(
+                ontologies,
+                skipped,
+                ticker=args.ticker,
+                query_text=args.query,
+                market=args.market,
+                depth=args.depth,
+            )
+        except TargetArgumentError as exc:
+            print(f'lookup: {exc}', file=sys.stderr)
+            return 2
+        except TargetLoadError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(f'lookup: {exc}', file=sys.stderr)
+            return 2
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     data, errors = load(args.ontology_dir, getattr(args, 'config', None))
     if args.command == 'build' and getattr(args, 'adapter', None) and data and data['config'].get('adapter') != args.adapter:
         errors.append(f'adapter: configuration does not match --adapter {args.adapter}')
