@@ -52,7 +52,7 @@ python3 -m ontology.cli export examples/pcb-industry --format jsonl > triples.js
 
 所有查询均输出 JSON；`--json` 明确机器可读模式。供给方向只使用 `feeds`、`processed_into` 的原方向及 `uses` 的反方向；上游查询反转上述方向。竞争、替代、相邻关系不参与遍历。`nodes` 不含 `origin`，`distance` 是最短边数；`relations` 包含全部最短路径上的关系（包括平行边），保留原始 `from`/`to`，另用 `traversal_from`、`traversal_to` 和 `traversal_direction` 标记实际行进方向。环不重复展开，回边及非最短路径不输出。结合 `--stage` 时，保留匹配节点及其全部最短路径的中间节点和关系；起点由 `origin` 表示，因此关系不会悬空。无方向时阶段只筛选节点。冲击公司包含起点及可达节点的业务 exposure；PCB 草图没有公司，结果为空。结构可达不证明价格或利润传导、公司受损，也不构成投资建议。
 
-`--pure-plays` 明确标记未量化、无法按纯度排序；公司按 ID 和业务 ID 列示，与 direct/adjacent 无关，不推测纯度或收入占比。
+`--pure-plays` 消费已录入的 `revenue_exposure_pct`、`profit_contribution_pct`、`supply_tier` 与 `verification_status`，按三层硬隔离 `Purity Tier`（`tier_1_verified_quantified` / `tier_2_unverified_estimated` / `tier_3_unquantified_or_disputed`）分桶输出：默认仅含 `direct` 并输出终端对比表，加 `--include-adjacent` 展开相邻业务，加 `--json` 输出带 `tiers` 与 `ranking_policy` 的结构化 JSON；Tier 1 与 Tier 2 按区间中值降序（保留原始区间），Tier 3 不参与纯度排序并固定按 `company_id`/`business_id` 升序。
 
 三种格式均保存节点、原始关系、公司与业务 exposure，包括相对 evidence 路径；不包含证据文件内容，恢复引用需保留原本体目录中的证据文件。导出会启发式检查记录中的本机绝对路径，并拒绝检测到的路径。多重边不合并。格式和恢复：
 
@@ -62,6 +62,27 @@ python3 -m ontology.cli export examples/pcb-industry --format jsonl > triples.js
 
 导出和查询先执行完整校验；错误写标准错误并非零退出，不输出部分图。
 
+## P0 只读语义契约验收清单（#155 / #156–#162）
+
+除单本体 `validate`/`coverage`/`build` 外，P0 新增能力须逐项通过以下验收判据：
+
+1. **Schema 与 `coverage`（`node_kind` / `Security Listing`）**：
+   - `node_kind` 仅接受 `supply`/`sink`/`external`/`bridge`（缺省 `supply`），非法枚举校验报错；`coverage --json` 自动从 `unmappedNodes` 排除 `sink`/`bridge`，并将未映射 `external` 节点输出到 `externalUnmappedNodes`。
+   - 公司卡可选 `market`（9 项受控枚举含 `PRIVATE`）与 `listings`（禁止 `PRIVATE`、禁止重复 `(market, normalized_ticker)`）；`market: PRIVATE` 允许省略 `ticker`，非 `PRIVATE` 缺 `ticker` 报错；存量卡片零破坏兼容。
+2. **`--pure-plays` 与离线 HTML `Purity Tier` 竞品对比矩阵**：
+   - `query <dir> --node <id> --pure-plays [--include-adjacent] [--json]` 严格按 Tier 1 / Tier 2 / Tier 3 硬隔离，绝不跨桶混排，Tier 3 固定按 `company_id`/`business_id` 升序并附未参与排序说明。
+   - `build` 产出的单文件 HTML 内嵌 `GRAPH_DATA.nodePurityTiers`，点击节点展示与 CLI 100% 一致的 11 列三层对比矩阵及「仅看直接业务 / 含相邻」交互开关（静态断言见 `tests/test_purity_matrix_viewer.py`，有 Chromium 时运行 `tests/browser-purity-matrix.js`）。
+3. **多本体加载与跨本体反查（`lookup`）**：
+   - 同时支持 `--ontology`（可重复）、`--investrag-root` + `--registry`（单 YAML 或目录扫描）与 `--manifest`（混排 `generic`/`investrag`，相对路径且防越界）；默认 fail-fast 返回非零，传 `--skip-invalid` 时在 `skipped_ontologies` 透明记录失败本体与原因。
+   - `lookup --ticker` 对 A 股/港股/美股代码确定性归一并命中主 `ticker` 与多地 `listings`；裸代码跨市场冲突时返回 `status: "ambiguous"` 与 `candidates` 绝不猜测；`--query` 可检索公司名、`company_id` 与 `PRIVATE` 实体；`--depth >= 1` 展开有向供给上下游；`legacy_only` 卡显式标 `legacy: true` 与 `verification_status: "unverified"`。
+4. **标准监控清单契约（`watchlist`）**：
+   - 输出 `schema_version: 1` 的 JSON，含 `notice`、`filters`、`ontologies`、`summary`、`items`、`external_items`、`by_node`、`by_thesis`、`skipped_ontologies`。
+   - 支持 `--node`/`--segment`/`--facet`/`--thesis`/`--market`/`--role`/`--include-external` 组合筛选；自动排除 `sink`/`bridge`；默认将 `external` 节点隔离到 `external_items`；输出零宿主绝对路径、零行情与交易建议。
+5. **无状态脱敏持仓穿透（`xray`）**：
+   - 兼容脱敏权重 JSON（0–1 显式权重，总和 ≤ 1，`weight_basis: "explicit_weights"`）与 `portfolio-sync` 管道 JSON（`--input -`，仅按股票市值归一化并标 `equity_only_normalized`；无权重/市值则回退 `equal_weight_fallback` 并附警告）。
+   - **隐私与零落盘红线**：内存中执行白名单投影，静默丢弃并严禁在 stdout、stderr 或任何文件中回显 `account_id`、`name`、`quantity`、`cost`、`price`、`value`、`market_value`、`total_market_value`；不连接任何外部数据库、不写入磁盘文件。
+   - **统计口径防错**：`coverage`（`Portfolio Coverage`）互斥可加总（`additive: true`）；`by_ontology`、`by_segment`、`by_node`、`by_global_alignment`、`by_customer_anchor`、`by_facet`、`substitution_risks` 全部显式标 `non_additive: true` 与 `metric: "max_blast_radius"`，主桶仅计 `direct`，`adjacent` 归入 `adjacent_reference`；存在 `revenue_exposure_pct` 时附可选 `revenue_weighted_exposure`，缺失保持 `null`；`substitution_risks` 扫描命中节点作为 `to` 端的 `substitute_for` 边并透传 `confidence` 与 `tipping_point`。
+
 ## 覆盖清单（`coverage --json`）
 
 ```sh
@@ -70,13 +91,15 @@ uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --js
 
 | 字段 | 含义 | 出现时怎么办 |
 | --- | --- | --- |
-| `unmappedNodes` | 没有任何公司 exposure 指向的节点 | 补公司映射，或明确记为本轮缺口 |
+| `unmappedNodes` | 没有任何公司 exposure 指向且 `node_kind` 为 `supply`（含缺省）的节点；自动排除 `sink`、`bridge` | 补公司映射，或明确记为本轮供给缺口 |
+| `externalUnmappedNodes` | 尚未映射公司的 `node_kind: external`（目标市场外）节点 | 按需记录海外锚点或保留为市场外缺口，不与本土供给缺口混报 |
 | `unresolved` | 边或 exposure 引用了不存在的节点 | 改 ID 或补节点声明 |
 | `staleAssignments` | legacy `chain_nodes`/`chain_adjacent` 里多出的节点 | 双写对账后删除或用 exposure 表达 |
 | `missingAssignments` | exposure 有、legacy 字段没跟上的节点 | 补齐 legacy 字段或完成迁移 |
 | `invalidEvidence` | 证据路径不存在、越界或为绝对路径 | 恢复文件或改路径，别删证据 |
 | `unmigratedCards` | 只有 legacy 字段、没有 exposure 的公司卡 | 只读可用；迁移后从清单消失 |
 | `unquantifiedExposures` | 直接业务未填写 `revenue_exposure_pct` | 补有证据的占比区间；仍未知就保留为缺口，不填 0 |
+| `missingTippingPoints` | 未填写 `tipping_point` 的 `substitute_for` 边序号与两端节点 | 补有依据的可观测触发条件，或保留为缺口 |
 | `missingEvidence` | `nodeCount` / `edgeCount` 与缺证节点、边清单 | 补 `evidence` 相对路径，或如实记为来源缺失；缺证不是通过 |
 | `errors` | 配置、节点、边、exposure 校验错误 | 先修错误再构建 |
 
@@ -112,9 +135,7 @@ uv run --with pyyaml python -m ontology.cli coverage examples/demo-ontology --js
 - 业务关系与证据状态分开；未知单项收入如实标注，不以 adjacent 代替 unverified；同一来源可支持多个有独立交付边界的功能，但不重复汇总收入。
 - 构建后读取实际 HTML 内嵌数据，核对新增节点、公司、归属和统计；原文、抽取、来源索引、研究报告、主档及日志按宿主约定同步。
 
-当前发现队列、core/related 优先级及 external/sink 分类主要在文档中人工维护。机器 coverage 不能证明库外候选已完整发现；INVESTRAG 专用入口和通用 CLI 的 coverage 字段、退出码与 Exposure 校验范围须分别核对，不能用通用 CLI 契约推断专用入口能力。
-
-后续若实现机器字段，优先在已有 CLI/适配器 fixture 测试接缝验收：缺卡候选仍可见、已排除有理由、市场外与需求节点不算遗漏、坏代码/坏路径失败且不写产物、同笔收入不重复汇总，以及已有本体回归。这些属于后续实现要求，本轮文档更新没有实现自动发现或新增 schema。
+`node_kind`（`supply`/`sink`/`external`/`bridge`）与 `Security Listing`（`market`/`listings`/`PRIVATE`）现已由 Schema、`validate`、`coverage` 与 `watchlist` 原生机读校验；但库外候选发现队列、`core`/`related` 研究优先级与来源真实性核验仍由人工台账维护，机器 `coverage` 不能证明库外候选已完整发现。旧版 `investrag/build_ontology_view.py` 专用入口与通用 `ontology.cli` 的字段和退出码仍须分别核对，日常跨本体消费应统一使用 `ontology.cli`。
 
 ## 常见失败模式
 
@@ -152,8 +173,11 @@ grep -nE '<script[^>]+src=|<link[^>]+href=|https?://|/Us[e]rs/|/ho[m]e/|/tm[p]/'
 python3 scripts/acceptance.py
 
 # 5. 仓库控制平面（在仓库根目录）
+python3 deploy_skills.py
 python3 scripts/skill_harness.py registry validate
 python3 scripts/skill_harness.py lock check
+python3 scripts/skill_harness.py profile resolve project/modeskills
+python3 -m unittest discover -s tests/skill_harness -p 'test_*.py' -v
 
 # 6. 提交前空白与范围
 git diff --check
