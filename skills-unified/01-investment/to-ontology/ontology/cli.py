@@ -15,8 +15,9 @@ from .coverage import coverage
 from .graph import query, export, shock
 from .lookup import run_lookup
 from .purity import format_pure_plays_table
-from .targets import TargetArgumentError, TargetLoadError, add_target_arguments, load_targets
+from .targets import TargetArgumentError, TargetLoadError, add_target_arguments, load_targets, sanitize_error_text
 from .watchlist import VALID_ROLES, run_watchlist
+from .xray import XRayInputError, read_portfolio_input, run_xray
 
 
 def scaffold(target, name, title, force):
@@ -132,6 +133,11 @@ def main():
     watchlist_parser.add_argument('--role', choices=VALID_ROLES, default='all', help='exposure role filter (default: all)')
     watchlist_parser.add_argument('--include-external', action='store_true', help='include external node items in main items and reverse indices')
     watchlist_parser.add_argument('--json', action='store_true', help='emit JSON output')
+    xray_parser = commands.add_parser('xray', help='stateless redacted portfolio X-Ray & substitution risk radar')
+    add_target_arguments(xray_parser)
+    xray_parser.add_argument('--input', required=True, help='path to portfolio JSON file or "-" for stdin')
+    xray_parser.add_argument('--include-adjacent', action='store_true', help='include detailed adjacent exposure breakdowns in adjacent_reference')
+    xray_parser.add_argument('--json', action='store_true', help='emit JSON output')
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
@@ -192,6 +198,30 @@ def main():
         except ValueError as exc:
             print(f'watchlist: {exc}', file=sys.stderr)
             return 2
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == 'xray':
+        try:
+            raw_input_text = read_portfolio_input(args.input)
+            ontologies, skipped = load_targets(
+                ontologies=args.ontology,
+                investrag_root=args.investrag_root,
+                registries=args.registry,
+                manifest=args.manifest,
+                skip_invalid=args.skip_invalid,
+            )
+            result = run_xray(
+                ontologies,
+                skipped,
+                raw_input_text=raw_input_text,
+                include_adjacent=args.include_adjacent,
+            )
+        except (TargetArgumentError, XRayInputError, ValueError) as exc:
+            print(f'xray: {sanitize_error_text(str(exc))}', file=sys.stderr)
+            return 2
+        except TargetLoadError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     data, errors = load(args.ontology_dir, getattr(args, 'config', None))
