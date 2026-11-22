@@ -1,8 +1,8 @@
 """Report coverage gaps using the same inputs and validation as the builder."""
 
-KEYS = ('unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-        'invalidEvidence', 'unmigratedCards', 'unquantifiedExposures',
-        'missingTippingPoints', 'errors')
+KEYS = ('unmappedNodes', 'externalUnmappedNodes', 'unresolved', 'staleAssignments',
+        'missingAssignments', 'invalidEvidence', 'unmigratedCards',
+        'unquantifiedExposures', 'missingTippingPoints', 'errors')
 
 
 def coverage(data, errors):
@@ -42,8 +42,16 @@ def coverage(data, errors):
                                        for n in sorted(nodes))
     nodes = data['config'].get('nodes')
     if isinstance(nodes, list):
-        result['unmappedNodes'] = [n['id'] for n in nodes if isinstance(n, dict)
-                                   and isinstance(n.get('id'), str) and n['id'] not in mapped]
+        result['unmappedNodes'] = [
+            n['id'] for n in nodes if isinstance(n, dict)
+            and isinstance(n.get('id'), str) and n['id'] not in mapped
+            and n.get('node_kind', 'supply') == 'supply'
+        ]
+        result['externalUnmappedNodes'] = [
+            n['id'] for n in nodes if isinstance(n, dict)
+            and isinstance(n.get('id'), str) and n['id'] not in mapped
+            and n.get('node_kind') == 'external'
+        ]
         # A node or edge without evidence is a source gap, never a silent pass.
         node_gaps = [n['id'] for n in nodes if isinstance(n, dict)
                      and isinstance(n.get('id'), str) and not n.get('evidence')]

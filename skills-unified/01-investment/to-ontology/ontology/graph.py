@@ -65,7 +65,7 @@ def companies(data, node_ids):
         for exposure in company['exposures']:
             if exposure['node'] in node_ids:
                 result.append({'company_id': company['company_id'], 'name': company['name'],
-                               'ticker': company['ticker'], 'exposure': exposure})
+                               'ticker': company.get('ticker'), 'exposure': exposure})
     return sorted(result, key=lambda c: (c['company_id'], c['exposure']['business_id']))
 
 
