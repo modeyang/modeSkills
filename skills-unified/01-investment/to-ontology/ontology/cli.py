@@ -10,12 +10,13 @@ import yaml
 
 from .build import render
 from .config import SLUG, load, yaml_error
-from .companies import PUBLIC_MARKETS
+from .companies import MARKETS, PUBLIC_MARKETS
 from .coverage import coverage
 from .graph import query, export, shock
 from .lookup import run_lookup
 from .purity import format_pure_plays_table
 from .targets import TargetArgumentError, TargetLoadError, add_target_arguments, load_targets
+from .watchlist import VALID_ROLES, run_watchlist
 
 
 def scaffold(target, name, title, force):
@@ -121,6 +122,16 @@ def main():
     lookup_parser.add_argument('--market', choices=PUBLIC_MARKETS, help='optional market hint to disambiguate bare codes')
     lookup_parser.add_argument('--depth', type=int, default=0, help='directed supply neighbor expansion depth (default: 0)')
     lookup_parser.add_argument('--json', action='store_true', help='emit JSON output')
+    watchlist_parser = commands.add_parser('watchlist', help='export read-only Watchlist Contract across loaded ontologies')
+    add_target_arguments(watchlist_parser)
+    watchlist_parser.add_argument('--node', action='append', default=[], help='filter by node id (repeatable)')
+    watchlist_parser.add_argument('--segment', action='append', default=[], help='filter by segment id (repeatable)')
+    watchlist_parser.add_argument('--facet', action='append', default=[], help='filter by facet id or key=value (repeatable)')
+    watchlist_parser.add_argument('--thesis', action='append', default=[], help='filter by thesis id (repeatable)')
+    watchlist_parser.add_argument('--market', action='append', choices=MARKETS, default=[], help='filter by market (repeatable)')
+    watchlist_parser.add_argument('--role', choices=VALID_ROLES, default='all', help='exposure role filter (default: all)')
+    watchlist_parser.add_argument('--include-external', action='store_true', help='include external node items in main items and reverse indices')
+    watchlist_parser.add_argument('--json', action='store_true', help='emit JSON output')
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
@@ -149,6 +160,37 @@ def main():
             return 1
         except ValueError as exc:
             print(f'lookup: {exc}', file=sys.stderr)
+            return 2
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == 'watchlist':
+        try:
+            ontologies, skipped = load_targets(
+                ontologies=args.ontology,
+                investrag_root=args.investrag_root,
+                registries=args.registry,
+                manifest=args.manifest,
+                skip_invalid=args.skip_invalid,
+            )
+            result = run_watchlist(
+                ontologies,
+                skipped,
+                nodes=args.node,
+                segments=args.segment,
+                facets=args.facet,
+                theses=args.thesis,
+                markets=args.market,
+                role=args.role,
+                include_external=args.include_external,
+            )
+        except TargetArgumentError as exc:
+            print(f'watchlist: {exc}', file=sys.stderr)
+            return 2
+        except TargetLoadError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(f'watchlist: {exc}', file=sys.stderr)
             return 2
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
