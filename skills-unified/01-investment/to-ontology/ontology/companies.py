@@ -8,6 +8,8 @@ import yaml
 from .config import check_facets, check_percentage, yaml_error
 
 SUPPLY_TIERS = ('tier_1', 'tier_2', 'sub_contractor')
+MARKETS = ('CN-A', 'HK', 'US', 'JP', 'TW', 'KR', 'EU', 'PRIVATE', 'OTHER')
+PUBLIC_MARKETS = tuple(market for market in MARKETS if market != 'PRIVATE')
 
 
 def load_companies(directory, path, nodes, facets, errors, cards=None,
@@ -45,9 +47,10 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
         if path_errors:
             errors.extend(path_errors)
             continue
-        for field in (('company_id', 'name') if allow_legacy else ('company_id', 'name', 'ticker')):
+        for field in ('company_id', 'name'):
             if not isinstance(company.get(field), str) or not company[field].strip():
                 errors.append(f'{label}.{field}: required string')
+        validate_security_identity(company, label, allow_legacy, errors)
         ident = company.get('company_id')
         if isinstance(ident, str):
             if ident in ids:
@@ -104,6 +107,99 @@ def load_companies(directory, path, nodes, facets, errors, cards=None,
         companies.append(company)
     return companies
 
+
+
+CNA_PREFIX = re.compile(r'^(SH|SZ|BJ)[.\-_]?(\d{6})$')
+CNA_SUFFIX = re.compile(r'^(\d{6})\.(SH|SZ|BJ)$')
+CNA_BARE = re.compile(r'^(\d{6})$')
+HK_SUFFIX = re.compile(r'^(\d{1,5})\.HK$')
+HK_PREFIX = re.compile(r'^HK[.\-_]?(\d{1,5})$')
+HK_BARE = re.compile(r'^(\d{1,5})$')
+
+
+def infer_market_from_ticker(ticker):
+    raw = ticker.strip().upper()
+    if CNA_PREFIX.fullmatch(raw) or CNA_SUFFIX.fullmatch(raw):
+        return 'CN-A'
+    if HK_SUFFIX.fullmatch(raw) or HK_PREFIX.fullmatch(raw):
+        return 'HK'
+    return None
+
+
+def normalize_ticker(ticker, market=None):
+    raw = ticker.strip().upper()
+    resolved = market or infer_market_from_ticker(raw)
+    if resolved == 'CN-A':
+        match = CNA_PREFIX.fullmatch(raw)
+        if match:
+            return f'{match[2]}.{match[1]}'
+        match = CNA_SUFFIX.fullmatch(raw)
+        if match:
+            return f'{match[1]}.{match[2]}'
+        match = CNA_BARE.fullmatch(raw)
+        if match:
+            digits = match[1]
+            if digits.startswith(('6', '900')):
+                return f'{digits}.SH'
+            if digits.startswith(('0', '2', '3')):
+                return f'{digits}.SZ'
+            if digits.startswith(('4', '8', '92')):
+                return f'{digits}.BJ'
+        return raw
+    if resolved == 'HK':
+        match = HK_SUFFIX.fullmatch(raw) or HK_PREFIX.fullmatch(raw) or HK_BARE.fullmatch(raw)
+        if match:
+            return f'{int(match[1]):05d}.HK'
+        return raw
+    return raw
+
+
+def validate_security_identity(company, label, allow_legacy, errors):
+    market = company.get('market')
+    has_market = 'market' in company
+    if has_market and (not isinstance(market, str) or market not in MARKETS):
+        errors.append(f'{label}.market: expected one of {" / ".join(MARKETS)}; got {market!r}')
+    is_private = market == 'PRIVATE'
+    ticker = company.get('ticker')
+    if is_private:
+        if 'ticker' in company and ticker is not None and not isinstance(ticker, str):
+            errors.append(f'{label}.ticker: expected string or null for PRIVATE market')
+    elif not allow_legacy or (isinstance(market, str) and market in PUBLIC_MARKETS):
+        if not isinstance(ticker, str) or not ticker.strip():
+            errors.append(f'{label}.ticker: required string')
+    listings = company.get('listings')
+    if listings is None:
+        return
+    if not isinstance(listings, list):
+        errors.append(f'{label}.listings: expected list of security listings')
+        return
+    seen = set()
+    if isinstance(ticker, str) and ticker.strip():
+        primary_market = (
+            market if isinstance(market, str) and market in PUBLIC_MARKETS
+            else (infer_market_from_ticker(ticker) if not has_market else None)
+        )
+        if primary_market:
+            seen.add((primary_market, normalize_ticker(ticker, primary_market)))
+    for idx, entry in enumerate(listings):
+        context = f'{label}.listings[{idx}]'
+        if not isinstance(entry, dict):
+            errors.append(f'{context}: expected mapping')
+            continue
+        entry_market = entry.get('market')
+        entry_ticker = entry.get('ticker')
+        market_ok = isinstance(entry_market, str) and entry_market in PUBLIC_MARKETS
+        if not market_ok:
+            errors.append(f'{context}.market: expected one of {" / ".join(PUBLIC_MARKETS)}; got {entry_market!r}')
+        ticker_ok = isinstance(entry_ticker, str) and bool(entry_ticker.strip())
+        if not ticker_ok:
+            errors.append(f'{context}.ticker: required string')
+        if market_ok and ticker_ok:
+            key = (entry_market, normalize_ticker(entry_ticker, entry_market))
+            if key in seen:
+                errors.append(f'{context}: duplicate security listing ({key[0]}, {key[1]})')
+            else:
+                seen.add(key)
 
 def check_evidence_paths(directory, values, context, errors):
     """Shared strict check for evidence lists: existing files relative to the ontology root."""

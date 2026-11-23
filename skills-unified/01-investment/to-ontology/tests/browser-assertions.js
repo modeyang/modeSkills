@@ -8,7 +8,14 @@
   try {
     check(location.hash === '#node=demo.sense.vision', 'initial hash');
     check($('details').textContent.includes('合成的视觉输入'), 'initial details');
-    check($('details').textContent.includes('示例感知科技') && $('details').textContent.includes('示例系统公司'), 'companies');
+    const directScopeBtn = document.querySelector('#purity-scope-toggle [data-scope="direct"]');
+    const withAdjScopeBtn = document.querySelector('#purity-scope-toggle [data-scope="with_adjacent"]');
+    check(directScopeBtn && withAdjScopeBtn, 'scope toggle present');
+    check(directScopeBtn.getAttribute('aria-pressed') === 'true' && withAdjScopeBtn.getAttribute('aria-pressed') === 'false', 'defaults to direct-only');
+    check($('details').textContent.includes('示例感知科技') && !$('details').textContent.includes('示例系统公司'), 'default direct-only companies');
+    check($('details').textContent.includes('直接业务') && $('details').querySelectorAll('a[href]').length === 1, 'default direct-only role and evidence');
+    withAdjScopeBtn.click();
+    check($('details').textContent.includes('示例感知科技') && $('details').textContent.includes('示例系统公司'), 'with-adjacent companies');
     check($('details').textContent.includes('直接业务') && $('details').textContent.includes('相邻业务') && $('details').querySelectorAll('a[href]').length === 2, 'exposure roles and evidence');
     $('search').value = '示例感知科技'; $('search').dispatchEvent(new Event('input'));
     check(visible().length === 2 && visible().some(n => n.dataset.node === 'demo.sense.vision') && visible().some(n => n.dataset.node === 'demo.compute.controller'), 'company search');

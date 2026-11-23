@@ -7,6 +7,7 @@ from collections import deque
 
 from .companies import check_no_host_paths
 from .config import STAGE_LABELS
+from .purity import pure_plays_for_nodes
 
 # shortcut: known roots, drive letters, UNC and slash-leading ASCII tokens are detectable; unclassifiable path-like prose can only be approximated, so this is not a guarantee against leaks.
 HOST_PATH = re.compile(
@@ -65,13 +66,16 @@ def companies(data, node_ids):
         for exposure in company['exposures']:
             if exposure['node'] in node_ids:
                 result.append({'company_id': company['company_id'], 'name': company['name'],
-                               'ticker': company['ticker'], 'exposure': exposure})
+                               'ticker': company.get('ticker'), 'exposure': exposure})
     return sorted(result, key=lambda c: (c['company_id'], c['exposure']['business_id']))
 
 
 def query(data, args):
     if args.depth < 1:
         raise ValueError('depth must be at least 1')
+    include_adjacent = bool(getattr(args, 'include_adjacent', False))
+    if include_adjacent and not args.pure_plays:
+        raise ValueError('--include-adjacent requires --pure-plays')
     if (args.upstream or args.downstream or args.pure_plays) and not args.node:
         raise ValueError('--node is required with direction or --pure-plays')
     if not (args.node or args.stage or args.theses):
@@ -103,9 +107,13 @@ def query(data, args):
     if args.pure_plays:
         # A node selection always refers to that node, intersected with the stage filter.
         selected = {args.node} if not args.stage or any(n['id'] == args.node and n.get('stage') == args.stage for n in all_nodes) else set()
-        result['companies'] = companies(data, selected)
-        result['ranking'] = '未量化：缺少可追溯且可比较的纯度百分比，无法按纯度排序。'
-        result['warning'] = '公司按 ID 和业务 ID 列示，不代表纯度排名。'
+        tiered = pure_plays_for_nodes(data['companies'], selected, include_adjacent=include_adjacent)
+        result.update(tiered)
+        result['notice'] = (
+            NOTICE
+            + ' 纯度分桶按证据确定性硬隔离：Tier 1（已核验量化）与 Tier 2（未核验估算）绝不跨桶混排；'
+            + 'Tier 3（未量化/争议/过期/遗留）未参与纯度排序。'
+        )
     return result
 
 

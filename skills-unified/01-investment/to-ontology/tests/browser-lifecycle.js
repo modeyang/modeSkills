@@ -34,6 +34,8 @@
     check(pressed.length === 1 && pressed[0].textContent === '全部', 'stage filter state after reset');
     await wait();
     document.querySelector('[data-node="demo.compute.controller"]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    check(document.querySelector('#purity-scope-toggle [data-scope="direct"]').getAttribute('aria-pressed') === 'true', 'reset restores direct-only default');
+    document.querySelector('#purity-scope-toggle [data-scope="with_adjacent"]').click();
     check($('details').textContent.includes('全球对齐') && $('details').textContent.includes('切入海外龙头供应链'), 'global supply chain alignment shown');
     check(document.documentElement.scrollWidth <= innerWidth, '390px horizontal overflow');
     check(errors.length === 0, 'script errors: ' + errors.join(', '));

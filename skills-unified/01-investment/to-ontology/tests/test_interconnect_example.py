@@ -15,9 +15,9 @@ EXAMPLE = ROOT / 'examples/high-speed-interconnect'
 SEGMENTS = ['materials', 'tooling', 'components', 'subsystems', 'applications']
 SUBSTITUTE = {'from': 'interconnect.components.flyover_cable',
               'to': 'interconnect.components.backplane_connector'}
-COVERAGE_KEYS = {'unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-                 'invalidEvidence', 'unmigratedCards', 'unquantifiedExposures',
-                 'missingEvidence', 'missingTippingPoints', 'errors'}
+COVERAGE_KEYS = {'unmappedNodes', 'externalUnmappedNodes', 'unresolved', 'staleAssignments',
+                 'missingAssignments', 'invalidEvidence', 'unmigratedCards',
+                 'unquantifiedExposures', 'missingEvidence', 'missingTippingPoints', 'errors'}
 
 
 def endpoints(edge):

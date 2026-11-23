@@ -293,8 +293,8 @@ class CliTest(unittest.TestCase):
         result = self.run_cli('coverage', self.demo, '--json')
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = json.loads(result.stdout)
-        self.assertEqual(set(manifest), {'unmappedNodes', 'unresolved', 'staleAssignments',
-                                         'missingAssignments', 'invalidEvidence',
+        self.assertEqual(set(manifest), {'unmappedNodes', 'externalUnmappedNodes', 'unresolved',
+                                         'staleAssignments', 'missingAssignments', 'invalidEvidence',
                                          'unmigratedCards', 'unquantifiedExposures',
                                          'missingEvidence', 'missingTippingPoints', 'errors'})
         self.assertIn('demo.compute.controller', manifest['unmappedNodes'])
