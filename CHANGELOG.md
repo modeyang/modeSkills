@@ -1,5 +1,11 @@
 ## Unreleased
 
+### fix(portfolio-sync): MCP 空持仓误判与时效告警（#164）
+- 需求：避免上游错误空快照覆盖真实持仓，同时允许有清仓成交和首次无基线的情况。
+- 实现：持仓与流水逐标的核对，异常整次暂存隔离并输出私有诊断；保留 lastSyncTime 和过期告警；记录 MCP 与浏览器参数差异及降级流程。涉及 `skills-unified/01-investment/portfolio-sync/{scripts,tests,references}` 和 `control-plane/skills.lock.json`。
+- 验证：技能离线套件 116 项通过；MCP 定向套件 23 项通过；registry validate 通过。
+- 限制：官方 MCP 服务端不在本仓，路由参数映射未证实；时效阈值未覆盖节假日，流水覆盖和完整性仍依赖上游。
+
 ### feat(to-ontology): P0 只读语义底座契约、跨本体索引、持仓穿透与纯度分桶矩阵（[#155](https://github.com/modeyang/modeSkills/issues/155) / [PR #163](https://github.com/modeyang/modeSkills/pull/163)）
 - 需求：围绕 [Spec #155](https://github.com/modeyang/modeSkills/issues/155) 与 [ADR-0001](docs/adr/0001-to-ontology-readonly-contracts.md)，在不破坏 `to-ontology` 低频静态语义底座红线（零网络、零外部数据库直连、零私人持仓写盘、非投资建议）的前提下，打通证券标识与节点类型 Schema、三层纯度硬分桶对比、多本体联合加载反查、标准监控清单契约与无状态脱敏持仓穿透。
 - 实现：

@@ -85,6 +85,19 @@ for line in sys.stdin:
 
 
 class CollectorTest(unittest.TestCase):
+    def test_empty_diagnostic_reports_each_unexplained_position(self):
+        spec = importlib.util.spec_from_file_location('collector_diagnostic', SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as root, contextlib.closing(module.connect(Path(root) / 'ledger.sqlite')) as db:
+            prior = {'date': '2026-01-01', 'provenance': 'observed', 'date_confirmed': True,
+                     'completeness': 'complete', 'positions': [{'code': '000001', 'quantity': '100'}]}
+            db.execute('INSERT INTO observed_snapshots VALUES (?,?,?,?,?)',
+                       (1, 'synthetic', prior['date'], '2026-01-01T00:00:00+08:00', json.dumps(prior)))
+            result = module.empty_position_diagnostic(db, 'synthetic', '2026-01-02', {})
+            self.assertEqual(result['differences'], [{'code': '000001', 'expected_quantity': '100', 'sold_today': False}])
+
     def kaze_env(self, root, mode='ok'):
         bridge = root / 'fake-kaze-mcp'
         bridge.write_text(FAKE_KAZE_MCP)
@@ -271,10 +284,6 @@ print(json.dumps({'ok':True, 'data':{'status':200, 'body':body}}))
         subprocess.run(['node', str(Path(__file__).with_name('test_adapter.mjs'))], check=True)
 
     def test_numeric_manual_account_can_be_selected(self):
-        import importlib.util
-        from unittest.mock import patch
-        import contextlib
-        import io
         spec = importlib.util.spec_from_file_location('collector_numeric', SCRIPT)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -695,8 +704,10 @@ console.log(JSON.stringify({ok: true, data: await read(browser, {kind, account, 
             positions = {'upload_time':'1767225600','position':[{'code':'000001','count':'1'}]}
             total = 4001
             def fetch(kind, index=0, page=1):
-                if kind == 'accounts': return account
-                if kind == 'positions': return positions
+                if kind == 'accounts':
+                    return account
+                if kind == 'positions':
+                    return positions
                 start = (page-1)*200
                 return {'total':str(total),'page':str(page),'max_page':str((total+199)//200),'count':'200',
                         'list':[{'history_id':str(i),'entry_date':'2026-01-01','code':'000001'} for i in range(start,min(start+200,total))]}
@@ -806,7 +817,7 @@ if (form.get('page') !== '2' || form.get('count') !== '200' || form.get('manual_
 
             subprocess.run(base + ['import-holdings', str(source)], capture_output=True, text=True, check=True)
             latest = json.loads(subprocess.run(base + ['latest', '--account', 'synthetic-private-account'], capture_output=True, text=True, check=True).stdout)
-            self.assertEqual(latest['status'], 'no_observed_snapshot')
+            self.assertEqual(latest['status'], 'unverified')
             history = json.loads(subprocess.run(base + ['snapshots', '--date', '2026-10-28'], capture_output=True, text=True, check=True).stdout)
             self.assertEqual(history['status'], 'imported_unverified')
             snapshot = history['snapshots'][0]
@@ -883,7 +894,8 @@ if (form.get('page') !== '2' || form.get('count') !== '200' || form.get('manual_
                 insert('observed', dict(common, source_time='2026-01-02T01:00:00+08:00'), 5)
                 insert('observed', dict(common, source_time='not-a-time'), 6)
                 insert('imported', dict(common, import_version=2, observation_time='1767225600125', marker='imported-later'), 7)
-            self.assertEqual(command('latest')['snapshots'][0]['marker'], 'imported-later')
+            latest = command('latest')
+            self.assertEqual((latest['status'], latest['snapshots']), ('unverified', []))
             history = command('snapshots', '--date', '2026-01-01')['snapshots']
             self.assertTrue(any(item.get('source_time') == '2026-01-01T23:00:00+08:00' and item['provenance'] == 'unknown' for item in history))
 

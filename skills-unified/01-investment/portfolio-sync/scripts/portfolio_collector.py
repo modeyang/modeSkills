@@ -26,10 +26,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-if sys.version_info < (3, 11):
+if sys.version_info < (3, 11):  # noqa: UP036
     # Unattended runs resolve /usr/bin/python3 (3.9) unless the caller pins an absolute path; say so once.
-    raise SystemExit('portfolio-sync requires Python 3.11+ (got %d.%d); pin the interpreter path in cron.'
-                     % sys.version_info[:2])
+    raise SystemExit(f'portfolio-sync requires Python 3.11+ (got {sys.version_info.major}.{sys.version_info.minor}); '
+                     'pin the interpreter path in cron.')
 
 ACCOUNT_FIELDS = {'account_id', 'name', 'type', 'broker', 'broker_type', 'merge', 'updated_at'}
 SUMMARY_FIELDS = {'account_id', 'account_name', 'account_type', 'total_asset', 'total_value', 'cash', 'position_rate', 'profit', 'profit_rate', 'day_profit', 'day_rate', 'position_count'}
@@ -523,14 +523,22 @@ def parse_time(value):
 
 
 def imported_payload(payload):
-    item = json.loads(payload)
+    try:
+        item = json.loads(payload)
+    except (TypeError, ValueError):
+        raise ValueError('stored snapshot invalid') from None
+    if not isinstance(item, dict):
+        raise ValueError('stored snapshot invalid')
     if item.get('import_version') != 2 and item.get('provenance') == 'observed':
         item.update(provenance='unknown', verification_status='unconfirmed', date_confirmed=False, completeness='unverified')
     return item
 
 
 def import_snapshot(source, content):
-    raw = json.loads(content, parse_float=JsonNumber, parse_int=JsonNumber)
+    try:
+        raw = json.loads(content, parse_float=JsonNumber, parse_int=JsonNumber)
+    except (TypeError, ValueError):
+        raise ValueError('unsupported holdings format') from None
     if not isinstance(raw, dict):
         raise ValueError('unsupported holdings format')
     date_value = raw.get('date', raw.get('snapshot_date'))
@@ -700,7 +708,128 @@ def adopt_identity(db, account, item, cache, seen):
         json.dumps([account, key, position]).encode()).hexdigest(), key
 
 
-def collect(db, selected_account=None):
+def prior_complete_snapshot(db, account, date):
+    try:
+        rows = db.execute(
+            'SELECT payload FROM observed_snapshots WHERE account=? AND date<? ORDER BY date DESC, run_id DESC',
+            (account, date)).fetchall()
+    except sqlite3.Error:
+        return None
+    for (payload,) in rows:
+        try:
+            item = json.loads(payload)
+            if (isinstance(item, dict) and item.get('provenance') == 'observed'
+                    and item.get('date_confirmed') is True and item.get('completeness') == 'complete'
+                    and item.get('reconciliation') not in ('failed', 'unknown')):
+                return item
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def rolled_forward_quantities(positions, fills):
+    try:
+        expected = {row['code']: Decimal(row['quantity']) for row in positions}
+        for item in fills:
+            code, quantity, side = item.get('code'), canonical_number(item.get('quantity')), item.get('side')
+            if not isinstance(code, str) or quantity is None or side not in ('买入', '卖出', 'buy', 'sell'):
+                return None
+            delta = Decimal(quantity)
+            expected[code] = expected.get(code, Decimal(0)) + (delta if side in ('买入', 'buy') else -delta)
+        return expected
+    except (KeyError, TypeError, InvalidOperation, ValueError):
+        return None
+
+
+def reconcile_same_day_trades(db, account, snapshot, trades):
+    """Check weak-timestamp holdings against the prior snapshot plus intervening fills."""
+    daily = [item for (owner, _), (item, _) in trades.items()
+             if owner == account and item.get('date') == snapshot['date']]
+    if not daily:
+        return None
+    prior = prior_complete_snapshot(db, account, snapshot['date'])
+    if prior is None or not isinstance(prior.get('date'), str):
+        return 'unknown'
+    try:
+        if (dt.date.fromisoformat(snapshot['date']) - dt.date.fromisoformat(prior['date'])).days > 30:
+            return 'unknown'
+    except ValueError:
+        return 'unknown'
+    fills = [item for (owner, _), (item, _) in trades.items()
+             if owner == account and prior['date'] < item.get('date', '') <= snapshot['date']]
+    expected = rolled_forward_quantities(prior.get('positions'), fills)
+    try:
+        observed = {row['code']: Decimal(row['quantity']) for row in snapshot['positions']}
+    except (KeyError, TypeError, InvalidOperation, ValueError):
+        return 'unknown'
+    if expected is None:
+        return 'unknown'
+    return 'passed' if all(expected.get(code, Decimal(0)) == observed.get(code, Decimal(0))
+                           for code in expected.keys() | observed.keys()) else 'failed'
+
+
+def stage_pending_unreconciled_snapshots(db, run, snapshot):
+    has_sync_state = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_sync_state'").fetchone()
+    cursor_row = db.execute('SELECT cursor FROM portfolio_sync_state WHERE singleton=1').fetchone() if has_sync_state else None
+    cursor = cursor_row[0] if cursor_row else 0
+    rows = db.execute('SELECT seq,record FROM publication_outbox WHERE seq>? ORDER BY seq', (cursor,)).fetchall()
+    for seq, raw in rows:
+        try:
+            record = json.loads(raw)
+            source_time = parse_time(record.get('source_time')) if isinstance(record, dict) else None
+            same_day = source_time is not None and source_time.astimezone(SHANGHAI).date().isoformat() == snapshot['date']
+            if (not isinstance(record, dict) or record.get('kind') != 'snapshot'
+                    or record.get('account_id') != snapshot['account_id'] or not same_day):
+                continue
+        except (ValueError, TypeError, AttributeError):
+            continue
+        db.execute('INSERT INTO staged VALUES (?,?,?,?)',
+                   (run, 'snapshot_unreconciled', snapshot['account_id'], raw))
+        db.execute('DELETE FROM publication_outbox WHERE seq=?', (seq,))
+        db.execute('DELETE FROM snapshot_publication WHERE account=? AND source_time=?',
+                   (snapshot['account_id'], record['source_time']))
+
+
+def empty_position_diagnostic(db, account, today, trades):
+    """Return private per-code differences for an empty MCP snapshot."""
+    prior = prior_complete_snapshot(db, account, today)
+    if prior is None:
+        return {'baseline': 'unavailable', 'differences': []}
+    if (dt.date.fromisoformat(today) - dt.date.fromisoformat(prior['date'])).days > 30:
+        return {'baseline': 'available', 'baseline_date': prior['date'],
+                'differences': [{'reason': 'baseline_outside_trade_window'}]}
+    positions = prior.get('positions', [])
+    fills = [item for (owner, _), (item, _) in trades.items()
+             if owner == account and prior['date'] < item.get('date', '') <= today]
+    expected = rolled_forward_quantities(positions, fills)
+    if expected is None:
+        return {'baseline': 'available', 'differences': [{'reason': 'unusable_trade_data'}]}
+    sold_today = {item.get('code') for item in fills
+                  if item.get('date') == today and item.get('side') in ('卖出', 'sell')
+                  and Decimal(item['quantity']) > 0}
+    differences = [{'code': code, 'expected_quantity': str(quantity),
+                    'sold_today': code in sold_today}
+                   for code, quantity in sorted(expected.items())
+                   if quantity != 0 or (any(row.get('code') == code and Decimal(row['quantity']) > 0
+                                            for row in positions) and code not in sold_today)]
+    return {'baseline': 'available', 'baseline_date': prior['date'], 'differences': differences}
+
+
+# Weekday 09:30 Shanghai opens the new expected snapshot day; holidays are not modelled.
+STALE_DAY_START = dt.time(9, 30)
+
+
+def stale_upstream_cache(source_time, now):
+    local = now.astimezone(SHANGHAI)
+    expected = local.date()
+    if local.time() < STALE_DAY_START:
+        expected -= dt.timedelta(days=1)
+    while expected.weekday() >= 5:
+        expected -= dt.timedelta(days=1)
+    return source_time.astimezone(SHANGHAI).date() < expected
+
+
+def collect(db, selected_account=None):  # pyright: ignore[reportGeneralTypeIssues]
     global FETCH_CHANNEL
     FETCH_CHANNEL = None
     fetched = dt.datetime.now(dt.UTC).isoformat()
@@ -709,6 +838,8 @@ def collect(db, selected_account=None):
     snapshots = []
     trades = {}
     conflicts = 0
+    unreconciled_snapshots = 0
+    warnings = set()
     adoption = {}
     groups = {}
     seen_fills = {}
@@ -751,7 +882,7 @@ def collect(db, selected_account=None):
             except (ValueError, OverflowError, OSError):
                 raise ValueError('position_upload_time_invalid_or_mismatch') from None
             positions = position_data.get('position')
-            if not isinstance(positions, list) or not positions:
+            if not isinstance(positions, list) or (not positions and FETCH_CHANNEL not in IDLESS_CHANNELS):
                 raise ValueError('position_list_empty_or_unproven')
             normalized_positions = []
             codes = set()
@@ -776,9 +907,14 @@ def collect(db, selected_account=None):
                               'account': scalar_fields(account_row, {'name': 'name', 'type': 'type'}),
                               'positions': normalized_positions})
             snapshot = snapshots[-1]
+            staged.append(('snapshot', account, snapshot))
             if position_data.get('position_timestamp_proven') is False:
                 # MCP carries no independent position timestamp; keep that local, never published.
                 snapshot['position_timestamp_proven'] = False
+                snapshot['last_sync_time'] = account_row.get('last_sync_time')
+                if stale_upstream_cache(source_time, dt.datetime.now(dt.UTC)):
+                    snapshot['warnings'] = ['stale_upstream_cache']
+                    warnings.add('stale_upstream_cache')
             pagination = None
             identity_mode = None
             metadata_present = None
@@ -854,13 +990,21 @@ def collect(db, selected_account=None):
                     break
             else:
                 raise ValueError('page_limit_exceeded')
-            settled = {row['code'] for row in normalized_positions}
-            pending = sorted({item['code'] for (owner, _), (item, _) in trades.items()
-                              if owner == account and item.get('date') == snapshot['date']
-                              and item.get('side') in ('买入', 'buy') and item.get('code') not in settled})
-            if pending:
-                # A same-day buy can legitimately be absent from T+1 positions; label it instead of doubting the snapshot.
-                snapshot['pending_settlement_codes'] = pending
+            if snapshot.get('position_timestamp_proven') is False:
+                if not normalized_positions:
+                    today = dt.datetime.now(SHANGHAI).date().isoformat()
+                    diagnostic = empty_position_diagnostic(db, account, today, trades)
+                    snapshot['baseline_check'] = diagnostic['baseline']
+                    staged.append(('empty_position_diagnostic', account, diagnostic))
+                    if diagnostic['differences']:
+                        raise ValueError('mcp_upstream_inconsistent')
+                reconciliation = (None if not normalized_positions and snapshot.get('baseline_check') == 'unavailable'
+                                  else reconcile_same_day_trades(db, account, snapshot, trades))
+                if reconciliation is not None:
+                    snapshot['reconciliation'] = reconciliation
+                    if reconciliation != 'passed':
+                        snapshot['completeness'] = 'unverified'
+                        unreconciled_snapshots += 1
         final_accounts = fetch_raw('accounts')
         if selected_account is None:
             unchanged = final_accounts == account_data
@@ -907,6 +1051,9 @@ def collect(db, selected_account=None):
                 for snapshot in snapshots:
                     payload = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
                     db.execute('INSERT INTO observed_snapshots VALUES (?,?,?,?,?)', (run, snapshot['account_id'], snapshot['date'], snapshot['source_time'], payload))
+                    if snapshot['completeness'] != 'complete':
+                        stage_pending_unreconciled_snapshots(db, run, snapshot)
+                        continue
                     positions = [{('market_value' if k == 'value' else k): v for k, v in row.items()
                                   if k in ('code', 'quantity', 'cost', 'price', 'value')} for row in snapshot['positions']]
                     content = json.dumps(positions, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -918,7 +1065,8 @@ def collect(db, selected_account=None):
                                   'revision': revision, 'source_time': snapshot['source_time'], 'fetched_at': fetched,
                                   'proof': {'evidence_sha256': hashlib.sha256(payload.encode()).hexdigest(), 'provenance': 'observed',
                                             'date_confirmed': True, 'complete': True,
-                                            'source_consistency': 'best_effort'}, 'positions': positions}
+                                            'source_consistency': 'best_effort'}, 'positions': positions,
+                                  **({'reconciliation': snapshot['reconciliation']} if 'reconciliation' in snapshot else {})}
                         db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record, ensure_ascii=False, sort_keys=True),))
                         db.execute('INSERT INTO snapshot_publication VALUES (?,?,?,?) ON CONFLICT(account,source_time) DO UPDATE SET revision=excluded.revision,content_hash=excluded.content_hash', (snapshot['account_id'], snapshot['source_time'], revision, digest))
                 for (account, ident), (item, source_time) in trades.items():
@@ -961,8 +1109,12 @@ def collect(db, selected_account=None):
                                             'source_consistency': 'best_effort'}, 'execution': execution}
                         db.execute('INSERT INTO publication_outbox(record) VALUES (?)', (json.dumps(record, ensure_ascii=False, sort_keys=True),))
             result = {'status': 'complete', 'source_consistency': 'best_effort', 'source_atomicity': 'unknown', 'trade_conflicts': conflicts}
+            if unreconciled_snapshots:
+                result['unreconciled_snapshots'] = unreconciled_snapshots
             if FETCH_CHANNEL:
                 result['channel'] = FETCH_CHANNEL
+            if warnings:
+                result['warnings'] = sorted(warnings)
             print(json.dumps(result))
             return 0
         except ValueError as exc:
@@ -973,6 +1125,8 @@ def collect(db, selected_account=None):
     result = {'status': 'incomplete', 'reason': reason}
     if FETCH_CHANNEL:
         result['channel'] = FETCH_CHANNEL
+    if warnings:
+        result['warnings'] = sorted(warnings)
     print(json.dumps(result))
     return 1
 
@@ -1046,9 +1200,7 @@ def main():
             for payload, imported in rows:
                 item = imported_payload(payload) if imported else json.loads(payload)
                 source_time = parse_time(item.get('source_time', item.get('observation_time')))
-                if (item.get('provenance') != 'observed' or item.get('date_confirmed') is not True
-                        or item.get('completeness') != 'complete' or source_time is None
-                        or source_time.astimezone(SHANGHAI).date().isoformat() != item.get('date')):
+                if source_time is None or source_time.astimezone(SHANGHAI).date().isoformat() != item.get('date'):
                     continue
                 if args.account is None or item['account_id'] == args.account:
                     fetched = parse_time(item.get('fetched_at')) or dt.datetime.min.replace(tzinfo=dt.UTC)
@@ -1056,15 +1208,20 @@ def main():
                     current = latest_by_account.get(item['account_id'])
                     if current is None or key > current[0]:
                         latest_by_account[item['account_id']] = (key, item)
-            items = [item for _, item in latest_by_account.values()]
-            result = {'snapshots': items, 'status': 'observed' if items else 'no_observed_snapshot'}
+            candidates = [item for _, item in latest_by_account.values()]
+            items = [item for item in candidates if item.get('provenance') == 'observed'
+                     and item.get('date_confirmed') is True and item.get('completeness') == 'complete']
+            status = 'observed' if items else 'unverified' if candidates else 'no_observed_snapshot'
+            result = {'snapshots': items, 'status': status}
         elif args.cmd == 'snapshots':
             rows = db.execute('SELECT payload FROM imported WHERE date=? AND (? IS NULL OR account=?) ORDER BY rowid', (args.date.isoformat(), args.account, args.account))
             items = [imported_payload(row[0]) for row in rows]
             rows = db.execute('SELECT payload FROM observed_snapshots WHERE date=? AND (? IS NULL OR account=?) ORDER BY source_time, run_id', (args.date.isoformat(), args.account, args.account))
             items.extend(json.loads(row[0]) for row in rows)
             states = {item.get('verification_status', 'unconfirmed') for item in items}
-            status = 'observed' if states == {'observed'} else 'imported_unverified' if items else 'no_confirmed_or_imported_snapshot'
+            status = ('unreconciled' if any(item.get('reconciliation') in ('failed', 'unknown') for item in items)
+                      else 'observed' if states == {'observed'} else 'imported_unverified' if items
+                      else 'no_confirmed_or_imported_snapshot')
             result = {'snapshots': items, 'status': status}
         else:
             rows = db.execute('SELECT fetched_at,payload FROM observed_trades WHERE account=? AND date BETWEEN ? AND ? ORDER BY date, history_id', (args.account, args.start.isoformat(), args.end.isoformat()))

@@ -283,7 +283,7 @@ class Channel:
                 if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id']:
                     raise McpError('mcp_invalid_response')
                 upload = normalized_time(row.get('lastSyncTime'))
-                entry = {'upload_time': upload, 'name': row.get('name'), 'account_id': row['id']}
+                entry = {'upload_time': upload, 'last_sync_time': row.get('lastSyncTime'), 'name': row.get('name'), 'account_id': row['id']}
                 entry['fund_key' if kind in ('common', 'rzrq') else 'manual_id'] = row['id']
                 if kind == 'fund':
                     entry['fundid'] = row['id']
@@ -316,7 +316,9 @@ class Channel:
             raise McpError('mcp_sync_time_unproven')
         payload, text = self._tools().tool('queryStockPosition', params)
         positions = []
-        for holding in payload.get('holdings') or []:
+        if not isinstance(payload.get('holdings'), list):
+            raise McpError('mcp_invalid_response')
+        for holding in payload['holdings']:
             if not isinstance(holding, dict):
                 raise McpError('mcp_invalid_response')
             quantity = decimal_text(holding.get('holdQuantity'))
@@ -334,7 +336,9 @@ class Channel:
     def _verified(self, payload, positions, upload_time, text):
         """Prove the position set is internally consistent before the ledger may trust it."""
         reported = decimal_text(payload.get('totalMarketValue'))
-        if reported is None:
+        if reported is None and not positions and payload.get('totalMarketValue') is None:
+            reported = '0'
+        if reported is None or any(row['value'] is None for row in positions):
             raise McpError('mcp_invalid_response')
         total = sum((Decimal(row['value']) for row in positions), Decimal(0))
         if abs(total - Decimal(reported)) > Decimal('0.01'):

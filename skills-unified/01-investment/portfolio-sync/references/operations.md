@@ -14,7 +14,7 @@ hub 不可用时才用投资账本 MCP。
 - 工具名不带服务器前缀（`promptAccountSelection`、`queryStockPosition`、`queryMoneyHistory`）；日期为 `yyyyMMdd`，所有参数（包括空账户参数）都是字符串。服务器可能无会话头地应答：有 `Mcp-Session-Id` 则沿用，没有则按无状态调用，不因此失败。
 - 通道优先级 `hub → mcp → kaze → opencli`，可由 `PORTFOLIO_CHANNEL` 或 `collect --channel <auto|hub|mcp|kaze|opencli>` 强制指定。只有**通道建立阶段或本次首次取数失败**才可降级，且整次采集只用一个通道；任一通道成功取过一次数据后，后续失败一律 fail-closed。
 - MCP 通道的已知降级（写入本地记录，不进入发布 payload）：持仓时间戳来自账户 `lastSyncTime`，与账户同源因而不是独立观测 → `position_timestamp_proven: false`；成交没有上游唯一 ID 与时分秒 → 身份按内容分组序号派生、来源时间为北京时间零点；流水没有总条数字段 → `total_proven: false`，区间条数由分页累加得出。基金账户不在本通道范围，命中时报 `mcp_account_unsupported`。
-- **换通道不得重复发布成交**：MCP 成交入库前必须先在同一账户、同一来源日内按业务内容（日期、代码、方向、数量、价格、金额）认领 `observed_trades` 已有身份；已有事件已被取代时不重复入队，并把认领关系记入本地 `mcp_identity_map`。集合内同内容多笔按组内序号区分，因此重跑不会膨胀 outbox。当日新买入可能尚未进入 T+1 持仓，这类代码只记为本地 `pending_settlement_codes`。
+- **换通道不得重复发布成交**：MCP 成交入库前必须先在同一账户、同一来源日内按业务内容（日期、代码、方向、数量、价格、金额）认领 `observed_trades` 已有身份；已有事件已被取代时不重复入队，并把认领关系记入本地 `mcp_identity_map`。集合内同内容多笔按组内序号区分，因此重跑不会膨胀 outbox。A 股 T+1 限制的是当日买入股份的卖出时点，不代表买入数量不会进入持仓；不得再用“待结算”解释持仓数量缺失。hub/MCP 通道有当日成交时，必须以最近一份前日完整持仓加该基线之后、覆盖窗口内全部可用买卖净额核对当前数量（MCP 窗口为 30 天）。无有效基线、基线超出覆盖窗口、成交字段不足或数量不符时，保存 observed 原始快照并标记 `reconciliation: unknown|failed`、`completeness: unverified`，不得作为最新有效快照或进入发布队列。
 - 浏览器兜底通道沿用原有约束：上游 WAF 返回 403 `Nginx forbidden` / `请求失败，请稍后重试` 时，单次取数最多短退避重试 2 次（2s、4s）；仍失败则给出 `upstream_blocked` 或 `invalid_upstream_response`，不推进任何发布。Kaze 以 MCP stdio（`~/Library/Application Support/Kite/bin/kaze-mcp`）驱动 `js` REPL，把**原始响应文本**写入私有目录后校验 sha256；用 `PORTFOLIO_KAZE_MCP` 覆盖桥路径。原始文本必须保持未解析（`JsonNumber` 保留数字字面量），数字文本变化会改变证据摘要、成交身份与快照 revision。
 - `collect` 的输出含 `channel: hub|mcp|kaze|opencli`，标明本次实际服务的通道；`source_consistency`、`source_atomicity` 与发布契约不变。
 - **账本里存在没有 `lastSyncTime` 的账户时，务必带 `--account`**（例如手工记账的「国金」）：`collect` 默认会遍历全部账户，其中一个账户无法证明持仓时点就会整次 fail-closed。生产调用方本来就固定传 `--account "$PORTFOLIO_ACCOUNT"`。
@@ -27,6 +27,20 @@ hub 不可用时才用投资账本 MCP。
 ```
 
 配置必须是远端允许字段的子集。发布后数据可能公开，参见 [数据契约](data-contract.md)。
+
+## MCP 空快照与过期排障（#164）
+
+hub/MCP 对空持仓先查询流水并与同账户最近的前日有效快照逐代码核对：前一快照的数量加其后买卖净额必须为零，且此前每个非零持仓都须有当日卖出；不满足时报 `mcp_upstream_inconsistent`，本次全部隔离，既不生成快照也不向 outbox 写入成交。首次采集没有基线时允许空持仓，私有快照记录 `baseline_check: unavailable`；基线超过 MCP 的 30 天流水窗口时保守隔离。此检查依赖上游流水完整性，不能证明没有未返回的成交或公司行动。
+
+`last_sync_time` 保存在本地 observed 快照或隔离的 `snapshot` 中；输出及快照的 `warnings` 可能含 `stale_upstream_cache`。阈值为北京时间工作日 09:30 起要求当天日期，此前以及周末要求最近周一至周五日期；未接入法定节假日交易日历，长假期间可能误报，需人工核对。该时间来自账户而非独立持仓时点。
+
+本地只读诊断：在私有环境执行以下查询，输出可能包含持仓代码和数量，禁止粘贴到公共日志或 PR。`expected_quantity` 是前一持仓加覆盖期流水净额，`sold_today` 标明当日是否有卖出；`baseline_outside_trade_window` 表示需要补齐更长的历史进行人工核对。
+
+```sh
+sqlite3 "$PORTFOLIO_DB" "SELECT staged.payload FROM staged JOIN runs ON runs.id=staged.run_id WHERE staged.kind='empty_position_diagnostic' ORDER BY runs.id DESC LIMIT 1;"
+```
+
+参数排查：本仓 MCP 客户端仅发送 `fundKey`、`manualId`、`rzrqFundKey`；浏览器 `scripts/opencli/tzzb_raw.mjs` 在持仓请求另传 `is_merge=0`，两融请求还传 `custid`。本仓没有官方 MCP 服务端实现，无法证实服务端映射或断言缺参就是根因；需服务端维护方核对账套路由并提供等价参数。出现不一致或过期时停止发布，在已授权的浏览器会话中强制 `collect --channel kaze` 或 `--channel opencli` 重新采集同一账户，人工比对持仓股数、日期、当日及基线后的买卖流水与账本网页；确认清仓或异常来源后再决定是否发布。不得通过修改游标或删除隔离记录绕过核对。
 
 ## PostgreSQL 直连
 
@@ -132,7 +146,7 @@ python3 scripts/portfolio_collector.py --db "$PORTFOLIO_DB" latest --account "$P
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
 ```
 
-采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数，并记录 `channel`。MCP 通道报 `mcp_token_expired` 时先重新登录客户端（`pi mcp login tzzb`）再重试；报 `mcp_auth_required` 时先确认凭据文件存在与、模式与位置。采集前先把本地账本备份到 Git 外的 0600 文件。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
+采集成功须为 `complete`，核对 observed、date_confirmed、完整性与上游成交数，并记录 `channel`。hub/MCP 当日有成交时，还须确认 `reconciliation: passed`；`unknown` 或 `failed` 的快照虽会保留本地用于追查，不得视为今日有效持仓。对账失败时，同日未发布的旧快照事件会移至 `staged` 保留，避免稍后误发布。MCP 通道报 `mcp_token_expired` 时先重新登录客户端（`pi mcp login tzzb`）再重试；报 `mcp_auth_required` 时先确认凭据文件存在与、模式与位置。采集前先把本地账本备份到 Git 外的 0600 文件。直连要求准确的目标主机、`PGSSLMODE=verify-full`、显式 `PGPASSWORD`，以及数据库、用户名和端口；不要在命令行传密码。每批最多 100 行，重复至 `processed=0`。服务端提交后，本地 SQLite 在独立事务中一起更新游标和指纹；两库之间不可能原子提交，提交成功但确认丢失时通过确定性事件 ID 幂等重试。
 
 发布前会按内容拦截重采的成交（见[数据契约](data-contract.md)）：`processed` 仍按游标推进的行数计数，被拦截的事件不会出现在 SQL 批次里也不会公开。要核对拦截结果，只读查询本地账本的 `publish_plan` 表（`decision`、`content`、`decided_at`）：
 
