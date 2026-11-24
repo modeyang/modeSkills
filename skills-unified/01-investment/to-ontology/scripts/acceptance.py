@@ -23,9 +23,9 @@ REQUIRED_DOCS = ('SKILL.md', 'README.md', 'QUICKSTART.md', 'LIMITATIONS.md', 'CH
 HOST_PATH = re.compile(r'/Us[e]rs/|/ho[m]e/|/tm[p]/|/var/folders/')
 EXTERNAL = re.compile(r'<script[^>]+src=|<link[^>]+href=|https?://')
 GRAPH_DATA = re.compile(r'<script type="application/json" id="GRAPH_DATA">(.*?)</script>', re.S)
-COVERAGE_KEYS = {'unmappedNodes', 'unresolved', 'staleAssignments', 'missingAssignments',
-                 'invalidEvidence', 'unmigratedCards', 'unquantifiedExposures',
-                 'missingEvidence', 'missingTippingPoints', 'errors'}
+COVERAGE_KEYS = {'unmappedNodes', 'externalUnmappedNodes', 'unresolved', 'staleAssignments',
+                 'missingAssignments', 'invalidEvidence', 'unmigratedCards',
+                 'unquantifiedExposures', 'missingEvidence', 'missingTippingPoints', 'errors'}
 
 
 def cli(*args):

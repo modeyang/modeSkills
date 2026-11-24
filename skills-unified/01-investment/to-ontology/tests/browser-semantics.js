@@ -3,13 +3,19 @@
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const $ = id => document.getElementById(id);
   try {
+    const initialDetails = $('details').textContent;
+    check(initialDetails.includes('指向此节点的关系'), 'incoming relation heading');
+    check(initialDetails.includes('从此节点出发的关系'), 'outgoing relation heading');
+    check(initialDetails.includes('前者的产出是后者的输入'), 'feeds semantic');
+    check(initialDetails.includes('前者在实现中消费后者'), 'uses semantic');
+    check(initialDetails.includes('低置信度'), 'low confidence label');
+    check(!initialDetails.includes('上游') && !initialDetails.includes('下游'), 'no upstream/downstream labels');
+    const directScope = document.querySelector('#purity-scope-toggle [data-scope="direct"]');
+    const withAdjScope = document.querySelector('#purity-scope-toggle [data-scope="with_adjacent"]');
+    check(directScope && directScope.getAttribute('aria-pressed') === 'true', 'defaults to direct-only scope');
+    check(initialDetails.includes('暂无直接业务公司映射'), 'direct-only gap shown for adjacent-only node');
+    withAdjScope.click();
     const details = $('details').textContent;
-    check(details.includes('指向此节点的关系'), 'incoming relation heading');
-    check(details.includes('从此节点出发的关系'), 'outgoing relation heading');
-    check(details.includes('前者的产出是后者的输入'), 'feeds semantic');
-    check(details.includes('前者在实现中消费后者'), 'uses semantic');
-    check(details.includes('低置信度'), 'low confidence label');
-    check(!details.includes('上游') && !details.includes('下游'), 'no upstream/downstream labels');
     check(details.includes('未核验'), 'unverified shown in Chinese');
     check(!details.includes('unverified'), 'raw status hidden from body text');
     const status = document.querySelector('#details .badge.verify.unverified');

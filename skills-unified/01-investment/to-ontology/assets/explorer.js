@@ -22,12 +22,20 @@
     nodeCompanyNames.set(exposure.node, names);
   }));
 
-  let segment = '', relation = '', stage = '', focusedFacet = '', selected = '', selectedEdge = -1, zoom = 1;
+  let segment = '', relation = '', stage = '', focusedFacet = '', selected = '', selectedEdge = -1, zoom = 1, includeAdjacent = false;
   const label = id => nodes.get(id)?.name || id;
 
   // Confidence is a claim about the relation, never a verification result.
   const confidenceLabels = {high: '高置信度', medium: '中置信度', low: '低置信度'};
   const verificationLabels = {verified: '已核验', unverified: '未核验', disputed: '有争议', outdated: '已过期'};
+  const supplyTierLabels = {tier_1: '一供', tier_2: '二供', sub_contractor: '代工'};
+  const defaultTierOrder = ['tier_1_verified_quantified', 'tier_2_unverified_estimated', 'tier_3_unquantified_or_disputed'];
+  const defaultTierLabels = {
+    tier_1_verified_quantified: {label: 'Tier 1: 已核验量化', ranked_by_purity: true},
+    tier_2_unverified_estimated: {label: 'Tier 2: 未核验估算', ranked_by_purity: true},
+    tier_3_unquantified_or_disputed: {label: 'Tier 3: 未量化 / 争议 / 过期 / 遗留', ranked_by_purity: false},
+  };
+  const matrixHeaders = ['公司与代码', '市场', '角色', '核验状态', '营收暴露%', '利润贡献%', '供应层级', '商业化阶段', '全球对齐', '大客户锚点', '证据链接'];
   const confidenceLabel = value => graph.confidenceLabels?.[value] || confidenceLabels[value] || value;
   const relationText = value => graph.relations?.[value] || graph.relationLabels?.[value] || value;
 
@@ -182,47 +190,214 @@
     if (economics.length) {
       add('经济属性（本体标注，未附单项证据）', economics.join(' · '));
     }
-    const exposures = graph.companies.flatMap(company => (company.exposures || []).filter(exposure => exposure.node === node.id).map(exposure => ({company, exposure})));
-    if (!exposures.length) { add('公司覆盖缺口', '暂无公司业务映射'); return; }
+    const tierOrder = Array.isArray(graph.purityTierOrder) && graph.purityTierOrder.length
+      ? graph.purityTierOrder
+      : defaultTierOrder;
+    const tierMeta = graph.purityTierMetadata || defaultTierLabels;
+    const tier3Notice = graph.purityTier3Notice
+      || 'Tier 3（未量化 / 争议 / 过期 / 遗留）未参与纯度排序，仅按 company_id 与 business_id 升序排列。';
+
+    const emptyBuckets = () => Object.fromEntries(tierOrder.map(tier => [tier, []]));
+    const nodeTiers = graph.nodePurityTiers?.[node.id] || {};
+    const directBuckets = nodeTiers.direct_only || emptyBuckets();
+    const withAdjBuckets = nodeTiers.with_adjacent || emptyBuckets();
+    const countBuckets = buckets => tierOrder.reduce((sum, tier) => sum + ((buckets[tier] || []).length), 0);
+    const directCount = countBuckets(directBuckets);
+    const withAdjCount = countBuckets(withAdjBuckets);
+    const adjacentCount = Math.max(0, withAdjCount - directCount);
+
+    if (withAdjCount === 0) {
+      add('公司覆盖缺口', '暂无公司业务映射');
+      return;
+    }
+
     const heading = document.createElement('h3');
-    heading.textContent = '公司业务';
+    heading.textContent = '公司业务（Purity Tier 竞品对比）';
     panel.append(heading);
-    exposures.forEach(({company, exposure}) => {
-      const p = document.createElement('p');
-      const badge = document.createElement('span');
-      badge.className = `badge ${exposure.role}`;
-      badge.textContent = exposure.role === 'direct' ? '直接业务' : '相邻业务';
-      const status = document.createElement('span');
-      status.className = `badge verify ${exposure.verification_status}`;
-      status.textContent = verificationLabels[exposure.verification_status] || exposure.verification_status;
-      status.title = exposure.verification_status;
-      p.append(badge, status, document.createTextNode(` ${company.name} (${company.ticker}) · ${exposure.business_id} · ${exposure.as_of || '未知'} `));
-      if (exposure.global_alignment) {
-        const alignment = document.createElement('span');
-        alignment.className = 'badge alignment';
-        alignment.textContent = `全球对齐：${graph.alignmentLabels?.[exposure.global_alignment] || exposure.global_alignment} `;
-        p.append(alignment);
-      }
-      const verified = exposure.verification_status === 'verified';
-      const size = [
-        formatPct(exposure.revenue_exposure_pct, verified) ? `收入占比 ${formatPct(exposure.revenue_exposure_pct, verified)}` : '',
-        formatPct(exposure.profit_contribution_pct, verified) ? `利润贡献 ${formatPct(exposure.profit_contribution_pct, verified)}` : '',
-        exposure.supply_tier ? `供应层级 ${{'tier_1': '一供', 'tier_2': '二供', 'sub_contractor': '代工'}[exposure.supply_tier] || exposure.supply_tier}` : '',
-        exposure.customer_anchors?.length ? `绑定客户 ${exposure.customer_anchors.join('、')}` : ''
-      ].filter(Boolean);
-      if (size.length) {
-        const sizeSpan = document.createElement('span');
-        sizeSpan.className = 'alignment';
-        sizeSpan.textContent = `业务规模：${size.join(' · ')} `;
-        p.append(sizeSpan);
-      }
-      (exposure.evidence || []).forEach((path, i) => {
-        const link = document.createElement('a');
-        link.href = path;
-        link.textContent = `证据 ${i + 1}`;
-        p.append(link, ' ');
+
+    const toggleGroup = document.createElement('div');
+    toggleGroup.id = 'purity-scope-toggle';
+    toggleGroup.className = 'purity-controls';
+    toggleGroup.setAttribute('role', 'group');
+    toggleGroup.setAttribute('aria-label', '业务范围筛选');
+
+    const addScopeButton = (scopeValue, text, pressed, nextIncludeAdjacent) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.scope = scopeValue;
+      btn.textContent = text;
+      btn.setAttribute('aria-pressed', String(pressed));
+      btn.addEventListener('click', () => {
+        if (includeAdjacent === nextIncludeAdjacent) return;
+        const hadFocus = document.activeElement === btn;
+        includeAdjacent = nextIncludeAdjacent;
+        details();
+        if (hadFocus) document.querySelector(`#purity-scope-toggle [data-scope="${scopeValue}"]`)?.focus();
       });
-      panel.append(p);
+      toggleGroup.append(btn);
+    };
+    addScopeButton('direct', `仅看直接业务（${directCount}）`, !includeAdjacent, false);
+    addScopeButton('with_adjacent', `含相邻业务（${withAdjCount}）`, includeAdjacent, true);
+    panel.append(toggleGroup);
+
+    const activeBuckets = includeAdjacent ? withAdjBuckets : directBuckets;
+    const activeTotal = countBuckets(activeBuckets);
+    if (activeTotal === 0) {
+      const gap = document.createElement('p');
+      gap.className = 'empty purity-gap';
+      gap.setAttribute('role', 'status');
+      gap.textContent = adjacentCount > 0
+        ? `当前「仅看直接业务」模式下暂无直接业务公司映射（存在 ${adjacentCount} 条相邻业务，可切换至「含相邻业务」查看）。`
+        : '暂无公司业务映射。';
+      panel.append(gap);
+      return;
+    }
+
+    const quantifiedCount = (activeBuckets.tier_1_verified_quantified || []).length
+      + (activeBuckets.tier_2_unverified_estimated || []).length;
+    if (quantifiedCount === 0) {
+      addText(
+        panel,
+        'p',
+        '当前节点暂无已量化的营收暴露数据，所有公司均归入 Tier 3（未参与纯度排序）。',
+        'purity-gap',
+      );
+    }
+
+    tierOrder.forEach(tierKey => {
+      const entries = activeBuckets[tierKey] || [];
+      const info = tierMeta[tierKey] || defaultTierLabels[tierKey] || {label: tierKey, ranked_by_purity: true};
+      const section = document.createElement('section');
+      section.className = 'purity-tier';
+      section.dataset.purityTier = tierKey;
+
+      const tierTitle = document.createElement('h4');
+      tierTitle.textContent = `${info.label}（${entries.length} 条）`;
+      section.append(tierTitle);
+
+      if (info.ranked_by_purity === false) {
+        addText(section, 'p', tier3Notice, 'purity-notice');
+      }
+
+      if (!entries.length) {
+        addText(section, 'p', '无记录', 'purity-empty');
+        panel.append(section);
+        return;
+      }
+
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      const table = document.createElement('table');
+      table.className = 'purity-table';
+      table.setAttribute('aria-label', info.label);
+
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      matrixHeaders.forEach(col => {
+        const th = document.createElement('th');
+        th.scope = 'col';
+        th.textContent = col;
+        headRow.append(th);
+      });
+      thead.append(headRow);
+      table.append(thead);
+
+      const tbody = document.createElement('tbody');
+      entries.forEach(entry => {
+        const tr = document.createElement('tr');
+        tr.dataset.companyId = entry.company_id || '';
+        tr.dataset.role = entry.role || '';
+
+        // 1. 公司与代码
+        const tdCompany = document.createElement('td');
+        const tickerText = entry.ticker ? ` (${entry.ticker})` : ' (未上市/无代码)';
+        const strong = document.createElement('strong');
+        strong.textContent = `${entry.name}${tickerText}`;
+        tdCompany.append(strong);
+        const sub = document.createElement('span');
+        sub.className = 'company-sub';
+        sub.textContent = `${entry.business_id || '-'} · ${entry.as_of || '日期未知'}`;
+        tdCompany.append(sub);
+        tr.append(tdCompany);
+
+        // 2. 市场
+        const tdMarket = document.createElement('td');
+        tdMarket.textContent = entry.market || '未知';
+        tr.append(tdMarket);
+
+        // 3. 角色
+        const tdRole = document.createElement('td');
+        const roleBadge = document.createElement('span');
+        roleBadge.className = `badge ${entry.role || ''}`;
+        roleBadge.textContent = entry.role === 'direct' ? '直接业务' : (entry.role === 'adjacent' ? '相邻业务' : (entry.role || '-'));
+        tdRole.append(roleBadge);
+        tr.append(tdRole);
+
+        // 4. 核验状态
+        const tdStatus = document.createElement('td');
+        const statusKey = entry.verification_status || 'unverified';
+        const statusBadge = document.createElement('span');
+        statusBadge.className = `badge verify ${statusKey}`;
+        statusBadge.textContent = verificationLabels[statusKey] || statusKey;
+        statusBadge.title = statusKey;
+        tdStatus.append(statusBadge);
+        if (entry.legacy) {
+          const legacyBadge = document.createElement('span');
+          legacyBadge.className = 'badge legacy';
+          legacyBadge.textContent = '历史遗留';
+          tdStatus.append(legacyBadge);
+        }
+        tr.append(tdStatus);
+
+        const verified = statusKey === 'verified';
+        // 5. 营收暴露%
+        const tdRev = document.createElement('td');
+        tdRev.textContent = formatPct(entry.revenue_exposure_pct, verified) || '未量化';
+        tr.append(tdRev);
+
+        // 6. 利润贡献%
+        const tdProfit = document.createElement('td');
+        tdProfit.textContent = formatPct(entry.profit_contribution_pct, verified) || '-';
+        tr.append(tdProfit);
+
+        // 7. 供应层级
+        const tdSupply = document.createElement('td');
+        tdSupply.textContent = entry.supply_tier ? (supplyTierLabels[entry.supply_tier] || entry.supply_tier) : '-';
+        tr.append(tdSupply);
+
+        // 8. 商业化阶段
+        const tdCommercial = document.createElement('td');
+        tdCommercial.textContent = entry.commercial || '-';
+        tr.append(tdCommercial);
+
+        // 9. 全球对齐
+        const tdAlign = document.createElement('td');
+        tdAlign.textContent = entry.global_alignment
+          ? (graph.alignmentLabels?.[entry.global_alignment] || entry.global_alignment)
+          : '-';
+        tr.append(tdAlign);
+
+        // 10. 大客户锚点
+        const tdAnchors = document.createElement('td');
+        tdAnchors.textContent = entry.customer_anchors?.length ? entry.customer_anchors.join('、') : '-';
+        tr.append(tdAnchors);
+
+        // 11. 证据链接
+        const tdEvidence = document.createElement('td');
+        if (entry.evidence?.length) {
+          evidenceLinks(tdEvidence, entry.evidence);
+        } else {
+          tdEvidence.textContent = '-';
+        }
+        tr.append(tdEvidence);
+
+        tbody.append(tr);
+      });
+
+      table.append(tbody);
+      wrap.append(table);
+      section.append(wrap);
+      panel.append(section);
     });
   }
 
@@ -364,6 +539,7 @@
     selected = '';
     selectedEdge = -1;
     zoom = 1;
+    includeAdjacent = false;
     updateHash('');
     render();
   });

@@ -26,6 +26,7 @@ GLOBAL_ALIGNMENT_LABELS = {
     'global_supply_chain': '切入海外龙头供应链',
     'domestic_substitution': '对标国产替代',
 }
+NODE_KINDS = ('supply', 'sink', 'external', 'bridge')
 NODE_ID = re.compile(r'^[a-z][a-z0-9]*\.[a-z0-9_]+(?:\.[a-z0-9_]+)+$')
 SLUG = re.compile(r'^[a-z][a-z0-9-]*$')
 
@@ -121,6 +122,9 @@ def load(directory, config_path=None):
             if key == 'nodes' and 'stage' in item and (
                     not isinstance(item['stage'], str) or item['stage'] not in STAGE_LABELS):
                 errors.append(f'{ident}.stage: expected one of {" / ".join(STAGE_LABELS)}; got {item["stage"]!r}')
+            if key == 'nodes' and 'node_kind' in item and (
+                    not isinstance(item['node_kind'], str) or item['node_kind'] not in NODE_KINDS):
+                errors.append(f'{ident}.node_kind: expected one of {" / ".join(NODE_KINDS)}; got {item["node_kind"]!r}')
             if key == 'nodes' and 'global_benchmark' in item and (
                     not isinstance(item['global_benchmark'], str) or not item['global_benchmark'].strip()):
                 errors.append(f'{ident}.global_benchmark: expected non-empty string')

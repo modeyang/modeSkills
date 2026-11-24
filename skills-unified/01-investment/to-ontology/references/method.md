@@ -31,7 +31,13 @@
 
 核心供给、相关公司是研究优先级；direct、adjacent 是业务关系；verified、unverified 是证据状态。三个维度独立。没有 AI 单列收入不自动降为 adjacent：若有证据证明直接交付节点产品，按 direct 判据记录，并把收入填为未知；仅有集团、客户或技术关联时才考虑 adjacent。
 
-两类节点另行说明：`external` 表示当前研究市场之外的主体，应保留公司名、产品、证据和跨市场关系，不伪造 A 股替身；`sink` 表示需求或预算，可记录客户与付费机制，不要求供应公司映射。播出准入等监管门槛应先确认是否存在可交易服务，不能为了填图寻找“审批权上市公司”。这些是当前人工分类，不能宣称生成器已经支持对应字段或过滤。
+**节点类型 `node_kind`（已纳入 Schema 与校验器）**：每个节点支持可选字段 `node_kind`，受控枚举为 `supply`、`sink`、`external`、`bridge`（缺省按 `supply` 处理）：
+- `supply`：目标市场内可映射的供给节点；未映射时计入 `coverage.unmappedNodes`。
+- `sink`：下游需求或预算端，可记录客户与付费机制，不要求供应公司映射；`coverage.unmappedNodes` 与 `watchlist` 自动排除。
+- `external`：目标研究市场之外的主体，保留公司名、产品、证据与跨市场关系，不伪造本土替身；未映射时单独归入 `coverage.externalUnmappedNodes`，`watchlist` 亦将其独立置于 `external_items`（可按 `--include-external` 合并）。
+- `bridge`：跨本体桥接节点，不挂本土供给公司映射；`coverage.unmappedNodes` 与 `watchlist` 自动排除。
+
+播出准入等监管门槛仍应先确认是否存在可交易服务，不能为了填图寻找“审批权上市公司”。
 
 ## 1. 立研究问题
 
@@ -70,9 +76,15 @@ theses:
 | --- | --- | --- |
 | 本体对象（节点） | `demo.compute.controller` | 稳定 ID，随环节而非公司变化 |
 | 公司 / 业务 | `company_id: demo-alpha`，`business_id: demo-vision-module` | 一家公司可有多个业务，各自独立 exposure |
-| 证券代码 | `ticker: DEMO-A` | 只作展示与去重，不参与节点命名 |
+| 证券标识（`Security Listing`） | `ticker: 688629.SH`、`market: CN-A`、可选 `listings` | 支持多地上市与 `PRIVATE` 非上市实体，用于跨本体确定性索引，不参与节点命名 |
 
 节点 ID 形态 `root.segment.node`：`root` 在 `ontology.yaml` 声明，`root.segment.node` 全小写、下划线分隔；禁止出现价格、日期、评级、厂商版本或「v2/新一代」这类会过期的词。
+
+**公司卡 `Security Listing` 规则（向后兼容）**：
+- 可选 `market` 受控枚举：`CN-A`、`HK`、`US`、`JP`、`TW`、`KR`、`EU`、`PRIVATE`、`OTHER`。
+- 可选 `listings` 列表用于登记多地上市（如 A+H），每项包含非空 `ticker` 与公开市场 `market`（不得为 `PRIVATE`）；校验器对 `(market, normalized_ticker)` 查重，禁止主 `ticker` 与 `listings` 之间或 `listings` 内部重复。
+- 非上市核心主体：显式声明 `market: PRIVATE` 时允许省略 `ticker` 或设为 `null`，避免为未上市龙头伪造股票代码；非 `PRIVATE` 市场（或未声明 `market` 的通用公司卡）仍强制要求非空 `ticker` 字符串。
+- 存量未写 `market`/`listings` 的卡片完全向后兼容；A 股（6 位裸码/`.SH`/`.SZ`/`.BJ`/`SH`/`SZ`/`BJ`）与港股（补足 5 位 `.HK`）在 `lookup`/`watchlist`/`xray` 索引时执行确定性归一，跨市场裸码冲突时显式报 `ambiguous` 而绝不猜测。
 
 ## 4. 见林：总览与环节
 
@@ -130,7 +142,7 @@ facets:
 
 节点可选 `stage`：`R&D`、`0_to_1`、`1_to_10`、`mature`、`declining`，表示技术生命周期阶段；未填写即未知，不推定成熟。节点也可选 `global_benchmark`（非空字符串），记录海外领跑者或标准制定者名称，允许非上市公司；它是研究锚点，仍需来源支持。
 
-`substitute_for` 边可填写非空字符串 `tipping_point`，描述有依据的可观测替代触发条件；它不是对替代时间或结果的预测。缺失或 `null` 表示未知，校验和构建仍可通过，coverage、CLI 和 HTML 会按边序号及两端节点提示缺口；空白或其他类型会报错。其他关系无需此字段。
+`substitute_for` 边卫生约定：箭头方向必须为 **替代新技术 → 被替代旧路线**（`from` 替代 `to`），并建议填写非空字符串 `tipping_point` 描述有依据的可观测替代触发条件（如良率、成本或功耗门槛）；它不是对替代时间或结果的预测。缺失或 `null` 表示未知，校验和构建仍可通过，但 `validate`/`build`/`coverage`（`missingTippingPoints`）与离线 HTML 会按边序号及两端节点提示缺口；空白字符串或非字符串类型会直接校验报错。`xray` 的 `substitution_risks` 替代风险雷达会扫描持仓命中节点作为 `to` 端的全部 `substitute_for` 边并原样透传边 `confidence` 与 `tipping_point`（未知保持 `null`）。其他关系无需此字段。
 
 查询和冲击推演按供给方向遍历：`feeds`、`processed_into` 沿原箭头，`uses` 反向；上游查询反转上述方向。竞争、替代和相邻关系不参与遍历。冲击的关联公司包括起点及可达节点的 exposure，不代表受损；结构可达不证明价格或利润传导。
 
@@ -156,6 +168,12 @@ facets:
 | `customer_anchors` | 客户名列表 | 可选；只写有证据的绑定，不把“潜在客户”写进来 |
 
 量化字段是**可选**的规模刻画，不是入图前置条件。缺失或写 `null` 都表示未知，必须在 `coverage` 的 `unquantifiedExposures` 里显示为缺口，不得用行业均值或其他公司的占比填充。`0` 只在确实确认占比为零时使用，因为它会被当成已量化数据。区间用于表达未披露情况下的估算范围，写入时必须与 `evidence` 指向的材料一致；`verification_status` 不是 `verified` 时，界面按估算显示。
+
+**Purity Tier（三层纯度硬分桶规则）**：CLI `query --node <id> --pure-plays` 与离线 HTML 节点详情竞品对比矩阵共享同一套确定性分桶引擎（默认聚焦 `role: direct`，可通过 `--include-adjacent` 或页面开关展开 `adjacent` 并保持角色区隔）：
+- `tier_1_verified_quantified`（Tier 1 已核验量化）：`verification_status == "verified"` 且 `revenue_exposure_pct` 非空（且非 `legacy`）。
+- `tier_2_unverified_estimated`（Tier 2 未核验估算）：`verification_status == "unverified"` 且 `revenue_exposure_pct` 非空（且非 `legacy`）。
+- `tier_3_unquantified_or_disputed`（Tier 3 未量化 / 争议 / 过期 / 遗留）：缺少 `revenue_exposure_pct`，或 `verification_status` 为 `disputed`/`outdated`，或属 `legacy_only` 卡片。
+- 排序规则：Tier 1 与 Tier 2 严格隔离、绝不跨桶混排；桶内依次按 `revenue_exposure_pct`（区间取中值降序、展示保留原区间）→ `profit_contribution_pct`（中值降序、未知排后）→ `supply_tier`（`tier_1` > `tier_2` > `sub_contractor` > 未知）→ `company_id` 升序 → `business_id` 升序排列。Tier 3 **不参与纯度排序**，固定按 `company_id` 与 `business_id` 升序排列并显式附带说明。
 
 节点可选经济属性：`bom_share_pct`（终端 BOM 成本占比）、`market_size`（`value` 正数、`unit`、`as_of` 在 1900–2100 的年度）、`cr3_cr5`（集中度，具体是 CR3 还是 CR5 需在本体里写明）、`capex_intensity`（high/medium/low，资本开支强度）。边的可选属性：`pricing_power`（cost_pass_through 可顺价 / absorbed 自我消化 / squeezed 双向承压）与 `cost_sensitivity`（上游占成本比重）。
 

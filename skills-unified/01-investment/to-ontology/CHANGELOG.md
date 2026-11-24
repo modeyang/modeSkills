@@ -2,6 +2,21 @@
 
 本技能遵循 [Semantic Versioning](https://semver.org/)。首版为 `0.1.0`，是开源发布包版本，接口仍可能小幅调整。
 
+## 未发布 — P0 只读语义底座契约、跨本体索引、持仓穿透与纯度分桶矩阵（#155 / #156–#162 / PR #163）
+
+围绕 [ADR-0001](../../../docs/adr/0001-to-ontology-readonly-contracts.md) 与 [GLOSSARY.md](GLOSSARY.md) 确立的低频静态语义底座红线（零网络、零外部数据库直连、零私人财务数据写盘、非投资建议），完整交付 Spec #155 的 P0 只读契约能力：
+
+- **领域词汇与架构决策**：新增 [GLOSSARY.md](GLOSSARY.md) 统一 `Node Kind`、`Ontology Target`、`Ontology Manifest`、`Security Listing`、`Business Exposure`、`Purity Tier`、`Watchlist Contract`、`Portfolio X-Ray`、`Portfolio Coverage`、`Max Blast Radius`、`Substitution Risk` 等核心术语；新增 `docs/adr/0001-to-ontology-readonly-contracts.md` 锁定跨技能只读脱敏边界。
+- **节点类型、证券标识与外部覆盖审计（#156）**：
+  - 节点 Schema 新增可选 `node_kind`（`supply`/`sink`/`external`/`bridge`，缺省 `supply`）；`coverage --json` 自动将 `sink`/`bridge` 排除出 `unmappedNodes`，并新增 `externalUnmappedNodes` 单列未映射市场外节点。
+  - 公司卡向后兼容新增可选 `market`（`CN-A`/`HK`/`US`/`JP`/`TW`/`KR`/`EU`/`PRIVATE`/`OTHER`）与多地上市 `listings`（禁止 `PRIVATE` 与重复 `(market, normalized_ticker)`）；`market: PRIVATE` 允许省略 `ticker` 以真实记录非上市核心主体。
+- **三层硬隔离 `--pure-plays`（#157）**：新增 `ontology/purity.py`，`query <dir> --node <id> --pure-plays [--include-adjacent] [--json]` 按确定性硬隔离输出 `tier_1_verified_quantified`、`tier_2_unverified_estimated` 与 `tier_3_unquantified_or_disputed`；桶内按 `revenue_exposure_pct`（区间取中值降序并保留原区间）→ `profit_contribution_pct` → `supply_tier` → `company_id` → `business_id` 排序，Tier 3 不参与纯度排序；无 `--json` 时输出对齐终端对比表。
+- **多本体统一加载器、证券索引与 `lookup`（#158）**：新增 `ontology/targets.py`、`ontology/securities.py`、`ontology/lookup.py`；支持组合加载 `--ontology`、`--investrag-root` + `--registry`（单 YAML 或目录扫描）与 `--manifest`（相对路径且防越界），默认 fail-fast、`--skip-invalid` 透传 `skipped_ontologies`；确定性代码归一（A 股/港股/美股与多地 `listings`），裸码跨市场冲突显式返回 `ambiguous` + `candidates`；`--query` 支持按公司名/`company_id` 检索 `PRIVATE` 实体，`--depth >= 1` 展开上下游邻接；`legacy_only` 卡强制标注 `legacy: true` 与 `verification_status: "unverified"`。
+- **离线 HTML `Purity Tier` 竞品对比矩阵（#159）**：`build` 在 `GRAPH_DATA.nodePurityTiers` 中预计算与 CLI 100% 同源的三层分桶数据；`assets/explorer.js` 将节点详情升级为 11 列三层横向对比表，提供「仅看直接业务 / 含相邻」交互开关与 Tier 3 未排序提示。
+- **标准只读 `Watchlist Contract` 导出（#160）**：新增 `ontology/watchlist.py` 与 `watchlist` 子命令，输出 `schema_version: 1` 的标准 JSON 契约，支持 `--node`/`--segment`/`--facet`/`--thesis`/`--market`/`--role`/`--include-external` 组合筛选，自动排除 `sink`/`bridge`、隔离 `external_items` 并提供 `by_node`/`by_thesis` 反向索引、非投资建议声明与零宿主路径保证。
+- **无状态脱敏持仓穿透与替代风险雷达（#161）**：新增 `ontology/xray.py` 与 `xray` 子命令，兼容脱敏权重 JSON 与 `portfolio-sync` 管道输入（`--input -`），内存中执行严格白名单投影并静默丢弃账户/姓名/股数/成本/价格/绝对金额、零磁盘写入；输出 `weight_basis`（`explicit_weights`/`equity_only_normalized`/`equal_weight_fallback`）、互斥可加总 `coverage`（`Portfolio Coverage`）、6 维 `non_additive: true` 的 `Max Blast Radius`（`by_ontology`/`by_segment`/`by_node`/`by_global_alignment`/`by_customer_anchor`/`by_facet` + 可选 `revenue_weighted_exposure`、`adjacent_reference`）以及扫描 `substitute_for` 边的 `substitution_risks` 替代风险雷达。
+- **文档同步与全仓治理闭环（#162）**：同步更新 `SKILL.md`、`README.md`、`LIMITATIONS.md`、`references/{method,visualization,acceptance}.md` 及双层 `CHANGELOG.md`，清理已过时的“独立 facet 筛选未实现”与旧版 `--pure-plays`/`node_kind` 描述，更新 `control-plane/skills.lock.json` 并通过技能全量测试、发布包自检与仓级 harness 校验。
+
 ## 未发布
 
 - **第二个真实主题示例**（#133 / #134 / #135 / #136）：新增 `examples/high-speed-interconnect`，AI 服务器与数据中心高速电互连（连接器 / 飞线跳线 / 大 I-O）产业的未核验结构草图。5 环节 / 18 节点 / 18 条低置信度关系 / 4 族正交 facet（`form:` / `arch:` / `rate:` / `medium:`），无来源、无公司映射。节点粒度按**可竞争交付物**展开，与 `examples/pcb-industry` 的工序展开刻意不同。一条 `substitute_for` 边故意不填 `tipping_point`，`coverage.missingTippingPoints` 会显式报出；概念卡含公司候选发现队列（华丰科技 688629.SH 为溯源起点）但不写任何 exposure。测试：`tests/test_interconnect_example.py`，`scripts/acceptance.py` 示例清单扩为四套。

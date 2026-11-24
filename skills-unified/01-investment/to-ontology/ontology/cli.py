@@ -10,8 +10,14 @@ import yaml
 
 from .build import render
 from .config import SLUG, load, yaml_error
+from .companies import MARKETS, PUBLIC_MARKETS
 from .coverage import coverage
 from .graph import query, export, shock
+from .lookup import run_lookup
+from .purity import format_pure_plays_table
+from .targets import TargetArgumentError, TargetLoadError, add_target_arguments, load_targets, sanitize_error_text
+from .watchlist import VALID_ROLES, run_watchlist
+from .xray import XRayInputError, read_portfolio_input, run_xray
 
 
 def scaffold(target, name, title, force):
@@ -71,6 +77,28 @@ def _reroot(value, root):
     return value
 
 
+def _run_target_command(command_name, args, handler, *, before_load=None, extra_input_errors=()):
+    """Shared target-loading and sanitized error-handling wrapper for multi-ontology commands."""
+    try:
+        extra = before_load() if before_load is not None else None
+        ontologies, skipped = load_targets(
+            ontologies=args.ontology,
+            investrag_root=args.investrag_root,
+            registries=args.registry,
+            manifest=args.manifest,
+            skip_invalid=args.skip_invalid,
+        )
+        result = handler(ontologies, skipped) if before_load is None else handler(ontologies, skipped, extra)
+    except (TargetArgumentError, ValueError, *extra_input_errors) as exc:
+        print(f'{command_name}: {sanitize_error_text(str(exc))}', file=sys.stderr)
+        return 2
+    except TargetLoadError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description='Build an offline ontology graph')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -92,6 +120,7 @@ def main():
     direction.add_argument('--downstream', action='store_true')
     query_parser.add_argument('--depth', type=int, default=1)
     query_parser.add_argument('--pure-plays', action='store_true')
+    query_parser.add_argument('--include-adjacent', action='store_true')
     query_parser.add_argument('--theses', action='store_true', help='show declared theses')
     query_parser.add_argument('--stage')
     query_parser.add_argument('--json', action='store_true')
@@ -108,9 +137,74 @@ def main():
     init.add_argument('--name', required=True, help='ontology slug')
     init.add_argument('--title', required=True)
     init.add_argument('--force', action='store_true', help='merge without overwriting existing files')
+    lookup_parser = commands.add_parser('lookup', help='cross-ontology lookup by ticker or company name/id')
+    add_target_arguments(lookup_parser)
+    lookup_key = lookup_parser.add_mutually_exclusive_group(required=True)
+    lookup_key.add_argument('--ticker', help='security ticker or bare numeric code')
+    lookup_key.add_argument('--query', help='company name or company_id (includes PRIVATE entities)')
+    lookup_parser.add_argument('--market', choices=PUBLIC_MARKETS, help='optional market hint to disambiguate bare codes')
+    lookup_parser.add_argument('--depth', type=int, default=0, help='directed supply neighbor expansion depth (default: 0)')
+    lookup_parser.add_argument('--json', action='store_true', help='emit JSON output')
+    watchlist_parser = commands.add_parser('watchlist', help='export read-only Watchlist Contract across loaded ontologies')
+    add_target_arguments(watchlist_parser)
+    watchlist_parser.add_argument('--node', action='append', default=[], help='filter by node id (repeatable)')
+    watchlist_parser.add_argument('--segment', action='append', default=[], help='filter by segment id (repeatable)')
+    watchlist_parser.add_argument('--facet', action='append', default=[], help='filter by facet id or key=value (repeatable)')
+    watchlist_parser.add_argument('--thesis', action='append', default=[], help='filter by thesis id (repeatable)')
+    watchlist_parser.add_argument('--market', action='append', choices=MARKETS, default=[], help='filter by market (repeatable)')
+    watchlist_parser.add_argument('--role', choices=VALID_ROLES, default='all', help='exposure role filter (default: all)')
+    watchlist_parser.add_argument('--include-external', action='store_true', help='include external node items in main items and reverse indices')
+    watchlist_parser.add_argument('--json', action='store_true', help='emit JSON output')
+    xray_parser = commands.add_parser('xray', help='stateless redacted portfolio X-Ray & substitution risk radar')
+    add_target_arguments(xray_parser)
+    xray_parser.add_argument('--input', required=True, help='path to portfolio JSON file or "-" for stdin')
+    xray_parser.add_argument('--include-adjacent', action='store_true', help='include detailed adjacent exposure breakdowns in adjacent_reference')
+    xray_parser.add_argument('--json', action='store_true', help='emit JSON output')
     args = parser.parse_args()
     if args.command == 'init':
         return scaffold(args.target, args.name, args.title, args.force)
+    if args.command == 'lookup':
+        return _run_target_command(
+            'lookup',
+            args,
+            lambda ontologies, skipped: run_lookup(
+                ontologies,
+                skipped,
+                ticker=args.ticker,
+                query_text=args.query,
+                market=args.market,
+                depth=args.depth,
+            ),
+        )
+    if args.command == 'watchlist':
+        return _run_target_command(
+            'watchlist',
+            args,
+            lambda ontologies, skipped: run_watchlist(
+                ontologies,
+                skipped,
+                nodes=args.node,
+                segments=args.segment,
+                facets=args.facet,
+                theses=args.thesis,
+                markets=args.market,
+                role=args.role,
+                include_external=args.include_external,
+            ),
+        )
+    if args.command == 'xray':
+        return _run_target_command(
+            'xray',
+            args,
+            lambda ontologies, skipped, raw_input_text: run_xray(
+                ontologies,
+                skipped,
+                raw_input_text=raw_input_text,
+                include_adjacent=args.include_adjacent,
+            ),
+            before_load=lambda: read_portfolio_input(args.input),
+            extra_input_errors=(XRayInputError,),
+        )
     data, errors = load(args.ontology_dir, getattr(args, 'config', None))
     if args.command == 'build' and getattr(args, 'adapter', None) and data and data['config'].get('adapter') != args.adapter:
         errors.append(f'adapter: configuration does not match --adapter {args.adapter}')
@@ -131,7 +225,10 @@ def main():
                 print(export(data, args.format))
             else:
                 result = query(data, args) if args.command == 'query' else shock(data, args)
-                print(json.dumps(result, ensure_ascii=False, indent=2))
+                if args.command == 'query' and args.pure_plays and not args.json:
+                    print(format_pure_plays_table(result, node_id=args.node))
+                else:
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
         except ValueError as exc:
             print(f'{args.command}: {exc}', file=sys.stderr)
             return 2
