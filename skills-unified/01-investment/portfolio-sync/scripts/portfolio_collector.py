@@ -26,10 +26,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-if sys.version_info < (3, 11):
+if sys.version_info < (3, 11):  # noqa: UP036
     # Unattended runs resolve /usr/bin/python3 (3.9) unless the caller pins an absolute path; say so once.
-    raise SystemExit('portfolio-sync requires Python 3.11+ (got %d.%d); pin the interpreter path in cron.'
-                     % sys.version_info[:2])
+    raise SystemExit(f'portfolio-sync requires Python 3.11+ (got {sys.version_info.major}.{sys.version_info.minor}); '
+                     'pin the interpreter path in cron.')
 
 ACCOUNT_FIELDS = {'account_id', 'name', 'type', 'broker', 'broker_type', 'merge', 'updated_at'}
 SUMMARY_FIELDS = {'account_id', 'account_name', 'account_type', 'total_asset', 'total_value', 'cash', 'position_rate', 'profit', 'profit_rate', 'day_profit', 'day_rate', 'position_count'}
@@ -790,7 +790,46 @@ def stage_pending_unreconciled_snapshots(db, run, snapshot):
                    (snapshot['account_id'], record['source_time']))
 
 
-def collect(db, selected_account=None):
+def empty_position_diagnostic(db, account, today, trades):
+    """Return private per-code differences for an empty MCP snapshot."""
+    prior = prior_complete_snapshot(db, account, today)
+    if prior is None:
+        return {'baseline': 'unavailable', 'differences': []}
+    if (dt.date.fromisoformat(today) - dt.date.fromisoformat(prior['date'])).days > 30:
+        return {'baseline': 'available', 'baseline_date': prior['date'],
+                'differences': [{'reason': 'baseline_outside_trade_window'}]}
+    positions = prior.get('positions', [])
+    fills = [item for (owner, _), (item, _) in trades.items()
+             if owner == account and prior['date'] < item.get('date', '') <= today]
+    expected = rolled_forward_quantities(positions, fills)
+    if expected is None:
+        return {'baseline': 'available', 'differences': [{'reason': 'unusable_trade_data'}]}
+    sold_today = {item.get('code') for item in fills
+                  if item.get('date') == today and item.get('side') in ('卖出', 'sell')
+                  and Decimal(item['quantity']) > 0}
+    differences = [{'code': code, 'expected_quantity': str(quantity),
+                    'sold_today': code in sold_today}
+                   for code, quantity in sorted(expected.items())
+                   if quantity != 0 or (any(row.get('code') == code and Decimal(row['quantity']) > 0
+                                            for row in positions) and code not in sold_today)]
+    return {'baseline': 'available', 'baseline_date': prior['date'], 'differences': differences}
+
+
+# Weekday 09:30 Shanghai opens the new expected snapshot day; holidays are not modelled.
+STALE_DAY_START = dt.time(9, 30)
+
+
+def stale_upstream_cache(source_time, now):
+    local = now.astimezone(SHANGHAI)
+    expected = local.date()
+    if local.time() < STALE_DAY_START:
+        expected -= dt.timedelta(days=1)
+    while expected.weekday() >= 5:
+        expected -= dt.timedelta(days=1)
+    return source_time.astimezone(SHANGHAI).date() < expected
+
+
+def collect(db, selected_account=None):  # pyright: ignore[reportGeneralTypeIssues]
     global FETCH_CHANNEL
     FETCH_CHANNEL = None
     fetched = dt.datetime.now(dt.UTC).isoformat()
@@ -800,6 +839,7 @@ def collect(db, selected_account=None):
     trades = {}
     conflicts = 0
     unreconciled_snapshots = 0
+    warnings = set()
     adoption = {}
     groups = {}
     seen_fills = {}
@@ -842,7 +882,7 @@ def collect(db, selected_account=None):
             except (ValueError, OverflowError, OSError):
                 raise ValueError('position_upload_time_invalid_or_mismatch') from None
             positions = position_data.get('position')
-            if not isinstance(positions, list) or not positions:
+            if not isinstance(positions, list) or (not positions and FETCH_CHANNEL not in IDLESS_CHANNELS):
                 raise ValueError('position_list_empty_or_unproven')
             normalized_positions = []
             codes = set()
@@ -867,9 +907,14 @@ def collect(db, selected_account=None):
                               'account': scalar_fields(account_row, {'name': 'name', 'type': 'type'}),
                               'positions': normalized_positions})
             snapshot = snapshots[-1]
+            staged.append(('snapshot', account, snapshot))
             if position_data.get('position_timestamp_proven') is False:
                 # MCP carries no independent position timestamp; keep that local, never published.
                 snapshot['position_timestamp_proven'] = False
+                snapshot['last_sync_time'] = account_row.get('last_sync_time')
+                if stale_upstream_cache(source_time, dt.datetime.now(dt.UTC)):
+                    snapshot['warnings'] = ['stale_upstream_cache']
+                    warnings.add('stale_upstream_cache')
             pagination = None
             identity_mode = None
             metadata_present = None
@@ -946,7 +991,15 @@ def collect(db, selected_account=None):
             else:
                 raise ValueError('page_limit_exceeded')
             if snapshot.get('position_timestamp_proven') is False:
-                reconciliation = reconcile_same_day_trades(db, account, snapshot, trades)
+                if not normalized_positions:
+                    today = dt.datetime.now(SHANGHAI).date().isoformat()
+                    diagnostic = empty_position_diagnostic(db, account, today, trades)
+                    snapshot['baseline_check'] = diagnostic['baseline']
+                    staged.append(('empty_position_diagnostic', account, diagnostic))
+                    if diagnostic['differences']:
+                        raise ValueError('mcp_upstream_inconsistent')
+                reconciliation = (None if not normalized_positions and snapshot.get('baseline_check') == 'unavailable'
+                                  else reconcile_same_day_trades(db, account, snapshot, trades))
                 if reconciliation is not None:
                     snapshot['reconciliation'] = reconciliation
                     if reconciliation != 'passed':
@@ -1060,6 +1113,8 @@ def collect(db, selected_account=None):
                 result['unreconciled_snapshots'] = unreconciled_snapshots
             if FETCH_CHANNEL:
                 result['channel'] = FETCH_CHANNEL
+            if warnings:
+                result['warnings'] = sorted(warnings)
             print(json.dumps(result))
             return 0
         except ValueError as exc:
@@ -1070,6 +1125,8 @@ def collect(db, selected_account=None):
     result = {'status': 'incomplete', 'reason': reason}
     if FETCH_CHANNEL:
         result['channel'] = FETCH_CHANNEL
+    if warnings:
+        result['warnings'] = sorted(warnings)
     print(json.dumps(result))
     return 1
 

@@ -1,5 +1,5 @@
 {
-  "hash": "72db364cd8531864d105efb227e0623e831fe33e0fa0424440f18aa0f92edebd",
+  "hash": "e435a78e9d1c37ea5bff0ba4362a7cb22d5c233f5124b1e3170b76dd996d4bfd",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "22f79e37861d1d8f67a71b7eab4b72f0ed6d7b08312ae5dcdda93707244534ec",
+      "hash": "3a4c6d7acb501072dfc482c683c961673da46c59ab20131c08dd8e04016e7d42",
       "selected_count": 9,
       "skills": [
         {
@@ -92,12 +92,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6",
+          "hash": "50d9488bc9b8651199f4dd81ae41b524a281ed5372fdab225f047d1c50085570",
           "id": "mode/portfolio-sync",
           "install_name": "portfolio-sync",
           "path": "skills-unified/01-investment/portfolio-sync",
           "token_estimate": 296,
-          "tree_sha256": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6"
+          "tree_sha256": "50d9488bc9b8651199f4dd81ae41b524a281ed5372fdab225f047d1c50085570"
         },
         {
           "active_core": false,
@@ -133,7 +133,7 @@
       "total_tokens": 7458
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "86d7819e7897a6afdbb617e9e7e00c3005e8d33670396fc974504b934b61f9ca",
+      "hash": "b9bcac4415feb2994f129ce6ae42ed8710d557df526c9c401377650e23071bfd",
       "selected_count": 10,
       "skills": [
         {
@@ -189,12 +189,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6",
+          "hash": "50d9488bc9b8651199f4dd81ae41b524a281ed5372fdab225f047d1c50085570",
           "id": "mode/portfolio-sync",
           "install_name": "portfolio-sync",
           "path": "skills-unified/01-investment/portfolio-sync",
           "token_estimate": 296,
-          "tree_sha256": "a1ef2d97d18ef15fe2ca5638411e838ec55efac5f2e6315fa962546fe1935aa6"
+          "tree_sha256": "50d9488bc9b8651199f4dd81ae41b524a281ed5372fdab225f047d1c50085570"
         },
         {
           "active_core": false,
@@ -317,6 +317,6 @@
       "total_tokens": 7451
     }
   },
-  "registry_hash": "755a365be74c1df762b4e85b9da0e397b73a64c712cf7803752d9aa70f5672ac",
+  "registry_hash": "a45988721ac4e76cee7d4d42afad7e09080d8af7df447ef1c3b804f369e8a38d",
   "version": 1
 }

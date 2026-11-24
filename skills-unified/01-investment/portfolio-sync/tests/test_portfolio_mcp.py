@@ -294,6 +294,18 @@ class NormalizationTest(unittest.TestCase):
             channel.fetch('trades', 0, 1)
         self.assertEqual(str(caught.exception), 'mcp_invalid_response')
 
+    def test_empty_holdings_allow_null_or_zero_total_but_not_missing_holdings(self) -> None:
+        for total in (None, 0):
+            fake = Fake({'promptAccountSelection': accounts_body(),
+                         'queryStockPosition': {'error_code': 0, 'holdings': [], 'totalMarketValue': total}})
+            channel, _ = self.channel(fake)
+            with self.subTest(total=total), patch.object(self.module, '_request', fake):
+                self.assertEqual(channel.fetch('positions', 0)['position'], [])
+        fake = Fake({'promptAccountSelection': accounts_body(), 'queryStockPosition': {'totalMarketValue': 0}})
+        channel, _ = self.channel(fake)
+        with patch.object(self.module, '_request', fake), self.assertRaisesRegex(ValueError, 'mcp_invalid_response'):
+            channel.fetch('positions', 0)
+
     def test_fund_accounts_are_declared_unsupported(self) -> None:
         payload = accounts_body()
         payload['fund_id'] = [{'id': 'F1', 'name': '基金', 'param': 'fundId'}]
@@ -394,6 +406,52 @@ class AdoptionTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM staged WHERE kind='snapshot_unreconciled'").fetchone()[0], 1)
         result = json.loads(subprocess.run([sys.executable, str(COLLECTOR), '--db', str(self.db_path), 'latest', '--account', ACCOUNT], capture_output=True, text=True, check=True).stdout)
         self.assertEqual((result['status'], result['snapshots']), ('unverified', []))
+
+    def test_empty_position_baseline_and_liquidation(self) -> None:
+        today = dt.datetime.now(self.collector.SHANGHAI).date()
+        prior_day = today - dt.timedelta(days=1)
+        prior = {'account_id': ACCOUNT, 'date': prior_day.isoformat(), 'source_time': prior_day.isoformat() + 'T00:00:00+08:00',
+                 'provenance': 'observed', 'date_confirmed': True, 'completeness': 'complete',
+                 'positions': [{'code': '000001', 'quantity': '100'}]}
+        self.db.execute('INSERT INTO observed_snapshots VALUES (?,?,?,?,?)',
+                        (0, ACCOUNT, prior['date'], prior['source_time'], json.dumps(prior)))
+        self.db.commit()
+        account = accounts_body(today.isoformat() + ' 00:00:00')
+        empty = {'error_code': 0, 'holdings': [], 'totalMarketValue': None}
+        def fake(rows):
+            return Fake({'promptAccountSelection': account, 'queryStockPosition': empty,
+                         'queryMoneyHistory': history(1, rows)})
+        code, result = self.collect(fake([]))
+        self.assertEqual((code, result['reason']), (1, 'mcp_upstream_inconsistent'))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM publication_outbox').fetchone()[0], 0)
+        diagnostic = json.loads(self.db.execute("SELECT payload FROM staged WHERE kind='empty_position_diagnostic'").fetchone()[0])
+        self.assertEqual(diagnostic['differences'][0]['expected_quantity'], '100')
+        sale = {'stockCode': '000001', 'entryPrice': '1', 'entryCount': '100', 'entryMoney': '100',
+                'entryDate': today.isoformat(), 'opName': '卖出'}
+        code, result = self.collect(fake([sale]))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM publication_outbox WHERE json_extract(record,'$.kind')='snapshot'").fetchone()[0], 1)
+        snapshot = json.loads(self.db.execute('SELECT payload FROM observed_snapshots ORDER BY run_id DESC LIMIT 1').fetchone()[0])
+        self.assertEqual((snapshot['positions'], snapshot['baseline_check']), ([], 'available'))
+        self.assertEqual(snapshot['last_sync_time'], today.isoformat() + ' 00:00:00')
+
+    def test_first_empty_snapshot_has_no_baseline(self) -> None:
+        fake = Fake({'promptAccountSelection': accounts_body(),
+                     'queryStockPosition': {'holdings': [], 'totalMarketValue': 0},
+                     'queryMoneyHistory': history(1, [])})
+        code, result = self.collect(fake)
+        self.assertEqual(code, 0, result)
+        snapshot = json.loads(self.db.execute('SELECT payload FROM observed_snapshots').fetchone()[0])
+        self.assertEqual(snapshot['baseline_check'], 'unavailable')
+        self.assertIn('stale_upstream_cache', result['warnings'])
+
+    def test_stale_cache_weekday_and_weekend_boundary(self) -> None:
+        tz = self.collector.SHANGHAI
+        monday = dt.datetime(2026, 1, 5, 10, tzinfo=tz)
+        friday = dt.datetime(2026, 1, 2, 15, tzinfo=tz)
+        self.assertTrue(self.collector.stale_upstream_cache(friday, monday))
+        self.assertFalse(self.collector.stale_upstream_cache(friday, monday.replace(hour=9, minute=0)))
+        self.assertFalse(self.collector.stale_upstream_cache(friday, monday - dt.timedelta(days=1)))
 
     def test_browser_identity_is_adopted_and_never_requeued(self) -> None:
         self.seed_browser_trade()

@@ -1,5 +1,11 @@
 ## Unreleased
 
+### fix(portfolio-sync): MCP 空持仓误判与时效告警（#164）
+- 需求：避免上游错误空快照覆盖真实持仓，同时允许有清仓成交和首次无基线的情况。
+- 实现：持仓与流水逐标的核对，异常整次暂存隔离并输出私有诊断；保留 lastSyncTime 和过期告警；记录 MCP 与浏览器参数差异及降级流程。涉及 `skills-unified/01-investment/portfolio-sync/{scripts,tests,references}` 和 `control-plane/skills.lock.json`。
+- 验证：技能离线套件 116 项通过；MCP 定向套件 23 项通过；registry validate 通过。
+- 限制：官方 MCP 服务端不在本仓，路由参数映射未证实；时效阈值未覆盖节假日，流水覆盖和完整性仍依赖上游。
+
 ### feat(a-share-auction-analysis): 持仓多维竞价与观察池、指数首报优化（#148）
 - 需求：#148 规格要求首报卡片先给市场背景与持仓风险，指数简明且分口径、持仓逐只给多维竞价事实、观察池按用途呈现，缺数明确 `N/A`，完整证据留在底稿。
 - 实现：`datasource` 新增 `index snapshot` 裁剪腿（`level/reference_close/pct`，禁止连续竞价字段）；`metrics` 新增 `indices_context`、`threshold_distance`、`watchlist_groups`、共用 `units` 只读核验；`holdings` 输出逐只 `items`、来源/发布时点与 `mismatch`；`universe` 只在 watchlist 显式提供时读取 `threshold/direction/condition`，不解析自由文本；`render` 卡片重排为预判 → 指数 → 持仓 → 观察池 → 09:35 复核点 → 缺口，底稿保留全部明细，卡片对绝对路径脱敏并给详情入口说明；契约升至 2.3（`schema_version` 仍 2，全部为向后兼容新键）。

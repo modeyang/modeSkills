@@ -28,6 +28,20 @@ hub 不可用时才用投资账本 MCP。
 
 配置必须是远端允许字段的子集。发布后数据可能公开，参见 [数据契约](data-contract.md)。
 
+## MCP 空快照与过期排障（#164）
+
+hub/MCP 对空持仓先查询流水并与同账户最近的前日有效快照逐代码核对：前一快照的数量加其后买卖净额必须为零，且此前每个非零持仓都须有当日卖出；不满足时报 `mcp_upstream_inconsistent`，本次全部隔离，既不生成快照也不向 outbox 写入成交。首次采集没有基线时允许空持仓，私有快照记录 `baseline_check: unavailable`；基线超过 MCP 的 30 天流水窗口时保守隔离。此检查依赖上游流水完整性，不能证明没有未返回的成交或公司行动。
+
+`last_sync_time` 保存在本地 observed 快照或隔离的 `snapshot` 中；输出及快照的 `warnings` 可能含 `stale_upstream_cache`。阈值为北京时间工作日 09:30 起要求当天日期，此前以及周末要求最近周一至周五日期；未接入法定节假日交易日历，长假期间可能误报，需人工核对。该时间来自账户而非独立持仓时点。
+
+本地只读诊断：在私有环境执行以下查询，输出可能包含持仓代码和数量，禁止粘贴到公共日志或 PR。`expected_quantity` 是前一持仓加覆盖期流水净额，`sold_today` 标明当日是否有卖出；`baseline_outside_trade_window` 表示需要补齐更长的历史进行人工核对。
+
+```sh
+sqlite3 "$PORTFOLIO_DB" "SELECT staged.payload FROM staged JOIN runs ON runs.id=staged.run_id WHERE staged.kind='empty_position_diagnostic' ORDER BY runs.id DESC LIMIT 1;"
+```
+
+参数排查：本仓 MCP 客户端仅发送 `fundKey`、`manualId`、`rzrqFundKey`；浏览器 `scripts/opencli/tzzb_raw.mjs` 在持仓请求另传 `is_merge=0`，两融请求还传 `custid`。本仓没有官方 MCP 服务端实现，无法证实服务端映射或断言缺参就是根因；需服务端维护方核对账套路由并提供等价参数。出现不一致或过期时停止发布，在已授权的浏览器会话中强制 `collect --channel kaze` 或 `--channel opencli` 重新采集同一账户，人工比对持仓股数、日期、当日及基线后的买卖流水与账本网页；确认清仓或异常来源后再决定是否发布。不得通过修改游标或删除隔离记录绕过核对。
+
 ## PostgreSQL 直连
 
 `portfolio_sync.py` 的正常同步模式使用 libpq 直接连接 PostgreSQL，可不使用 Supabase CLI 或 MCP。它读取 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`、`PGSSLMODE` 和可选的 `PGSSLROOTCERT`；`PGHOST` 必须是技能内固定的 TradingBot 直连主机，端口为 `5432`、数据库为 `postgres`，TLS 必须为 `verify-full`。不要使用 connection pooler 地址或把密码放进命令行参数。

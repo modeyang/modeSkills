@@ -72,6 +72,10 @@ hub/MCP 的持仓时间戳来自账户 `lastSyncTime`。当该通道返回当日
 因此不要用“内容相同”当作重复的唯一判据。**已知的保守面**：若某笔成交的内容与已公开成交逐项相同、又确实是新增成交（与已公开那几笔不同批），发布侧只能按“跨运行”规则将其拦下；少发的行保留在 `publish_plan` 可事后核实并单独补发（需授权），而重复公开无法召回。
 | `mcp_identity_map` | MCP 成交内容签名 → 已认领或已派生的身份（仅本地审计） | 不发布 |
 
+## 空快照隔离与同步时效
+
+hub/MCP 空持仓先与本地前日有效基线和流水净额勾稽；未解释的余量、缺少对应当日卖出或基线超出 30 天覆盖窗口时整次采集以 `mcp_upstream_inconsistent` 失败，`staged` 保存 `snapshot` 和 `empty_position_diagnostic`，不生成本次 outbox。无基线时快照记录 `baseline_check: unavailable`。这些诊断包含私有明细，只留在本地，不加入发布 payload。同步时间 `last_sync_time` 和 `stale_upstream_cache` 告警也只留在本地；阈值和节假日限制见 [操作指南](operations.md)。
+
 ## MCP 通道与浏览器通道不是等价证据源
 
 官方投资账本 MCP（`scripts/portfolio_mcp.py`）与其 Magpie hub 通道（`scripts/portfolio_hub.py`，`channel: hub`）返回的都是已解析的工具结果，不是上游原始报文，因此它们与浏览器通道在下列三点上不等价，复核时必须按 `channel` 区分：
