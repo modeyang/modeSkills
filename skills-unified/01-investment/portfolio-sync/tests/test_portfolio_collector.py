@@ -806,7 +806,7 @@ if (form.get('page') !== '2' || form.get('count') !== '200' || form.get('manual_
 
             subprocess.run(base + ['import-holdings', str(source)], capture_output=True, text=True, check=True)
             latest = json.loads(subprocess.run(base + ['latest', '--account', 'synthetic-private-account'], capture_output=True, text=True, check=True).stdout)
-            self.assertEqual(latest['status'], 'no_observed_snapshot')
+            self.assertEqual(latest['status'], 'unverified')
             history = json.loads(subprocess.run(base + ['snapshots', '--date', '2026-10-28'], capture_output=True, text=True, check=True).stdout)
             self.assertEqual(history['status'], 'imported_unverified')
             snapshot = history['snapshots'][0]
@@ -883,7 +883,8 @@ if (form.get('page') !== '2' || form.get('count') !== '200' || form.get('manual_
                 insert('observed', dict(common, source_time='2026-01-02T01:00:00+08:00'), 5)
                 insert('observed', dict(common, source_time='not-a-time'), 6)
                 insert('imported', dict(common, import_version=2, observation_time='1767225600125', marker='imported-later'), 7)
-            self.assertEqual(command('latest')['snapshots'][0]['marker'], 'imported-later')
+            latest = command('latest')
+            self.assertEqual((latest['status'], latest['snapshots']), ('unverified', []))
             history = command('snapshots', '--date', '2026-01-01')['snapshots']
             self.assertTrue(any(item.get('source_time') == '2026-01-01T23:00:00+08:00' and item['provenance'] == 'unknown' for item in history))
 

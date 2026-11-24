@@ -8,6 +8,8 @@ import datetime as dt
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -315,7 +317,8 @@ class AdoptionTest(unittest.TestCase):
         self.collector.FETCH_SOURCE = 'mcp'
         self.tmp = tempfile.TemporaryDirectory(prefix='portfolio-adoption-')
         self.addCleanup(self.tmp.cleanup)
-        self.db = self.collector.connect(Path(self.tmp.name) / 'portfolio.sqlite')
+        self.db_path = Path(self.tmp.name) / 'portfolio.sqlite'
+        self.db = self.collector.connect(self.db_path)
         self.addCleanup(self.db.close)
         auth = Path(self.tmp.name) / 'mcp-auth.json'
         auth.write_text(json.dumps({'k': {'serverUrl': self.mcp.MCP_URL,
@@ -358,9 +361,39 @@ class AdoptionTest(unittest.TestCase):
         self.assertEqual(result['channel'], 'mcp')
         snapshot = json.loads(self.db.execute('SELECT payload FROM observed_snapshots').fetchone()[0])
         self.assertIs(snapshot['position_timestamp_proven'], False)
-        self.assertEqual((snapshot['provenance'], snapshot['completeness']), ('observed', 'complete'))
+        self.assertEqual((snapshot['provenance'], snapshot['completeness'], snapshot['reconciliation']),
+                         ('observed', 'unverified', 'unknown'))
         self.assertEqual(len(self.executions()), 1)
         self.assertEqual(self.executions()[0]['proof']['execution_identity'], 'history_id_best_effort')
+        self.assertEqual(self.db.execute("SELECT count(*) FROM publication_outbox WHERE json_extract(record,'$.kind')='snapshot'").fetchone()[0], 0)
+
+    def test_same_day_trade_quantity_must_reconcile_before_snapshot_promotion(self) -> None:
+        prior = {'account_id': ACCOUNT, 'date': '2025-12-31', 'source_time': '2025-12-31T08:00:00+00:00',
+                 'fetched_at': '2025-12-31T08:01:00+00:00', 'provenance': 'observed',
+                 'verification_status': 'observed', 'date_confirmed': True, 'completeness': 'complete',
+                 'positions': [{'code': '002396', 'quantity': '3300'}]}
+        self.db.execute('INSERT INTO observed_snapshots VALUES (?,?,?,?,?)',
+                        (0, ACCOUNT, prior['date'], prior['source_time'], json.dumps(prior)))
+        self.db.commit()
+        code, result = self.collect(self.standard())
+        self.assertEqual(code, 0, result)
+        current = json.loads(self.db.execute(
+            "SELECT payload FROM observed_snapshots WHERE date='2026-01-01' ORDER BY run_id DESC LIMIT 1").fetchone()[0])
+        self.assertEqual((current['reconciliation'], current['completeness']), ('passed', 'complete'))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM publication_outbox WHERE json_extract(record,'$.kind')='snapshot'").fetchone()[0], 1)
+
+        self.db.execute('DELETE FROM observed_snapshots WHERE date=?', ('2026-01-01',))
+        self.db.execute("UPDATE observed_snapshots SET payload=json_set(payload,'$.positions[0].quantity','3400') WHERE date='2025-12-31'")
+        self.db.commit()
+        code, result = self.collect(self.standard())
+        self.assertEqual(code, 0, result)
+        current = json.loads(self.db.execute(
+            "SELECT payload FROM observed_snapshots WHERE date='2026-01-01' ORDER BY run_id DESC LIMIT 1").fetchone()[0])
+        self.assertEqual((current['reconciliation'], current['completeness']), ('failed', 'unverified'))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM publication_outbox WHERE json_extract(record,'$.kind')='snapshot'").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staged WHERE kind='snapshot_unreconciled'").fetchone()[0], 1)
+        result = json.loads(subprocess.run([sys.executable, str(COLLECTOR), '--db', str(self.db_path), 'latest', '--account', ACCOUNT], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual((result['status'], result['snapshots']), ('unverified', []))
 
     def test_browser_identity_is_adopted_and_never_requeued(self) -> None:
         self.seed_browser_trade()
