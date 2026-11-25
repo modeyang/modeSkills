@@ -211,6 +211,8 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
             lines.append(f"- origin_file: `{record['origin_file']}:{record.get('line_number')}`")
         if record.get('content_sha256'):
             lines.append(f"- content_sha256: `{record['content_sha256']}`")
+        if record.get('metadata'):
+            lines.append('- metadata: ' + json.dumps(record['metadata'], ensure_ascii=False, sort_keys=True))
         lines += [
             f'- created_at: `{record.get("created_at")}`{fallback}',
             f'- imported_at: `{record.get("imported_at")}`',

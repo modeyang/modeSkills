@@ -15,9 +15,12 @@ Use when asked to preserve local MemHub or native conversations (Pi, Codex, Work
 
 The archive is a private derivative. Redaction covers only the prototype's known patterns and cannot guarantee removal of all secrets. Exports are verified in staging before an atomic directory exchange; see [README.md](README.md) for platform and interruption limits.
 
+Magpie sources default to `~/.config/magpie/gateway-conversations` and `~/.config/magpie/memory`. Explicit `--native-root magpie-conversations=PATH` and `--native-root magpie-memory=PATH` select alternate roots. Memory index hashes are verified before export. Gateway logs have short retention; backfill available dates promptly with `--date YYYY-MM-DD`, retaining all desired root arguments because overrides replace the default set.
+
 ## Machine quick reference (this host)
 
 - Daily automation: `agent-archive-daily-yesterday` archives yesterday at 07:20 (memhub + pi/codex/workbuddy/qoder/grokbot/agy/gemini-app roots) and `daily-archive-retro-guard-verified` checks archive checksums and the reflection marker at 07:45 (see `~/.pi/agent/state/scheduler/tasks.json`). Invoke this skill manually only for ad-hoc dates or backfill.
+- Update the daily scheduler command by appending `--native-root "magpie-conversations=$HOME/.config/magpie/gateway-conversations" --native-root "magpie-memory=$HOME/.config/magpie/memory"` to its existing root arguments; overrides scan only the named roots. Backfill the remaining recent dates immediately, before gateway retention removes them.
 - Concrete params on this host: MemHub DB `~/.one-memory/one-memory.sqlite3`; Grok Bot root `~/Library/Application Support/Grok Bot/sand-client-persistence`; Antigravity root `~/.gemini/antigravity-cli`; Gemini app root `~/Library/Caches/com.google.GeminiMacOS`. A bare run without `--native-root grokbot=...` will still report the "Grok Bot not configured" gap by design (only explicitly approved sources are read).
 - Antigravity steps without decoded text (status/system steps) surface as `unrecognized_steps` plus a gap; a large count means the protobuf layout moved and the decoder in `gemini_clients.py` needs revisiting.
 - `agy` has no export subcommand, so archive it only through this skill. One-off run:

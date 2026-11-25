@@ -14,10 +14,12 @@ DEFAULT_NATIVE_ROOTS = {
     'codex': '~/.codex/sessions',
     'workbuddy': '~/.workbuddy/projects',
     'qoder': '~/.qoder/projects',
+    'magpie-conversations': '~/.config/magpie/gateway-conversations',
 }
+DEFAULT_MAGPIE_MEMORY_ROOT = '~/.config/magpie/memory'
 
 # Sources read by their own adapter rather than the JSONL walker.
-APPROVED_NATIVE_SOURCES = set(DEFAULT_NATIVE_ROOTS) | {'grokbot'} | set(DEFAULT_GEMINI_ROOTS)
+APPROVED_NATIVE_SOURCES = set(DEFAULT_NATIVE_ROOTS) | {'grokbot', 'magpie-memory'} | set(DEFAULT_GEMINI_ROOTS)
 
 
 def parse_native_root(value):
@@ -108,7 +110,7 @@ class NativeJsonlAdapter:
         start, end = get_day_utc_bounds(target_date, tz)
         records, coverage = [], {}
         for name, root in sorted(self.roots.items()):
-            source = 'native_' + name
+            source = 'native_' + name.replace('-', '_')
             info = {
                 'status': 'active_mirror' if root.is_dir() else 'missing_directory',
                 'root_path': str(root), 'files_scanned': 0, 'raw_records_found': 0,
@@ -180,7 +182,7 @@ class NativeJsonlAdapter:
                         message = message if isinstance(message, dict) else {}
                         payload = data.get('payload')
                         cwd = data.get('cwd') or (payload.get('cwd') if isinstance(payload, dict) else None)
-                        session = data.get('sessionId') or data.get('session_id') or path.stem
+                        session = data.get('sessionId') or data.get('session_id') or data.get('session') or path.stem
                         if name == 'qoder':
                             session = data.get('threadId') or data.get('thread_id') or session
                         session = str(session)
@@ -199,6 +201,7 @@ class NativeJsonlAdapter:
                             'source_ordinal': str(line_number), 'origin_file': str(path),
                             'line_number': line_number, 'content_sha256': content_hash,
                             'cwd': cwd, 'layer': 'native',
+                            'metadata': {key: data[key] for key in ('agent', 'session', 'model', 'status', 'routing') if key in data} if name == 'magpie-conversations' else None,
                         })
                         info['raw_records_found'] += 1
                         cutoff['matched_records'] = cutoff.get('matched_records', 0) + 1
