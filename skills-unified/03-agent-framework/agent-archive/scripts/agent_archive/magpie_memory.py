@@ -44,8 +44,8 @@ def snapshot_memory(root, day, tz):
         sources = memory.get('sources', [])
         if not isinstance(sources, list) or any(not isinstance(item, dict) for item in sources):
             raise ValueError('Invalid Magpie memory sources')
-        timestamps = [parse_iso_utc(value) for value in [memory.get('created'), memory.get('updated'),
-                      *(item.get('at') for item in sources)] if isinstance(value, str)]
+        timestamps = [parse_iso_utc(value) for value in (memory.get('created'), memory.get('updated'))
+                      if isinstance(value, str)]
         timestamps = [value for value in timestamps if value is not None]
         if not timestamps:
             info['unassignable_timestamp_count'] += 1

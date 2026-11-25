@@ -46,6 +46,8 @@ def test_magpie_cli_boundaries_redaction_and_checksums(tmp_path):
     text = '\n'.join(p.read_text() for p in (tmp_path / 'out').rglob('*.md'))
     assert all(v in text for v in ('model-a', 'agent-a', 'session-a', 'fact', 'global', 'test-agent', '[REDACTED]'))
     assert 'abcdefghijkl' not in text
+    assert '"session": "session-a"' in text  # normalized metadata permits reconciliation
+    assert '"session": "[REDACTED]"' in text  # raw JSON uses the existing session-secret rule
     assert run(tmp_path, '--verify-checksums').returncode == 0
 
 
@@ -86,6 +88,17 @@ def test_memory_window_boundaries(tmp_path):
     assert result.returncode == 0, result.stderr
     info = json.loads(result.stdout)['manifest']['coverage']['layers']['native']['sources']['native_magpie_memory']
     assert info['files_scanned'] == 3 and info['exported_records'] == 1
+
+
+def test_memory_source_time_does_not_select_entry(tmp_path):
+    store = tmp_path / 'memory'
+    index = memory(store, '2026-10-25T15:59:59Z')
+    index['files']['entry.md']['memory']['sources'][0]['at'] = '2026-10-26T02:00:00Z'
+    (store / 'index.json').write_text(json.dumps(index))
+    result = run(tmp_path, '--native-root', f'magpie-memory={store}')
+    assert result.returncode == 0, result.stderr
+    info = json.loads(result.stdout)['manifest']['coverage']['layers']['native']['sources']['native_magpie_memory']
+    assert info['exported_records'] == 0
 
 
 def test_missing_partial_and_unassignable_are_gaps(tmp_path):
