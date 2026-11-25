@@ -12,7 +12,13 @@ from .gemini_clients import (
     AntigravityAdapter,
     GeminiAppAdapter,
 )
-from .native_adapter import DEFAULT_NATIVE_ROOTS, NativeJsonlAdapter, parse_native_root
+from .magpie_memory import snapshot_memory
+from .native_adapter import (
+    DEFAULT_MAGPIE_MEMORY_ROOT,
+    DEFAULT_NATIVE_ROOTS,
+    NativeJsonlAdapter,
+    parse_native_root,
+)
 from .writer import ArchiveWriter, verify_checksums
 
 
@@ -41,7 +47,8 @@ def main(argv=None):
             parser.error(f'Duplicate --native-root source: {source}')
         native_roots[source] = path
     try:
-        roots = dict(native_roots) or {**DEFAULT_NATIVE_ROOTS, **DEFAULT_GEMINI_ROOTS}
+        roots = dict(native_roots) or {**DEFAULT_NATIVE_ROOTS, **DEFAULT_GEMINI_ROOTS,
+                                       'magpie-memory': DEFAULT_MAGPIE_MEMORY_ROOT}
         tz = ZoneInfo(args.timezone)
         day = date.fromisoformat(args.date) if args.date else datetime.now(tz).date()
         start, end = get_day_utc_bounds(day, tz)
@@ -84,9 +91,14 @@ def main(argv=None):
             elif not native_roots:
                 gaps.append(f'{name} not configured; no native {name} data was captured.')
 
-        # JSONL roots only; the Gemini-family and Grok Bot sources use their own adapters.
+        if 'magpie-memory' in roots:
+            part = snapshot_memory(roots['magpie-memory'], day, tz)
+            native_sources.update(part['coverage_by_root'])
+            records.extend(part['records'])
+
+        # JSONL roots only; the other sources use their own adapters.
         jsonl_roots = {name: path for name, path in roots.items()
-                       if name not in DEFAULT_GEMINI_ROOTS and name != 'grokbot'}
+                       if name not in DEFAULT_GEMINI_ROOTS and name not in ('grokbot', 'magpie-memory')}
         native_snapshot = NativeJsonlAdapter(jsonl_roots).snapshot_day_evidence(day, tz)
         records.extend(native_snapshot['records'])
         records.sort(key=lambda record: (record['timestamp'], record['source_id'],
@@ -96,6 +108,12 @@ def main(argv=None):
         gaps.extend(f'Native root unavailable: {source}.'
                     for source, info in sorted(native_sources.items())
                     if info['status'] == 'missing_directory')
+        for source in ('native_magpie_conversations', 'native_magpie_memory'):
+            info = native_sources.get(source, {})
+            if info.get('unassignable_timestamp_count'):
+                gaps.append(f'{source} records have unassignable timestamps.')
+            if info.get('changed_file_cutoffs'):
+                gaps.append(f'{source} files changed or have partial tails; see changed_file_cutoffs.')
         if native_snapshot['coverage_by_root'].get('native_qoder', {}).get('unassignable_timestamp_count'):
             gaps.append('Qoder events have unassignable timestamps; see native source counts.')
         antigravity = native_sources.get('native_agy', {})
