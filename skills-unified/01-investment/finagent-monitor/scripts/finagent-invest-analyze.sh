@@ -12,7 +12,7 @@ PYTHON_BIN="${FINAGENT_PYTHON_BIN:-python3}"
 # The analyzer owns a per-database OS lock and durable retries.
 EXIT_CODE=0
 RESULT=$("$PYTHON_BIN" "${SCRIPT_DIR}/fact_signal_invest_analyzer.py" \
-    --lookback "$LOOKBACK_HOURS" --apply --push --json "$@" 2>>"$LOG_FILE") || EXIT_CODE=$?
+    --lookback "$LOOKBACK_HOURS" --apply --new-only --json "$@" 2>>"$LOG_FILE") || EXIT_CODE=$?
 if [[ "$EXIT_CODE" != 0 && "$EXIT_CODE" != 2 ]]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: analyzer exit=$EXIT_CODE" >> "$LOG_FILE"
     exit "$EXIT_CODE"

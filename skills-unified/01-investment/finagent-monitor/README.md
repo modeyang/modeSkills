@@ -31,6 +31,8 @@ LLM 沿用现有 OpenAI-compatible 客户端，在 `$HOME/.finagent/.env` 配置
 
 入库复用已安装 `investrag-workflow` 的状态机和账本，通过本地 `finagent-workflow-runner.py` 固定 KB 与 runtime 根，完整保存原文、核对已有 KB 身份、抽取、研究归档、知识比对、Signal/Memory 决定和日志。`FINAGENT_WORKFLOW_DIR` 可定位该已安装技能。`--apply` 的来源队列和失败重试不依赖旧 `/tmp` 游标；新源按 lookback 加入，已选中失败项不随窗口过期丢失。
 
+定时入口 `finagent-invest-analyze.sh` 使用 `--new-only`：首次运行将数据库 `raw_events` 最大 ID 和数据库文件身份写入相邻的 `<数据库文件名>.research-boundary.json`；之后只入队、重开及处理边界之后的事件，并保留其跨次重试。预览要求边界已初始化；没有边界或数据库文件被替换时停止并要求人工检查。此模式不依赖滚动 lookback，但仍要求上游为新事件生成 `fact_signals`；数据库迁移、恢复或重建时须人工核对并重新制定边界，不能直接删除状态文件。默认每次评估最多 20 条，历史积压保持不变。定时入口不自动推送消息。
+
 **来源处理完成和正式知识升格分开计数。**当前自动路径只处理单一来源：核验只锚定已有公司身份，观点和经营数值仍未独立核实；缺少交叉证据时明确记录不改主档、不创建新实体、不生成 Signal/Memory。不会用 evidence 占位文件冒充卡片更新。正式主档合并与多来源升格继续由现行 INVESTRAG 工作流按证据执行；本版本不自动裁决冲突或伪造升格。
 
 返回码：0 表示预览完成或本批选中来源已处理，2 表示有待审/受阻项或同库分析器正在运行。JSON 提供 `accepted_research/completed_sources/formal_promotions/pending_retry`、逐项理由及产物路径。`--push` 仅显式发送完成来源的终态摘要；不改现有调度频率或渠道。

@@ -1,5 +1,12 @@
 ## Unreleased
 
+### fix(finagent-monitor): 定时研究评估只处理新采集数据
+- 需求：恢复评估调度时隔离历史积压，保留研究质量门槛。
+- 实现：固定数据库 raw event ID 边界，约束入队、重开、选择与预览；新事件可跨次重试，定时入口不自动推送。
+- 验证：隔离数据库队列测试覆盖固定边界、历史隔离及新事件重试。
+- 限制：首次启动以前的事件不自动补评，数据库替换需人工核对；事实核验仍需独立环节。
+- 交付：`skills-unified/01-investment/finagent-monitor/README.md`、`scripts/fact_signal_invest_analyzer.py`、`scripts/finagent-invest-analyze.sh`、`scripts/tests/test_research_ingest.py`。
+
 ### feat(finagent-monitor): Kaze 列表采集通道（#168）
 - 需求：恢复定时 X 列表采集，默认不依赖 Chrome Cookie，保留显式 opencli 回退。
 - 实现：通过 Kaze MCP `twitter/list-tweets` 读取列表，复用现有来源与数据库唯一键；空结果和错误分类返回失败，记录回退选择；修复中文标点紧邻 URL 导致解析异常和正文截断。
