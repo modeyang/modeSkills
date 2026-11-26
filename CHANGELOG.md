@@ -2,9 +2,9 @@
 
 ### feat(finagent-monitor): Kaze 列表采集通道（#168）
 - 需求：恢复定时 X 列表采集，默认不依赖 Chrome Cookie，保留显式 opencli 回退。
-- 实现：通过 Kaze MCP `twitter/list-tweets` 读取列表，复用现有来源与数据库唯一键；空结果和错误分类返回失败，记录回退选择。
+- 实现：通过 Kaze MCP `twitter/list-tweets` 读取列表，复用现有来源与数据库唯一键；空结果和错误分类返回失败，记录回退选择；修复中文标点紧邻 URL 导致解析异常和正文截断。
 - 验证：隔离数据库与模拟 MCP 的 CLI 测试覆盖通道选择、重复采集、空结果和错误分类；完整结果见 PR。
-- 限制：当前 Kaze 未登录 X，真实数据与连续两个 1800 秒周期尚待验证；采集窗口由列表抓取上限决定。改动位于 `skills-unified/01-investment/finagent-monitor/`。
+- 限制：登录后真实隔离采集可用，相隔 1800 秒的周期仍待验证；采集窗口由列表抓取上限决定，既有死信不会自动重放。改动位于 `skills-unified/01-investment/finagent-monitor/`。
 
 ### fix(portfolio-sync): MCP 空持仓误判与时效告警（#164）
 - 需求：避免上游错误空快照覆盖真实持仓，同时允许有清仓成交和首次无基线的情况。

@@ -15,12 +15,20 @@ if str(V3_DIR) not in sys.path:
 
 from finagent_monitor_v3.adapters.kaze import CollectorError, classify_error  # noqa: E402
 from finagent_monitor_v3.adapters.x_twitter import XListAdapter  # noqa: E402
+from finagent_monitor_v3.analysis.extractors import extract_links  # noqa: E402
+from finagent_monitor_v3.utils.text import normalize_text  # noqa: E402
 
 RUNNER = V3_DIR.parent / "finagent-monitor-v3.py"
 LAUNCHER = V3_DIR.parent / "ops" / "finagent-monitor-v3-ingest-only.sh"
 
 
 class KazeIngestTest(unittest.TestCase):
+    def test_chinese_punctuation_does_not_break_link_extraction(self) -> None:
+        text = "波司登（http://3998.HK）：继续保持高质量增长"
+        self.assertEqual(extract_links({}, text), ["http://3998.HK"])
+        self.assertIn("继续保持高质量增长", normalize_text(text))
+        self.assertEqual(extract_links({"url": "https://bad.example：foo"}, ""), [])
+
     def test_error_classification(self) -> None:
         for message, expected in (("401 unauthorized", "authentication"),
                                   ("unknown tool not found", "adapter_missing"),

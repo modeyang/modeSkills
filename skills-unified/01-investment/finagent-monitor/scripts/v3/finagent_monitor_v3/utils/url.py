@@ -16,8 +16,8 @@ TRACKING_KEYS = {
 def canonicalize_url(url: str) -> str:
     try:
         parsed = urlparse(url)
-    except Exception:
-        return url
+    except ValueError:
+        return ""
 
     query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in TRACKING_KEYS]
     cleaned = parsed._replace(query=urlencode(query), fragment="")

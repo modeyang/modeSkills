@@ -31,7 +31,7 @@ async def _call_mcp(list_id: str, limit: int) -> dict[str, Any]:
     binary = os.environ.get("FINAGENT_KAZE_MCP", str(Path.home() / "Library/Application Support/Kite/bin/kaze-mcp"))
     process = await asyncio.create_subprocess_exec(
         binary, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL, limit=16 * 1024 * 1024,
     )
     stdin, stdout = process.stdin, process.stdout
     if stdin is None or stdout is None:
@@ -73,16 +73,26 @@ async def _call_mcp(list_id: str, limit: int) -> dict[str, Any]:
 
 
 def fetch_list(list_id: str, limit: int) -> list[dict[str, object]]:
-    result = asyncio.run(_call_mcp(list_id, limit))
-    content = result.get("structuredContent")
-    if content is None:
-        entries = result.get("content", [])
-        try:
-            content = json.loads(entries[0]["text"]) if entries else None
-        except (json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
-            raise RuntimeError("invalid Kaze response") from exc
-    if result.get("isError") or not isinstance(content, dict) or content.get("ok") is False:
-        raise RuntimeError(str(content or "invalid Kaze response"))
+    # shortcut: Kaze MCP truncates site_run payloads above 120k chars; cap at 80 and halve once if truncated.
+    attempt_limit = min(max(limit, 1), 80)
+    content: dict[str, Any] | None = None
+    for _ in range(2):
+        result = asyncio.run(_call_mcp(list_id, attempt_limit))
+        content = result.get("structuredContent")
+        if content is None:
+            entries = result.get("content", [])
+            try:
+                content = json.loads(entries[0]["text"]) if entries else None
+            except (json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
+                raise RuntimeError("invalid Kaze response") from exc
+        if result.get("isError") or not isinstance(content, dict) or content.get("ok") is False:
+            raise RuntimeError(str(content or "invalid Kaze response"))
+        if content.get("truncated") and attempt_limit > 20:
+            attempt_limit //= 2
+            continue
+        break
+    if not isinstance(content, dict):
+        raise RuntimeError("invalid Kaze response")
     rows = content.get("rows")
     if rows is None and isinstance(content.get("data"), dict):
         rows = content["data"].get("rows")
