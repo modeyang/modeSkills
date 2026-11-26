@@ -1,4 +1,8 @@
-"""Signal verification against X bookmarks and institutional research reports."""
+"""Signal verification against X bookmarks and institutional research reports.
+
+Note: With only X bookmarks and broker reports connected, ``verified_primary`` is
+structurally unreachable (1461-row baseline = 0) until an official announcement source is added.
+"""
 from __future__ import annotations
 
 import json

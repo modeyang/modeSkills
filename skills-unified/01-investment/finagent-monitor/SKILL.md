@@ -217,3 +217,10 @@ docs/ARCHITECTURE_V3.md
 3. **证据链完整**：报告与对话都保留 X 链接；小作文保留 thread/article 状态。
 4. **失败可降级**：bird 失败切 opencli；深取失败仍保留原文 flash。
 5. **写库克制**：只有通过研究质量门的产业/公司研究才进入 INVESTRAG 来源处理；默认全量内容停在 fact-store。原始归档、来源全流程完成、正式知识升格不得混称。
+
+## 核验档位与已知限制
+
+- **当前证据源**：`scripts/v3/ops/verify_signals.py` 仅接入两个来源——X 收藏推文（Kaze `twitter/bookmarks`）与机构研报（EchoPai `views` / hithink）。
+- **`verified_primary` 已知限制**：`verified_primary` 要求命中公司公告、交易所披露或官方发布并给出可访问官方链接；在当前仅接入 X 收藏与研报的前提下，**`verified_primary` 结构上不可达**（仅当收藏推文恰好附带交易所等官方链接时才可能触发，1461 条实测为 0），而非漏匹配。
+- **后续解锁条件**：需接入公告源（巨潮/交易所/EchoPai 公告接口）落入 `signal_evidence`（`evidence_type='primary'`），接入后按「标的 + 主题关键词 + `±14` 天时间窗 + 可访问官方链接」判定 `verified_primary`。
+
