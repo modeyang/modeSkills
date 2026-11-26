@@ -15,22 +15,38 @@ LOG_DIR="$FINAGENT_LOG_DIR"
 LOG_FILE="$LOG_DIR/finagent-monitor-v3-ingest.log"
 
 SOURCES="${FINAGENT_SOURCES:-bird}"
-AUTH_TOKEN="${FINAGENT_AUTH_TOKEN:-}"
-CT0="${FINAGENT_CT0:-}"
+BACKEND="${FINAGENT_X_BACKEND:-kaze}"
+
+case "$BACKEND" in
+  kaze|opencli) ;;
+  *) echo "invalid FINAGENT_X_BACKEND: use kaze or opencli" >&2; exit 2 ;;
+esac
+case "$SOURCES" in
+  bird|x-list|x_list) ;;
+  *) echo "ingest launcher supports only the X list source" >&2; exit 2 ;;
+esac
+# Author sync and longform use legacy browser channels, so keep this collector isolated.
+export FINAGENT_ENABLE_AUTHOR_SYNC=false
 
 mkdir -p "$LOG_DIR"
 
-cmd=("$PYTHON_BIN" "$RUNNER" "--sources" "$SOURCES" "--mode" "intraday" "--no-report")
+cmd=("$PYTHON_BIN" "$RUNNER" "--sources" "$SOURCES" "--list-id" "${FINAGENT_LIST_ID:-2002410599381393796}" "--x-backend" "$BACKEND" "--mode" "intraday" "--no-report" "--disable-longform" "--existing-schema")
 
-if [[ -n "$AUTH_TOKEN" ]]; then
-  cmd+=("--auth-token" "$AUTH_TOKEN")
-fi
-if [[ -n "$CT0" ]]; then
-  cmd+=("--ct0" "$CT0")
-fi
 
 {
-  echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_START sources=$SOURCES"
-  "${cmd[@]}"
-  echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_DONE sources=$SOURCES"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_START sources=$SOURCES backend=$BACKEND"
+  if [[ "$BACKEND" == opencli ]]; then
+    case "${FINAGENT_FALLBACK_REASON:-operator_selected}" in
+      kaze_unavailable|operator_selected) ;;
+      *) echo "invalid FINAGENT_FALLBACK_REASON"; exit 2 ;;
+    esac
+    echo "FALLBACK backend=opencli reason=${FINAGENT_FALLBACK_REASON:-operator_selected}"
+  fi
+  if "${cmd[@]}"; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_DONE sources=$SOURCES backend=$BACKEND"
+  else
+    status=$?
+    echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_FAILED sources=$SOURCES backend=$BACKEND exit=$status"
+    exit "$status"
+  fi
 } >> "$LOG_FILE" 2>&1

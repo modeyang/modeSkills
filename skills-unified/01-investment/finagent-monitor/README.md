@@ -2,6 +2,12 @@
 
 FinAgent Monitor 当前只保留 v3 主线。3.1 内容改造将即时情报与精选研究分流：小作文和市场观点可以阅读，只有通过内容质量门的产业/公司研究才进入 INVESTRAG 来源处理。原创 X 深研可以候选。
 
+## 定时采集
+
+`scripts/ops/finagent-monitor-v3-ingest-only.sh` 默认通过 Kaze MCP 的 `twitter/list-tweets` 读取已登录 X 列表；需在 Kaze 浏览器登录 X 并允许外部 Agent。可用 `FINAGENT_KAZE_MCP` 指定启动器，`FINAGENT_LIST_ID` 指定列表。此入口仅支持列表源，关闭作者补采和长文深取，以免调用旧 Cookie 通道；它要求数据库已存在且不执行 schema 初始化或迁移，其他调度入口不变。
+
+Kaze 不可用时可显式设置 `FINAGENT_X_BACKEND=opencli FINAGENT_FALLBACK_REASON=kaze_unavailable`，日志会记录选择和原因；opencli 使用其自身认证方式。空结果及通道错误均以非零码退出，日志记录错误类别而不记录凭据。每次重扫最近列表，按已有 `(source, source_post_id)` 唯一约束去重，无法补齐超过抓取上限的缺口。
+
 ## 内容评估与精选入库
 
 ```bash

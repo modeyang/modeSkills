@@ -183,7 +183,9 @@ def _fetch_thread(
 
 
 def _thread_item_from_bird(post: dict[str, object]) -> dict[str, Any]:
-    author = post.get("author") if isinstance(post.get("author"), dict) else {}
+    author = post.get("author")
+    if not isinstance(author, dict):
+        author = {}
     return {
         "id": str(post.get("id") or ""),
         "text": str(post.get("text") or ""),

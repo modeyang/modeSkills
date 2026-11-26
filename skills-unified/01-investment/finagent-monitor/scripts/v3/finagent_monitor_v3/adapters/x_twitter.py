@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
-from .base import FetchBatch
 from . import x_runtime as xr
+from .base import FetchBatch
+from .kaze import CollectorError, classify_error, fetch_list
 
 
 @dataclass(slots=True)
@@ -23,6 +26,21 @@ class XListAdapter:
     def fetch(self, cursor: str | None, limit: int) -> FetchBatch:
         posts: list[dict[str, object]] = []
         backend = (self.backend or xr.x_backend_mode()).lower()
+        if backend in {"kaze", "opencli"}:
+            try:
+                if backend == "kaze":
+                    posts = [self._normalize_kaze(row) for row in fetch_list(self.list_id, limit)]
+                else:
+                    posts = self._fetch_opencli(limit)
+                if not posts:
+                    raise CollectorError("empty_result: fetched=0")
+                for post in posts:
+                    self._validate_post(post)
+                return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
+            except CollectorError:
+                raise
+            except Exception as exc:
+                raise CollectorError(f"{classify_error(exc)}: {backend} collection failed") from exc
         errors: list[str] = []
 
         if backend in {"auto", "bird"}:
@@ -44,6 +62,26 @@ class XListAdapter:
 
         posts = xr.filter_posts_after_cursor(posts, cursor)
         return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
+
+    @staticmethod
+    def _normalize_kaze(row: dict[str, object]) -> dict[str, object]:
+        post = {**row, **xr.normalize_opencli_post({**row, "media_urls": row.get("media", [])})}
+        if isinstance(row.get("author"), dict):
+            post["author"] = row["author"]
+        return post
+
+    @staticmethod
+    def _validate_post(post: dict[str, object]) -> None:
+        created = str(post.get("createdAt") or "")
+        if not str(post.get("id") or "").isdigit() or not created:
+            raise CollectorError("adapter_missing: post lacks id or created_at")
+        try:
+            datetime.fromisoformat(created.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsedate_to_datetime(created)
+            except (TypeError, ValueError, IndexError) as exc:
+                raise CollectorError("adapter_missing: invalid post date") from exc
 
     def _fetch_bird(self, limit: int) -> list[dict[str, object]]:
         cmd = [
@@ -306,6 +344,8 @@ def build_x_adapters(config: Any) -> list[Any]:
 
     for source_name in getattr(config, "source_names", ()):
         name = (source_name or "").strip().lower()
+        if backend == "kaze" and name in {"x-search", "x_search", "x-authors", "x_authors", "x-author", "x_author", "x-timeline", "x_timeline"}:
+            raise ValueError("kaze backend supports the X list source only")
         if name in {"bird", "x-list", "x_list"}:
             adapters.append(
                 XListAdapter(
@@ -319,7 +359,7 @@ def build_x_adapters(config: Any) -> list[Any]:
                 )
             )
         elif name in {"x-search", "x_search"}:
-            queries = tuple(getattr(config, "x_search_queries", ()) or ())
+            queries: tuple[str, ...] = tuple(getattr(config, "x_search_queries", ()) or ())
             if not queries:
                 print("[WARN] x-search requested but FINAGENT_X_SEARCH_QUERIES empty", file=sys.stderr)
                 continue
@@ -335,7 +375,7 @@ def build_x_adapters(config: Any) -> list[Any]:
                     )
                 )
         elif name in {"x-authors", "x_authors", "x-author", "x_author"}:
-            authors = tuple(getattr(config, "x_priority_authors", ()) or ())
+            authors: tuple[str, ...] = tuple(getattr(config, "x_priority_authors", ()) or ())
             # Also support enable_author_sync legacy path via caller
             if not authors:
                 print("[WARN] x-authors requested but FINAGENT_X_PRIORITY_AUTHORS empty", file=sys.stderr)
