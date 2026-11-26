@@ -54,34 +54,61 @@ def _prepare_source(row: dict) -> dict:
     return row
 
 
-def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True) -> list:
+def new_data_boundary(db_path: Path, state_path: Path, *, initialize: bool) -> int:
+    stat = db_path.stat()
+    identity = [stat.st_dev, stat.st_ino]
+    if not state_path.exists():
+        if not initialize:
+            raise RuntimeError("new-data boundary not initialized; run --apply first")
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            boundary = conn.execute("SELECT COALESCE(MAX(id),0) FROM raw_events").fetchone()[0]
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        with state_path.open("x", encoding="utf-8") as out:
+            json.dump({"db_identity": identity, "raw_event_id": boundary}, out)
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("new-data boundary is unreadable; manual review required") from exc
+    if not isinstance(state, dict) or state.get("db_identity") != identity or type(state.get("raw_event_id")) is not int or state["raw_event_id"] < 0:
+        raise RuntimeError("new-data boundary does not match database; manual review required")
+    return state["raw_event_id"]
+
+
+def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True, boundary: int | None = None) -> list:
     conn = sqlite3.connect(db_path.resolve().as_uri() + ("?mode=rw" if persist else "?mode=ro"), uri=True)
     conn.row_factory = sqlite3.Row
     try:
         if persist:
             _ensure_queue(conn)
             # pi-lens-ignore: python-sql-injection
+            if boundary is None:
+                source_filter, source_params = "id>? AND julianday(generated_at)>=julianday('now',?)", (last_id, f"-{lookback_hours} hours")
+            else:
+                source_filter, source_params = "raw_event_id>?", (boundary,)
             conn.execute(f"""INSERT OR IGNORE INTO {QUEUE_TABLE}(raw_event_id,signal_id,status,updated_at)
                 SELECT raw_event_id,MIN(id),'pending',CURRENT_TIMESTAMP FROM fact_signals
-                WHERE id>? AND julianday(generated_at)>=julianday('now',?) GROUP BY raw_event_id""",
-                (last_id, f"-{lookback_hours} hours"))
+                WHERE {source_filter} GROUP BY raw_event_id""", source_params)
             conn.commit()
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='content_assessments'").fetchone():
                 # pi-lens-ignore: python-sql-injection
                 conn.execute(f"""UPDATE {QUEUE_TABLE} SET status='pending',updated_at=CURRENT_TIMESTAMP
-                    WHERE status='rejected' AND EXISTS(SELECT 1 FROM content_assessments ca
+                    WHERE status='rejected' AND (? IS NULL OR raw_event_id>?) AND EXISTS(SELECT 1 FROM content_assessments ca
                       WHERE ca.raw_event_id={QUEUE_TABLE}.raw_event_id AND json_valid(ca.assessment_json)
                         AND json_extract(ca.assessment_json,'$.gate')='accepted'
-                        AND json_extract(ca.assessment_json,'$.policy_version')=4)""")
+                        AND json_extract(ca.assessment_json,'$.policy_version')=4)""", (boundary, boundary))
                 conn.commit()
             queue_join = f"JOIN {QUEUE_TABLE} q ON q.signal_id=fs.id"
-            where = "q.status IN ('pending','retry','running')"
+            where = "q.status IN ('pending','retry','running') AND (? IS NULL OR fs.raw_event_id>?)"
             order = "CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,q.updated_at,q.signal_id"
             extra = "q.workflow_run_id,q.status AS queue_status"
-            params = ()
+            params = (boundary, boundary)
         else:
-            queue_join, where = "", "fs.id>? AND julianday(fs.generated_at)>=julianday('now',?)"
-            order, extra, params = "fs.id DESC", "NULL AS workflow_run_id", (last_id, f"-{lookback_hours} hours")
+            queue_join = ""
+            if boundary is None:
+                where, params = "fs.id>? AND julianday(fs.generated_at)>=julianday('now',?)", (last_id, f"-{lookback_hours} hours")
+            else:
+                where, params = "fs.raw_event_id>?", (boundary,)
+            order, extra = "fs.id DESC", "NULL AS workflow_run_id"
         # pi-lens-ignore: python-sql-injection
         rows = conn.execute(f"""SELECT fs.id AS signal_id,fs.raw_event_id,fs.event_key,fs.score,fs.confidence,
             np.canonical_text,np.links_json,re.author_username,re.author_name,re.source_post_id,re.source,
@@ -176,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--lookback", type=int, default=12, help="new source window; retries remain outside this window")
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--new-only", action="store_true", help="process only raw events after the fixed initial boundary")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--push", action="store_true", help="explicitly send completed research summary")
@@ -194,7 +222,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "busy", "reason": "another research analyzer is active"}))
             return 2
     try:
-        candidates = query_new_signals(DB_PATH, lookback_hours=args.lookback, persist=persist)[:args.limit]
+        boundary = new_data_boundary(DB_PATH, DB_PATH.with_suffix(DB_PATH.suffix + ".research-boundary.json"), initialize=persist) if args.new_only else None
+        candidates = query_new_signals(DB_PATH, lookback_hours=args.lookback, persist=persist, boundary=boundary)[:args.limit]
         accepted, completed, rejected, pending, runs, decisions = [], [], 0, 0, [], []
         for signal in candidates:
             raw_id = int(signal["raw_event_id"])
@@ -222,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                 if persist:
                     update_queue(DB_PATH, raw_id, "retry", error=str(exc))
                 decisions.append({"raw_event_id": raw_id, "gate": "pending", "reasons": [str(exc)[:500]]})
-        output = {"applied": persist, "total_queried": len(candidates), "accepted_research": len(accepted),
+        output = {"applied": persist, "raw_event_boundary": boundary, "total_queried": len(candidates), "accepted_research": len(accepted),
                   "completed_sources": len(completed), "formal_promotions": 0, "rejected": rejected,
                   "pending_retry": pending, "workflow_runs": runs, "decisions": decisions,
                   "saved_files": list(dict.fromkeys(p for run in runs for p in run["artifacts"]))}

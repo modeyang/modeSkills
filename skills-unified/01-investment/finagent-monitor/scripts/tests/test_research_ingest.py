@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "fact_signal_invest_analyzer.py"
 V3 = ROOT / "v3"
 sys.path.insert(0, str(V3))
-from finagent_monitor_v3.analysis import content
+from finagent_monitor_v3.analysis import content  # noqa: E402, I001  # pyright: ignore[reportMissingImports]
 SPEC = importlib.util.spec_from_file_location("finagent_analyzer_under_test", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
 analyzer = importlib.util.module_from_spec(SPEC)
-assert SPEC.loader is not None
 SPEC.loader.exec_module(analyzer)
 
 
@@ -45,6 +45,33 @@ class DurableResearchQueueTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_fixed_boundary_excludes_old_queue_and_retries_new_events(self):
+        state = Path(self.temp.name) / "boundary.json"
+        analyzer.query_new_signals(self.db)
+        analyzer.update_queue(self.db, 7, "rejected")
+        with sqlite3.connect(self.db) as conn:
+            content.save_assessment(conn, 7, "完整正文", {"version": 1, "policy_version": 4,
+                "purpose": "research", "gate": "accepted"})
+        self.assertEqual(7, analyzer.new_data_boundary(self.db, state, initialize=True))
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("INSERT INTO raw_events SELECT 8,author_username,author_name,'post-8',source,created_at,raw_json FROM raw_events WHERE id=7")
+            conn.execute("INSERT INTO fact_signals SELECT 2,8,event_key,signal_type,sentiment,score,confidence,categories_json,tags_json,evidence_json,'2000-01-01' FROM fact_signals WHERE id=1")
+            conn.execute("INSERT INTO normalized_posts VALUES(8,'新研究','[]')")
+        boundary = analyzer.new_data_boundary(self.db, state, initialize=True)
+        self.assertEqual(7, boundary)
+        self.assertEqual([8], [x['raw_event_id'] for x in analyzer.query_new_signals(self.db, boundary=boundary, persist=False)])
+        self.assertEqual([8], [x['raw_event_id'] for x in analyzer.query_new_signals(self.db, boundary=boundary)])
+        analyzer.update_queue(self.db, 8, 'retry')
+        self.assertEqual([8], [x['raw_event_id'] for x in analyzer.query_new_signals(self.db, boundary=boundary)])
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual('rejected', conn.execute('SELECT status FROM finagent_research_queue WHERE raw_event_id=7').fetchone()[0])
+
+    def test_boundary_preview_fails_closed_before_initialization(self):
+        state = Path(self.temp.name) / 'missing.json'
+        with self.assertRaisesRegex(RuntimeError, 'not initialized'):
+            analyzer.new_data_boundary(self.db, state, initialize=False)
+        self.assertFalse(state.exists())
 
     def test_uses_shared_body_recovery_and_completeness(self):
         conn = sqlite3.connect(self.db)
@@ -138,15 +165,15 @@ class DurableResearchQueueTests(unittest.TestCase):
     def test_json_source_contract_is_readable_by_bridge(self):
         bridge_spec = importlib.util.spec_from_file_location(
             "finagent_workflow_bridge_under_test", ROOT / "investrag_workflow_bridge.py")
+        assert bridge_spec is not None and bridge_spec.loader is not None
         bridge = importlib.util.module_from_spec(bridge_spec)
-        assert bridge_spec.loader is not None
         bridge_spec.loader.exec_module(bridge)
         payload = {"signal": {"signal_id": 12, "raw_event_id": 7, "full_text": "complete body"},
                    "analysis": {"tier": "A"}}
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "source.json"
             source.write_text(json.dumps(payload), encoding="utf-8")
-            bridge.SOURCE_URI = source
+            bridge.SOURCE_URI = source  # pyright: ignore[reportAttributeAccessIssue]
             self.assertEqual(payload, bridge.load_payload())
 
     def test_metadata_only_harness_output_is_not_success(self):
