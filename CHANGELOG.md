@@ -1,5 +1,12 @@
 ## Unreleased
 
+### feat(finagent-monitor): 信号核验与证据回写环节（#171）
+- 需求：为 `content_assessments` 补齐基于 X 收藏推文与机构研报的外部证据核验环节，按四档分级回写，使 `signal_funnel` Top 反映真实核验命中。
+- 实现：新增 `signal_evidence` 表（`(source, source_id)` 唯一键）、`verification.py` 抽取/匹配/分级/回写/90 天过期回落逻辑，以及 `ops/verify_signals.py`（对接 Kaze `twitter/bookmarks` 与 EchoPai 研报接口）。
+- 验证：离线单测 5 项全绿（含幂等写回、两作者仅 `corroborated`、90 天过期回落、官方链接 `verified_primary`、缺失机构/全文不升格）；真实库 1461 条实测回写：`verified_primary=0`、`verified_secondary=341`、`corroborated=205`、`unverified=915`，其中 `accepted & verified_secondary=8`。
+- 限制：近 7 天 `content_assessments` 无新增已评估行，默认 7 天漏斗 Top 仍为 0（35 天窗口 Top 为 5）；跨仓 `signal_funnel` Top 门槛收紧另在 ClawdInvestment 配套 PR 处理。
+- 交付：`skills-unified/01-investment/finagent-monitor/scripts/v3/{finagent_monitor_v3/analysis/verification.py,finagent_monitor_v3/storage/schema.py,ops/verify_signals.py,tests/test_signal_verification.py}`。
+
 ### fix(finagent-monitor): 定时研究评估只处理新采集数据
 - 需求：恢复评估调度时隔离历史积压，保留研究质量门槛。
 - 实现：固定数据库 raw event ID 边界，约束入队、重开、选择与预览；新事件可跨次重试，定时入口不自动推送。
