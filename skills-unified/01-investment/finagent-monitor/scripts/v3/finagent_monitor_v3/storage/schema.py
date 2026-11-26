@@ -283,4 +283,24 @@ CREATE TABLE IF NOT EXISTS author_professionalism (
 
 CREATE INDEX IF NOT EXISTS idx_author_professionalism_score
 ON author_professionalism(score DESC);
+
+CREATE TABLE IF NOT EXISTS signal_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    author_or_org TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    body_excerpt TEXT NOT NULL DEFAULT '',
+    entities_json TEXT NOT NULL DEFAULT '[]',
+    claims_json TEXT NOT NULL DEFAULT '[]',
+    evidence_type TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(source, source_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_signal_evidence_pub
+ON signal_evidence(published_at DESC);
 """
