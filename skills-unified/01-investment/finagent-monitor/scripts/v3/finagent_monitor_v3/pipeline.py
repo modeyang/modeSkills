@@ -51,11 +51,12 @@ class PipelineResult:
 
 
 class FinAgentPipeline:
-    def __init__(self, config: PipelineConfig):
+    def __init__(self, config: PipelineConfig, *, initialize_schema: bool = True):
         self.config = config
         self.config.ensure_dirs()
         self.repo = Repository(config.db_path)
-        self.repo.init_schema()
+        if initialize_schema:
+            self.repo.init_schema()
         self.enricher = ContentEnricher(
             enable_link_fetch=config.enable_link_fetch,
             enable_image_ocr=config.enable_image_ocr,

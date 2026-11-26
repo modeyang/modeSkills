@@ -138,7 +138,7 @@ class PipelineConfig:
             scoring_mode = "objective"
 
         x_backend = os.getenv("FINAGENT_X_BACKEND", "auto").strip().lower() or "auto"
-        if x_backend not in {"auto", "bird", "opencli"}:
+        if x_backend not in {"auto", "bird", "opencli", "kaze"}:
             x_backend = "auto"
         x_search_queries = tuple(
             s.strip() for s in os.getenv("FINAGENT_X_SEARCH_QUERIES", "").split(",") if s.strip()

@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
 V3_DIR = ROOT_DIR / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.config import PipelineConfig
-from finagent_monitor_v3.pipeline import FinAgentPipeline
+from finagent_monitor_v3.config import PipelineConfig  # type: ignore[import-not-found]  # noqa: E402
+from finagent_monitor_v3.pipeline import FinAgentPipeline  # type: ignore[import-not-found]  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,6 +32,7 @@ def parse_args() -> argparse.Namespace:
             "json-file,news-json,rss-feed"
         ),
     )
+    parser.add_argument("--existing-schema", action="store_true", help="Use the existing database schema without migrations")
     parser.add_argument("--list-id", default="2002410599381393796")
     parser.add_argument("--cookie-source", default="chrome")
     parser.add_argument("--auth-token", default=None)
@@ -40,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--x-backend",
         default=None,
-        choices=["auto", "bird", "opencli"],
+        choices=["auto", "bird", "opencli", "kaze"],
         help="X fetch backend (default: env FINAGENT_X_BACKEND or auto)",
     )
     parser.add_argument(
@@ -263,7 +264,10 @@ def main() -> int:
         ),
     )
 
-    pipeline = FinAgentPipeline(config)
+    if args.existing_schema and not config.db_path.is_file():
+        print("❌ Existing database is required", file=sys.stderr)
+        return 1
+    pipeline = FinAgentPipeline(config, initialize_schema=not args.existing_schema)
     try:
         result = pipeline.run(mode=args.mode, generate_reports=not args.no_report)
     finally:
@@ -271,7 +275,7 @@ def main() -> int:
 
     has_failure = any(r.get("status") != "success" for r in result.latest_run_summaries)
 
-    print("✅ FinAgent v3 run completed")
+    print("❌ FinAgent v3 run failed" if has_failure else "✅ FinAgent v3 run completed")
     for report in result.reports:
         print(f"- report: {report}")
     if not result.reports and not has_failure and not args.no_report and args.mode == "intraday":

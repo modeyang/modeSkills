@@ -24,15 +24,15 @@ V3_DIR = ROOT_DIR / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
-from finagent_monitor_v3.adapters import x_runtime as xr  # noqa: E402
-from finagent_monitor_v3.adapters.x_twitter import (  # noqa: E402
+from finagent_monitor_v3.adapters import x_runtime as xr  # type: ignore[import-not-found]  # noqa: E402
+from finagent_monitor_v3.adapters.x_twitter import (  # type: ignore[import-not-found]  # noqa: E402
     XAuthorAdapter,
     XListAdapter,
     XSearchAdapter,
     XTimelineAdapter,
 )
-from finagent_monitor_v3.config import PipelineConfig  # noqa: E402
-from finagent_monitor_v3.pipeline import FinAgentPipeline  # noqa: E402
+from finagent_monitor_v3.config import PipelineConfig  # type: ignore[import-not-found]  # noqa: E402
+from finagent_monitor_v3.pipeline import FinAgentPipeline  # type: ignore[import-not-found]  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:

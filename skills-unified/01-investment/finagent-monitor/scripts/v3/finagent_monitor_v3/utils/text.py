@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+URL_RE = re.compile(r"https?://[^\s（）【】《》、，。：；！？]+", re.IGNORECASE)
 MENTION_RE = re.compile(r"@\w+")
 WS_RE = re.compile(r"\s+")
 

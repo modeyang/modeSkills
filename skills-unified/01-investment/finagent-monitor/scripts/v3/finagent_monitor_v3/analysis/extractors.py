@@ -1,20 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-import re
 from typing import Any
 from urllib.parse import urlparse
 
 from ..models import NormalizedPost, SourcePost
-from ..utils.text import normalize_text, text_hash
+from ..utils.text import URL_RE, normalize_text, text_hash
 from ..utils.time import parse_datetime, utc_now_iso
 from ..utils.url import canonicalize_url
 
-URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
-
 
 def to_source_post(source: str, payload: dict[str, Any]) -> SourcePost:
-    author = payload.get("author") if isinstance(payload.get("author"), dict) else {}
+    author = payload.get("author")
+    if not isinstance(author, dict):
+        author = {}
     text = str(payload.get("text", "") or "")
     post_id = str(payload.get("id", "") or "")
     created_raw = str(payload.get("createdAt", "") or "")
