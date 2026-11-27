@@ -1,5 +1,12 @@
 ## Unreleased
 
+### feat(finagent-monitor): analyze 后顺序运行信号核验
+- 需求：将 `verify_signals.py` 接入现有 `com.nexalpha.finagent-invest-analyze` 调度，由 analyze 成功后顺序执行；失败跳过核验，核验异常不改变 analyze 成功的 job 结果。
+- 实现：入口日志分开记录 `ANALYZE_DONE`、`VERIFY_DONE`、`VERIFY_FAILED` / `VERIFY_TIMEOUT`；核验单次 Kaze 调用限时 60 秒、整段限时 30 分钟并终止超时子进程；日志包含核验四档分布。未改 plist、调度时间、数据库结构或凭据配置。
+- 验证：新增隔离 shell 包装测试覆盖顺序、analyze 失败跳过、verify 失败仍成功；现有信号核验 5 项单测通过。
+- 限制：真实生产数据库/网络实跑结果与部署验证见本次交付记录；核验源暂为 X 收藏及 EchoPai 研报，非官方公告源。
+- 交付：`skills-unified/01-investment/finagent-monitor/scripts/finagent-invest-analyze.sh`、`scripts/v3/ops/verify_signals.py`、`scripts/tests/test_analyze_verify_wrapper.py`。
+
 ### fix(finagent-monitor): 指定研究队列事件
 - 需求：只处理明确指定的原始事件，避免触及其他队列项。
 - 实现：增加 `--only-ids`；仅查询现有待处理队列，不入队、不重新打开其他项目。

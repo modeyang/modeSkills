@@ -69,7 +69,7 @@ async def _call_kaze_site_run(command: str, args: dict[str, Any]) -> dict[str, A
                 return response["result"]
 
     try:
-        async with asyncio.timeout(120):
+        async with asyncio.timeout(60):
             await request({
                 "jsonrpc": "2.0",
                 "id": 1,
