@@ -46,6 +46,16 @@ class DurableResearchQueueTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_only_ids_never_enqueues_or_reopens_other_events(self):
+        analyzer.query_new_signals(self.db)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("INSERT INTO raw_events SELECT 8,author_username,author_name,'post-8',source,created_at,raw_json FROM raw_events WHERE id=7")
+            conn.execute("INSERT INTO fact_signals SELECT 2,8,event_key,signal_type,sentiment,score,confidence,categories_json,tags_json,evidence_json,generated_at FROM fact_signals WHERE id=1")
+        for persist in (False, True):
+            self.assertEqual([7], [r['raw_event_id'] for r in analyzer.query_new_signals(self.db, persist=persist, only_ids=[7, 8])])
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual([(7, 'pending')], conn.execute('SELECT raw_event_id,status FROM finagent_research_queue').fetchall())
+
     def test_fixed_boundary_excludes_old_queue_and_retries_new_events(self):
         state = Path(self.temp.name) / "boundary.json"
         analyzer.query_new_signals(self.db)
