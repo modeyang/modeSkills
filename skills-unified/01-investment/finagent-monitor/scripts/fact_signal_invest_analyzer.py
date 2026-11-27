@@ -14,6 +14,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -55,23 +57,60 @@ def _prepare_source(row: dict) -> dict:
 
 
 def new_data_boundary(db_path: Path, state_path: Path, *, initialize: bool) -> int:
-    stat = db_path.stat()
-    identity = [stat.st_dev, stat.st_ino]
-    if not state_path.exists():
-        if not initialize:
-            raise RuntimeError("new-data boundary not initialized; run --apply first")
-        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            boundary = conn.execute("SELECT COALESCE(MAX(id),0) FROM raw_events").fetchone()[0]
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        with state_path.open("x", encoding="utf-8") as out:
-            json.dump({"db_identity": identity, "raw_event_id": boundary}, out)
+    if not state_path.exists() and not initialize:
+        raise RuntimeError("new-data boundary not initialized; run --apply first")
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
     except (OSError, ValueError) as exc:
         raise RuntimeError("new-data boundary is unreadable; manual review required") from exc
-    if not isinstance(state, dict) or state.get("db_identity") != identity or type(state.get("raw_event_id")) is not int or state["raw_event_id"] < 0:
-        raise RuntimeError("new-data boundary does not match database; manual review required")
-    return state["raw_event_id"]
+    if state is not None and (not isinstance(state, dict) or type(state.get("raw_event_id")) is not int or state["raw_event_id"] < 0):
+        raise RuntimeError("invalid new-data boundary; manual review required")
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + ("?mode=rw" if initialize else "?mode=ro"), uri=True)) as conn:
+        maximum = conn.execute("SELECT COALESCE(MAX(id),0) FROM raw_events").fetchone()[0]
+        schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finagent_research_identity'").fetchone()
+        identity = conn.execute("SELECT db_uuid,schema_version,max_raw_id FROM finagent_research_identity WHERE id=1").fetchone() if exists else None
+        boundary = state["raw_event_id"] if state is not None else maximum
+        saved_maximum = state.get("max_raw_id", boundary) if state is not None else boundary
+        if type(saved_maximum) is not int or maximum < saved_maximum or maximum < boundary or (identity and maximum < identity[2]):
+            raise RuntimeError("raw event maximum regressed; manual review required")
+        if state is not None and "db_uuid" in state:
+            if not identity or state["db_uuid"] != identity[0] or state.get("schema_version") != schema_version or identity[1] != schema_version:
+                raise RuntimeError("new-data boundary does not match database; manual review required")
+        elif state is not None:
+            old = state.get("db_identity")
+            if not isinstance(old, list) or len(old) != 2 or not all(type(x) is int for x in old):
+                raise RuntimeError("invalid legacy boundary; manual review required")
+            if not initialize:
+                raise RuntimeError("legacy boundary requires migration with --apply")
+        if not initialize:
+            return boundary
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS finagent_research_identity (id INTEGER PRIMARY KEY CHECK(id=1), db_uuid TEXT NOT NULL, schema_version INTEGER NOT NULL, max_raw_id INTEGER NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS finagent_research_identity_audit (created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, old_device INTEGER, old_inode INTEGER, raw_event_boundary INTEGER NOT NULL, max_raw_id INTEGER NOT NULL, db_uuid TEXT NOT NULL)")
+            if not identity:
+                identity = (str(uuid.uuid4()), schema_version, maximum)
+                conn.execute("INSERT INTO finagent_research_identity VALUES(1,?,?,?)", identity)
+            else:
+                if identity[1] != schema_version:
+                    raise RuntimeError("schema version changed; manual review required")
+                conn.execute("UPDATE finagent_research_identity SET max_raw_id=? WHERE id=1", (maximum,))
+            if state is not None and "db_uuid" not in state:
+                conn.execute("INSERT INTO finagent_research_identity_audit(old_device,old_inode,raw_event_boundary,max_raw_id,db_uuid) VALUES(?,?,?,?,?)", (*state["db_identity"], boundary, maximum, identity[0]))
+        new_state = {"raw_event_id": boundary, "db_uuid": identity[0], "schema_version": schema_version, "max_raw_id": maximum}
+        if state != new_state:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=state_path.name + ".", dir=state_path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    json.dump(new_state, out)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temporary, state_path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        return boundary
 
 
 def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True, boundary: int | None = None) -> list:

@@ -67,6 +67,36 @@ class DurableResearchQueueTests(unittest.TestCase):
         with sqlite3.connect(self.db) as conn:
             self.assertEqual('rejected', conn.execute('SELECT status FROM finagent_research_queue WHERE raw_event_id=7').fetchone()[0])
 
+    def test_boundary_uuid_survives_file_rewrite_and_rejects_mismatch_and_regression(self):
+        state = Path(self.temp.name) / 'boundary.json'
+        self.assertEqual(7, analyzer.new_data_boundary(self.db, state, initialize=True))
+        old_identity = json.loads(state.read_text())['db_uuid']
+        replacement = self.db.with_suffix('.replacement')
+        with sqlite3.connect(self.db) as source, sqlite3.connect(replacement) as target:
+            source.backup(target)
+        replacement.replace(self.db)
+        self.assertEqual(7, analyzer.new_data_boundary(self.db, state, initialize=True))
+        self.assertEqual(old_identity, json.loads(state.read_text())['db_uuid'])
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE finagent_research_identity SET db_uuid='different'")
+        with self.assertRaisesRegex(RuntimeError, 'does not match'):
+            analyzer.new_data_boundary(self.db, state, initialize=True)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute('UPDATE finagent_research_identity SET db_uuid=?', (old_identity,))
+            conn.execute('DELETE FROM raw_events')
+        with self.assertRaisesRegex(RuntimeError, 'regressed'):
+            analyzer.new_data_boundary(self.db, state, initialize=True)
+
+    def test_legacy_migration_audits_actual_device_inode(self):
+        state = Path(self.temp.name) / 'boundary.json'
+        state.write_text(json.dumps({'raw_event_id': 7, 'db_identity': [16777231, 460909548]}))
+        self.assertEqual(7, analyzer.new_data_boundary(self.db, state, initialize=True))
+        saved = json.loads(state.read_text())
+        self.assertNotIn('db_identity', saved)
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual((16777231, 460909548, 7), conn.execute('SELECT old_device,old_inode,raw_event_boundary FROM finagent_research_identity_audit').fetchone())
+            self.assertEqual(saved['db_uuid'], conn.execute('SELECT db_uuid FROM finagent_research_identity').fetchone()[0])
+
     def test_boundary_preview_fails_closed_before_initialization(self):
         state = Path(self.temp.name) / 'missing.json'
         with self.assertRaisesRegex(RuntimeError, 'not initialized'):
