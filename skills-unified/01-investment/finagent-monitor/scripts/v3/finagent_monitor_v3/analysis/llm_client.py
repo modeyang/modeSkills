@@ -213,12 +213,17 @@ def _post(cfg: LLMConfig, payload: dict[str, Any]) -> dict[str, Any]:
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=cfg.timeout_sec) as response:
-        raw = response.read().decode("utf-8")
+    try:
+        with urllib.request.urlopen(request, timeout=cfg.timeout_sec) as response:
+            raw = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raw_error = exc.read().decode('utf-8', errors='replace')
+        _log_response(cfg, str(payload['messages'][-1]['content']), {'http_status': exc.code, 'body': raw_error})
+        raise
     _log_response(cfg, str(payload['messages'][-1]['content']), raw)
     try:
         body = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise LLMCallError("invalid llm response envelope") from exc
     if not isinstance(body, dict):
         raise LLMCallError("unexpected llm response envelope")
