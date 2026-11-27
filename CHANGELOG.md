@@ -3,7 +3,7 @@
 ### fix(finagent-monitor): 核验坏卡缺口与模型不可用标记
 - 需求：坏 frontmatter 不阻断其他卡片核验；模型失败与内容拒绝分开。
 - 实现：verify 记录无法解析的路径、错误和受影响候选并保守保留 T3；模型不可用保持 pending 并标记 `model_unavailable`，purpose 枚举允许一次纠正，成功和 HTTP 错误响应写私有轮转日志。
-- 验证：隔离测试覆盖损坏卡与有效卡共存、模型失败待审、purpose 纠正和日志权限；技能脚本测试 20 项通过。
+- 验证：隔离测试覆盖损坏卡与有效卡共存、模型失败待审、purpose 纠正和日志权限；技能脚本测试 20 项通过，按最终文件重生成 registry 锁。
 - 限制：跳过坏卡导致身份覆盖不完整；不得将其视为无相关知识或已核实事实。响应日志可能包含私有研究文本。
 - 交付：`skills-unified/01-investment/finagent-monitor/README.md`、`scripts/investrag_workflow_bridge.py`、`scripts/v3/finagent_monitor_v3/analysis/content.py`、`scripts/v3/finagent_monitor_v3/analysis/llm_client.py`、`scripts/tests/test_research_ingest.py`。
 
