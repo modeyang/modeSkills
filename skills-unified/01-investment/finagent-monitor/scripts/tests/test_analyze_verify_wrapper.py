@@ -1,0 +1,112 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+
+
+class AnalyzeVerifyWrapperTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        scripts = self.root / "scripts"
+        (scripts / "v3" / "ops").mkdir(parents=True)
+        shutil.copy(SCRIPTS / "finagent-invest-analyze.sh", scripts)
+        shutil.copy(SCRIPTS / "finagent-runtime-paths.sh", scripts)
+        (scripts / "fact_signal_invest_analyzer.py").touch()
+        self.events = self.root / "events.log"
+        self.python = self.root / "python-wrapper"
+        self.python.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "if sys.argv[1].endswith('fact_signal_invest_analyzer.py'):\n"
+            " open(os.environ['TEST_EVENTS'], 'a').write('analyze\\n')\n"
+            " if os.environ.get('TEST_ANALYZE_FAIL'): raise SystemExit(int(os.environ['TEST_ANALYZE_FAIL']))\n"
+            " print(json.dumps({'accepted_research':1,'completed_sources':1,'formal_promotions':0,'pending_retry':3 if os.environ.get('TEST_ANALYZE_EXIT') == '2' else 0}))\n"
+            " if os.environ.get('TEST_ANALYZE_EXIT'): raise SystemExit(int(os.environ['TEST_ANALYZE_EXIT']))\n"
+            "else: os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+        )
+        self.python.chmod(0o755)
+        (scripts / "v3" / "ops" / "verify_signals.py").write_text(
+            "import json, os, sys\n"
+            "assert open(os.environ['TEST_EVENTS']).read().splitlines() == ['analyze']\n"
+            "open(os.environ['TEST_EVENTS'], 'a').write('verify\\n')\n"
+            "if os.environ.get('TEST_VERIFY_FAIL'): raise SystemExit(9)\n"
+            "print(json.dumps({'checked':4,'errors':[],'distribution':{"
+            "'verified_primary':0,'verified_secondary':1,'corroborated':1,'unverified':2}}))\n"
+        )
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _run(self, **extra_env: str) -> subprocess.CompletedProcess[str]:
+        env = {
+            **os.environ,
+            "HOME": str(self.root),
+            "FINAGENT_DATA_DIR": str(self.root / "data"),
+            "FINAGENT_DB_PATH": str(self.root / "data" / "test.db"),
+            "FINAGENT_LOG_DIR": str(self.root / "data" / "logs"),
+            "FINAGENT_PYTHON_BIN": str(self.python),
+            "TEST_EVENTS": str(self.events),
+            **extra_env,
+        }
+        return subprocess.run(
+            ["/bin/bash", str(self.root / "scripts" / "finagent-invest-analyze.sh")],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_runs_analyzer_then_verification_and_logs_distribution(self) -> None:
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertLess(log.index("ANALYZE_DONE"), log.index("VERIFY_DONE"))
+        self.assertIn("verified_secondary=1", log)
+        self.assertIn("corroborated=1", log)
+        self.assertIn("unverified=2", log)
+
+    def test_analyzer_exit_zero_runs_verification(self) -> None:
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_DONE elapsed=", log)
+        self.assertNotIn("ANALYZE_DONE retry=", log)
+        self.assertIn("VERIFY_DONE", log)
+
+    def test_analyzer_exit_two_runs_verification_and_logs_retry_count(self) -> None:
+        result = self._run(TEST_ANALYZE_EXIT="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_DONE retry=3", log)
+        self.assertIn("VERIFY_DONE", log)
+
+    def test_analyzer_exit_one_skips_verification_and_preserves_exit(self) -> None:
+        result = self._run(TEST_ANALYZE_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_FAILED exit=1", log)
+        self.assertIn("analyze 失败，跳过 verify", log)
+        self.assertNotIn("VERIFY_DONE", log)
+
+    def test_verification_failure_is_logged_without_failing_job(self) -> None:
+        result = self._run(TEST_VERIFY_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("VERIFY_FAILED exit=9", log)
+        self.assertNotIn("VERIFY_DONE", log)
+
+
+if __name__ == "__main__":
+    unittest.main()
