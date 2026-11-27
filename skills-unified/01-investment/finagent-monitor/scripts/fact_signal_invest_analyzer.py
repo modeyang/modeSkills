@@ -113,11 +113,17 @@ def new_data_boundary(db_path: Path, state_path: Path, *, initialize: bool) -> i
         return boundary
 
 
-def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True, boundary: int | None = None) -> list:
+def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12, *, persist: bool = True, boundary: int | None = None, only_ids: list[int] | None = None) -> list:
     conn = sqlite3.connect(db_path.resolve().as_uri() + ("?mode=rw" if persist else "?mode=ro"), uri=True)
     conn.row_factory = sqlite3.Row
     try:
-        if persist:
+        if only_ids is not None:
+            queue_join = f"JOIN {QUEUE_TABLE} q ON q.signal_id=fs.id"
+            where = "q.status IN ('pending','retry','running') AND fs.raw_event_id IN (" + ','.join('?' for _ in only_ids) + ")"
+            params = tuple(only_ids)
+            order = "CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,q.updated_at,q.signal_id"
+            extra = "q.workflow_run_id,q.status AS queue_status"
+        elif persist:
             _ensure_queue(conn)
             # pi-lens-ignore: python-sql-injection
             if boundary is None:
@@ -243,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lookback", type=int, default=12, help="new source window; retries remain outside this window")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--new-only", action="store_true", help="process only raw events after the fixed initial boundary")
+    parser.add_argument("--only-ids", help="comma-separated existing queue raw event IDs; no enqueue or reopen")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--push", action="store_true", help="explicitly send completed research summary")
@@ -250,6 +257,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not DB_PATH.is_file() or not 1 <= args.limit <= 100 or not 1 <= args.lookback <= 8760:
         parser.error("existing DB required; limit 1..100, lookback 1..8760")
+    only_ids = None
+    if args.only_ids is not None:
+        parts = args.only_ids.split(',')
+        if args.new_only or not 1 <= len(parts) <= 100 or any(not p.isascii() or not p.isdigit() or int(p) < 1 for p in parts):
+            parser.error('--only-ids requires 1..100 positive IDs and cannot be combined with --new-only')
+        only_ids = list(dict.fromkeys(map(int, parts)))
     persist = args.apply and not args.dry_run
     lock = None
     if persist:
@@ -262,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         boundary = new_data_boundary(DB_PATH, DB_PATH.with_suffix(DB_PATH.suffix + ".research-boundary.json"), initialize=persist) if args.new_only else None
-        candidates = query_new_signals(DB_PATH, lookback_hours=args.lookback, persist=persist, boundary=boundary)[:args.limit]
+        candidates = query_new_signals(DB_PATH, lookback_hours=args.lookback, persist=persist, boundary=boundary, only_ids=only_ids)[:args.limit]
         accepted, completed, rejected, pending, runs, decisions = [], [], 0, 0, [], []
         for signal in candidates:
             raw_id = int(signal["raw_event_id"])

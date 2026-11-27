@@ -1,5 +1,12 @@
 ## Unreleased
 
+### fix(finagent-monitor): 指定研究队列事件
+- 需求：只处理明确指定的原始事件，避免触及其他队列项。
+- 实现：增加 `--only-ids`；仅查询现有待处理队列，不入队、不重新打开其他项目。
+- 验证：隔离数据库覆盖指定 ID、预览和持久模式，技能脚本测试 21 项通过。
+- 限制：调用者负责确定 ID 范围；单次最多 100 个。
+- 交付：`scripts/fact_signal_invest_analyzer.py`、`scripts/tests/test_research_ingest.py`。
+
 ### fix(finagent-monitor): 核验坏卡缺口与模型不可用标记
 - 需求：坏 frontmatter 不阻断其他卡片核验；模型失败与内容拒绝分开。
 - 实现：verify 记录无法解析的路径、错误和受影响候选并保守保留 T3；模型不可用保持 pending 并标记 `model_unavailable`，purpose 枚举允许一次纠正，成功和 HTTP 错误响应写私有轮转日志。
