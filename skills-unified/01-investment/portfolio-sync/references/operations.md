@@ -54,11 +54,23 @@ sqlite3 "$PORTFOLIO_DB" "SELECT staged.payload FROM staged JOIN runs ON runs.id=
 - `PGHOSTADDR` 只允许 `127.0.0.1`，且 `PGHOST` 必须是钉死的直连主机；否则拒绝。
 - 它只改 TCP 路由，**不改身份**：证书仍以真实主机名做 `verify-full` 校验（配 `PGSSLROOTCERT`），主机/库/用户/TLS 模式都不变。
 - 端口必须保持 `5432`：发布指纹绑定 `(host, port, database, user, TLS)`，换端口会被 `key, configuration or target changed` 拦住。
-- 隧道进程不随技能常驻，发布结束后可关闭；无人值守发布需自己保证隧道存活。
+- 隧道进程不随技能常驻，发布结束后必须关闭；无人值守发布需自己保证隧道存活。
+- HTTPS CONNECT 隧道客户端应通过本地代理连到与 `PGHOST` 相同的钉死数据库主机 `:5432`，并临时监听 `127.0.0.1:5432`。以下代理变量只加在隧道客户端这一条命令前，不要全局写入 shell 配置；把占位内容替换成现有客户端支持的命令和参数：
 
 ```sh
-# 例：隧道已监听 127.0.0.1:5432
-PGHOST=db.<ref>.supabase.co PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+https_proxy=http://127.0.0.1:17890 \
+http_proxy=http://127.0.0.1:17890 \
+all_proxy=socks5://127.0.0.1:17890 \
+<现有 HTTPS CONNECT 客户端命令及参数：监听 127.0.0.1:5432，并 CONNECT 到钉死数据库主机:5432>
+```
+
+随后发布仍将 `PGHOST` 设为钉死的数据库主机（不能改成 `127.0.0.1`），并显式设置 `PGHOSTADDR=127.0.0.1` 与 `PORTFOLIO_ROUTE=1`；`PGPORT=5432`、`PGSSLMODE=verify-full` 和现有 `PGSSLROOTCERT` 不变。`portfolio_sync.py` 通过 libpq 直连本地监听端口，不读取这些代理变量；源码只返回通用连接/同步失败信息，不记录环境变量或数据库凭据。示例代理地址本身不含认证信息；不要开启会记录请求/环境的隧道调试日志。代理可看到 CONNECT 的目标主机和端口，数据库会话仍由 TLS 保护。
+
+若本机 PostgreSQL 占用 `127.0.0.1:5432`，先按本机服务管理方式停止它再启动隧道；发布后（成功或失败均须）关闭隧道，并在此前停止过本机 PostgreSQL 时恢复该服务。确认监听者退出、服务恢复后再结束操作。
+
+```sh
+# 例：隧道已监听 127.0.0.1:5432；PGHOST 仍为脚本钉死的主机
+PGHOST=db.zedehsvacuononzgwvkk.supabase.co PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
 PGSSLMODE=verify-full PGSSLROOTCERT=$PORTFOLIO_SSL_ROOT_CERT \
 PGHOSTADDR=127.0.0.1 PORTFOLIO_ROUTE=1 \
 python3 scripts/portfolio_sync.py --db "$PORTFOLIO_DB" --key "$PORTFOLIO_KEY" --config "$PORTFOLIO_CONFIG"
