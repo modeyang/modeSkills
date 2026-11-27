@@ -27,7 +27,7 @@ FINAGENT_WORKFLOW_DB=/path/to/isolated-workflow.db \
 python3 scripts/fact_signal_invest_analyzer.py --apply --json
 ```
 
-LLM 沿用现有 OpenAI-compatible 客户端，在 `$HOME/.finagent/.env` 配置；变量见 `.env.example`。网页请求不调用模型；生成报告时每轮最多补评估 5 条，受控回填默认最多 30 条。未配置模型、模型失败、正文不全、缺论证/条件时待审；原文摘录不会冒充完成摘要。研究日期只采原文明示信息，不用转发日期代替。
+LLM 沿用现有 OpenAI-compatible 客户端，在 `$HOME/.finagent/.env` 配置；变量见 `.env.example`。网页请求不调用模型；生成报告时每轮最多补评估 5 条，受控回填默认最多 30 条。未配置模型或模型调用失败标记 `model_unavailable` 并待重试；`purpose` 枚举错误仅纠正重试一次，仍不合规标记 `schema_violation` 并待审。模型响应保存在本机 `~/.finagent/logs/llm-responses.jsonl`（0600，5 MiB × 4，含研究原文相关信息）；正文不全、缺论证/条件时待审，原文摘录不会冒充完成摘要。研究日期只采原文明示信息，不用转发日期代替。核验扫描遇到无法解析的卡片 frontmatter 时，在 verify 产物 `gaps` 中记录路径及错误并跳过该卡；对应无法核验的实体仍为 T3，不降低研究或升格门槛。
 
 入库复用已安装 `investrag-workflow` 的状态机和账本，通过本地 `finagent-workflow-runner.py` 固定 KB 与 runtime 根，完整保存原文、核对已有 KB 身份、抽取、研究归档、知识比对、Signal/Memory 决定和日志。`FINAGENT_WORKFLOW_DIR` 可定位该已安装技能。`--apply` 的来源队列和失败重试不依赖旧 `/tmp` 游标；新源按 lookback 加入，已选中失败项不随窗口过期丢失。
 
