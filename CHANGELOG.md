@@ -1,5 +1,12 @@
 ## Unreleased
 
+### fix(finagent-monitor): 研究边界采用持久 UUID
+- 需求：设备号跨重启变化时，固定边界仍能识别数据库并拒绝 ID 回退。
+- 实现：数据库 UUID、SQLite user_version 与最大 ID 校验，旧边界迁移保留原边界并记审计。
+- 验证：隔离数据库覆盖文件替换、UUID 不符、最大 ID 回退、旧格式迁移与队列边界；同步修复主干已有的 registry 哈希漂移以通过 CI。
+- 限制：旧边界首次迁移无法独立证明同库；数据库克隆会复制 UUID，迁移前须人工核验并备份。
+- 交付：`skills-unified/01-investment/finagent-monitor/README.md`、`scripts/fact_signal_invest_analyzer.py`、`scripts/tests/test_research_ingest.py`。
+
 ### feat(finagent-monitor): 信号核验与证据回写环节（#171）
 - 需求：为 `content_assessments` 补齐基于 X 收藏推文与机构研报的外部证据核验环节，按四档分级回写，使 `signal_funnel` Top 反映真实核验命中。
 - 实现：新增 `signal_evidence` 表（`(source, source_id)` 唯一键）、`verification.py` 抽取/匹配/分级/回写/90 天过期回落逻辑，以及 `ops/verify_signals.py`（对接 Kaze `twitter/bookmarks` 与 EchoPai 研报接口）。
