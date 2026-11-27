@@ -6,7 +6,11 @@ Defaults target DashScope (Qwen) but any OpenAI-compatible endpoint works.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import time
@@ -119,6 +123,40 @@ class LLMConfig:
         return bool(self.api_key)
 
 
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self):
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
+
+def _log_response(cfg: LLMConfig, prompt: str, raw: Any) -> None:
+    """Record private responses with bounded rotation; logging cannot block assessment."""
+    path = Path.home() / '.finagent' / 'logs' / 'llm-responses.jsonl'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_fd = os.open(str(path) + '.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(lock_fd, 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            handler = _PrivateRotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')
+            try:
+                def redact(value: Any) -> Any:
+                    if isinstance(value, str):
+                        return value.replace(cfg.api_key, '[REDACTED]') if cfg.api_key else value
+                    if isinstance(value, list):
+                        return [redact(item) for item in value]
+                    if isinstance(value, dict):
+                        return {key: '[REDACTED]' if key.lower() in {'authorization', 'api_key', 'token'} else redact(item) for key, item in value.items()}
+                    return value
+                record = {'model': cfg.model, 'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(), 'response': redact(raw)}
+                handler.emit(logging.LogRecord('finagent.llm', logging.INFO, '', 0, json.dumps(record, ensure_ascii=False), (), None))
+            finally:
+                handler.close()
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except (OSError, ValueError):
+        pass
+
+
 def chat_json(
     system_prompt: str,
     user_prompt: str,
@@ -176,7 +214,12 @@ def _post(cfg: LLMConfig, payload: dict[str, Any]) -> dict[str, Any]:
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=cfg.timeout_sec) as response:
-        body = json.loads(response.read().decode("utf-8"))
+        raw = response.read().decode("utf-8")
+    _log_response(cfg, str(payload['messages'][-1]['content']), raw)
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise LLMCallError("invalid llm response envelope") from exc
     if not isinstance(body, dict):
         raise LLMCallError("unexpected llm response envelope")
     return body

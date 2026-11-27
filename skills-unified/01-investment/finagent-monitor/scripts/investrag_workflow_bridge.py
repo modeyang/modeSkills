@@ -100,8 +100,8 @@ def run_ingest(payload: dict[str, Any]) -> list[Path]:
     return [write_text(c["raw"], frontmatter(fields) + "\n" + c["body"] + "\n")]
 
 
-def _cards() -> list[tuple[Path, dict[str, Any], str]]:
-    cards = []
+def _cards() -> tuple[list[tuple[Path, dict[str, Any], str]], list[dict[str, Any]]]:
+    cards, gaps = [], []
     for folder in ("companies", "themes"):
         root = KB_ROOT / "02_knowledge" / folder
         for path in sorted(root.glob("*.md")):
@@ -110,10 +110,14 @@ def _cards() -> list[tuple[Path, dict[str, Any], str]]:
             text = path.read_text(encoding="utf-8")
             if not text.startswith("---\n") or "\n---" not in text[4:]:
                 continue
-            meta = yaml.safe_load(text.split("---", 2)[1])
+            try:
+                meta = yaml.safe_load(text.split("---", 2)[1])
+            except yaml.YAMLError as exc:
+                gaps.append({"path": str(path.relative_to(KB_ROOT)), "reason": "frontmatter_unreadable", "error": str(exc)})
+                continue
             if isinstance(meta, dict):
                 cards.append((path, meta, text))
-    return cards
+    return cards, gaps
 
 
 def run_verify(payload: dict[str, Any]) -> list[Path]:
@@ -122,7 +126,12 @@ def run_verify(payload: dict[str, Any]) -> list[Path]:
     entities = list(c["assessment"].get("entities") or [])
     if not entities:
         raise ValueError("research entities are missing")
-    for path, meta, text in _cards():
+    cards, gaps = _cards()
+    for gap in gaps:
+        gap['raw_event_id'] = c['signal'].get('raw_event_id')
+        gap['affected_entities'] = [entity for entity in entities if entity in Path(gap['path']).stem]
+        gap['impact'] = 'identity_coverage_incomplete'
+    for path, meta, text in cards:
         name = str(meta.get("name") or meta.get("stock_name") or meta.get("title") or "")
         code = str(meta.get("code") or meta.get("stock_code") or "").zfill(6)
         if not name or name not in c["body"]:
@@ -137,9 +146,10 @@ def run_verify(payload: dict[str, Any]) -> list[Path]:
     matched_names = {item["name"] for item in matches}
     for entity in entities:
         if entity not in matched_names:
-            unresolved.append({"name": entity, "tier": "T3", "reason": "未在当前KB核实身份；不写正式标的，不推断代码"})
+            unreadable = [gap["path"] for gap in gaps if entity in Path(gap["path"]).stem]
+            unresolved.append({"name": entity, "tier": "T3", "reason": "引用不可读，未核实身份" if unreadable else "未在当前KB核实身份；不写正式标的，不推断代码", "unreadable_refs": unreadable})
     return [_json_artifact("verify", {"status": "success", "identity_matches": matches,
-        "unresolved": unresolved, "derived_tickers": {"T1": [m for m in matches if m["type"] == "company"],
+        "gaps": gaps, "unresolved": unresolved, "derived_tickers": {"T1": [m for m in matches if m["type"] == "company"],
         "T2": [], "T3": unresolved}, "t2_reason": "没有可独立核验的映射证据，不新增推断标的",
         "claim_verification": "unverified", "checked_at": date.today().isoformat()})]
 

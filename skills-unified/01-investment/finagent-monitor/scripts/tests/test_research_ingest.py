@@ -206,6 +206,58 @@ class DurableResearchQueueTests(unittest.TestCase):
             bridge.SOURCE_URI = source  # pyright: ignore[reportAttributeAccessIssue]
             self.assertEqual(payload, bridge.load_payload())
 
+    def test_model_response_log_is_private_and_redacts_key(self):
+        from finagent_monitor_v3.analysis.llm_client import _log_response
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, 'home', return_value=Path(folder)):
+            _log_response(content.LLMConfig(api_key='private-token'), 'prompt', {'content': 'private-token response'})
+            path = Path(folder) / '.finagent/logs/llm-responses.jsonl'
+            self.assertEqual(0o600, path.stat().st_mode & 0o777)
+            self.assertNotIn('private-token', path.read_text())
+            self.assertIn('[REDACTED]', path.read_text())
+
+    def test_invalid_purpose_is_corrected_once_or_stays_pending(self):
+        config = content.LLMConfig(api_key='test')
+        original = {'purpose': 'explanation instead of enum', 'claims': [], 'summary': 'x', 'entities': []}
+        with patch.object(content, 'chat_json', side_effect=[original, {'purpose': 'noise'}]) as call:
+            result = content.assess_content('一条足够长的研究材料', config=config)
+        self.assertEqual(2, call.call_count)
+        self.assertNotEqual('schema_violation', result.get('error_category'))
+        with patch.object(content, 'chat_json', side_effect=[original, {'purpose': 'still invalid'}]) as call:
+            result = content.assess_content('一条足够长的研究材料', config=config)
+        self.assertEqual(2, call.call_count)
+        self.assertEqual(('pending', 'schema_violation'), (result['gate'], result['error_category']))
+
+    def test_model_unavailable_stays_pending(self):
+        config = content.LLMConfig(api_key='test')
+        with patch.object(content, 'chat_json', side_effect=content.LLMCallError('failed')):
+            result = content.assess_content('一条足够长的研究材料', config=config)
+        self.assertEqual('pending', result['gate'])
+        self.assertEqual('model_unavailable', result['error_category'])
+
+    def test_unreadable_card_records_gap_without_hiding_valid_card(self):
+        bridge_spec = importlib.util.spec_from_file_location(
+            "finagent_bridge_gaps", ROOT / "investrag_workflow_bridge.py")
+        assert bridge_spec is not None and bridge_spec.loader is not None
+        bridge = importlib.util.module_from_spec(bridge_spec)
+        bridge_spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            themes = root / '02_knowledge/themes'
+            themes.mkdir(parents=True)
+            (themes / '坏主题.md').write_text('---\ntitle: [broken\n---\n', encoding='utf-8')
+            (themes / '好主题.md').write_text('---\ntype: theme\ntitle: 好主题\n---\n', encoding='utf-8')
+            context = {'signal': {'raw_event_id': 42}, 'assessment': {'entities': ['坏主题', '好主题']}, 'body': '坏主题与好主题'}
+            with patch.object(bridge, 'KB_ROOT', root), patch.object(bridge, 'context', return_value=context), \
+                 patch.object(bridge, '_json_artifact', side_effect=lambda name, value: value):
+                result = bridge.run_verify({})[0]
+            self.assertEqual(['好主题'], [item['name'] for item in result['identity_matches']])
+            self.assertEqual(['坏主题'], [item['name'] for item in result['unresolved']])
+            self.assertEqual('引用不可读，未核实身份', result['unresolved'][0]['reason'])
+            self.assertEqual('02_knowledge/themes/坏主题.md', result['gaps'][0]['path'])
+            self.assertEqual('frontmatter_unreadable', result['gaps'][0]['reason'])
+            self.assertEqual((42, ['坏主题']), (result['gaps'][0]['raw_event_id'], result['gaps'][0]['affected_entities']))
+            self.assertIn('error', result['gaps'][0])
+
     def test_metadata_only_harness_output_is_not_success(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "ingest.json"
