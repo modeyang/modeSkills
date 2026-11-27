@@ -14,7 +14,7 @@ ANALYZE_START=$SECONDS
 EXIT_CODE=0
 RESULT=$("$PYTHON_BIN" "${SCRIPT_DIR}/fact_signal_invest_analyzer.py" \
     --lookback "$LOOKBACK_HOURS" --apply --new-only --json "$@" 2>>"$LOG_FILE") || EXIT_CODE=$?
-if [[ "$EXIT_CODE" != 0 ]]; then
+if [[ "$EXIT_CODE" != 0 && "$EXIT_CODE" != 2 ]]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_FAILED exit=$EXIT_CODE; analyze 失败，跳过 verify" >> "$LOG_FILE"
     exit "$EXIT_CODE"
 fi
@@ -27,7 +27,12 @@ print("accepted={accepted_research} completed_sources={completed_sources} formal
     exit 1
 fi
 ANALYZE_ELAPSED=$((SECONDS - ANALYZE_START))
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_DONE elapsed=${ANALYZE_ELAPSED}s $SUMMARY" >> "$LOG_FILE"
+RETRY_LOG=""
+if [[ "$EXIT_CODE" == 2 ]]; then
+    RETRY_COUNT=$(printf '%s' "$RESULT" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["pending_retry"])')
+    RETRY_LOG=" retry=$RETRY_COUNT"
+fi
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_DONE${RETRY_LOG} elapsed=${ANALYZE_ELAPSED}s $SUMMARY" >> "$LOG_FILE"
 printf '%s\n' "$RESULT"
 
 VERIFY_START=$SECONDS

@@ -26,8 +26,9 @@ class AnalyzeVerifyWrapperTest(unittest.TestCase):
             "import json, os, sys\n"
             "if sys.argv[1].endswith('fact_signal_invest_analyzer.py'):\n"
             " open(os.environ['TEST_EVENTS'], 'a').write('analyze\\n')\n"
-            " if os.environ.get('TEST_ANALYZE_FAIL'): raise SystemExit(7)\n"
-            " print(json.dumps({'accepted_research':1,'completed_sources':1,'formal_promotions':0,'pending_retry':0}))\n"
+            " if os.environ.get('TEST_ANALYZE_FAIL'): raise SystemExit(int(os.environ['TEST_ANALYZE_FAIL']))\n"
+            " print(json.dumps({'accepted_research':1,'completed_sources':1,'formal_promotions':0,'pending_retry':3 if os.environ.get('TEST_ANALYZE_EXIT') == '2' else 0}))\n"
+            " if os.environ.get('TEST_ANALYZE_EXIT'): raise SystemExit(int(os.environ['TEST_ANALYZE_EXIT']))\n"
             "else: os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
         )
         self.python.chmod(0o755)
@@ -72,11 +73,29 @@ class AnalyzeVerifyWrapperTest(unittest.TestCase):
         self.assertIn("corroborated=1", log)
         self.assertIn("unverified=2", log)
 
-    def test_analyzer_failure_skips_verification_and_preserves_exit(self) -> None:
+    def test_analyzer_exit_zero_runs_verification(self) -> None:
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_DONE elapsed=", log)
+        self.assertNotIn("ANALYZE_DONE retry=", log)
+        self.assertIn("VERIFY_DONE", log)
+
+    def test_analyzer_exit_two_runs_verification_and_logs_retry_count(self) -> None:
+        result = self._run(TEST_ANALYZE_EXIT="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_DONE retry=3", log)
+        self.assertIn("VERIFY_DONE", log)
+
+    def test_analyzer_exit_one_skips_verification_and_preserves_exit(self) -> None:
         result = self._run(TEST_ANALYZE_FAIL="1")
-        self.assertEqual(result.returncode, 7)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(self.events.read_text().splitlines(), ["analyze"])
         log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("ANALYZE_FAILED exit=1", log)
         self.assertIn("analyze 失败，跳过 verify", log)
         self.assertNotIn("VERIFY_DONE", log)
 
