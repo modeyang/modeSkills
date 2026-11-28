@@ -1,5 +1,12 @@
 ## Unreleased
 
+### fix(harness): 补齐迁移技能的镜像与重算 lock 指纹
+- 需求：`e44fc75` 迁入 investrag-workflow、daily-market-briefing、investrag-source-ingest 后，CI 的 5 项 harness 测试失败（`agent/global`、`agent/xiaoyuzhou-podcast` profile 哈希 mismatch、registry 哈希 mismatch、`skills/` 双轨镜像缺 3 条软链）。
+- 实现：为三个技能补 `skills/<name>` → `../skills-unified/01-investment/<name>` 镜像软链；按最终文件集重跑 `scripts/skill_harness.py lock update --write` 重算全部 profile 与 registry 指纹。
+- 验证：`lock check` 返回 ok；`python3 -m unittest discover -s tests` 52 项、0 failure（本地另有 6 项为调用方式导致的 import 错误，CI 不出现）。
+- 限制：本次只修指纹与镜像，未改任何技能内容；`__pycache__` 仍未纳入忽略规则。
+- 交付：`control-plane/skills.lock.json`、`skills/investrag-workflow`、`skills/daily-market-briefing`、`skills/investrag-source-ingest`、`CHANGELOG.md`。
+
 ### feat(finagent-monitor): analyze 后顺序运行信号核验
 - 需求：将 `verify_signals.py` 接入现有 `com.nexalpha.finagent-invest-analyze` 调度，由 analyze 成功后顺序执行；失败跳过核验，核验异常不改变 analyze 成功的 job 结果。
 - 实现：analyzer exit 0/2 均继续核验（exit 2 单列 `retry=N`），仅其他非零退出跳过；入口日志分开记录 `ANALYZE_DONE`、`VERIFY_DONE`、`VERIFY_FAILED` / `VERIFY_TIMEOUT`；核验单次 Kaze 调用限时 60 秒、整段限时 30 分钟并终止超时子进程；日志包含核验四档分布。未改 plist、调度时间、数据库结构或凭据配置。

@@ -1,5 +1,5 @@
 {
-  "hash": "2105db0489318af613f1768f294d79de9d029412267d370dd430ce935e7bac79",
+  "hash": "4ca0acaaa82b769a57b45fa42a4d2139a14b9e3a04cc958cac5f59fd72887c22",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "2f1ee1253199918cd470498e17faf4f0fe74d7a2e10e29db2a3d4f8758767cb3",
+      "hash": "90ef6114a13c56c51cd985b8082455ce7575c86418811fb520acb26891895eb4",
       "selected_count": 9,
       "skills": [
         {
@@ -52,12 +52,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
+          "hash": "75dcd388ff609c7f2e5b63f8e94ff4ee2122cd0f8e5ceef1edcb58103bea6edc",
           "id": "mode/setup-glab-env",
           "install_name": "setup-glab-env",
           "path": "skills-unified/06-utilities/setup-glab-env",
-          "token_estimate": 415,
-          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
+          "token_estimate": 407,
+          "tree_sha256": "75dcd388ff609c7f2e5b63f8e94ff4ee2122cd0f8e5ceef1edcb58103bea6edc"
         },
         {
           "active_core": false,
@@ -130,10 +130,10 @@
           "tree_sha256": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543"
         }
       ],
-      "total_tokens": 7396
+      "total_tokens": 7388
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "99219b560a7f2eef80e0f2953b4f35690773f973226ba92b939a9a9c1d942390",
+      "hash": "0b9bf2de1be815c3e1a9221b22d2aa5441fcdb6b0aeb5c8f4f372e06b6609c2b",
       "selected_count": 10,
       "skills": [
         {
@@ -149,12 +149,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742",
+          "hash": "75dcd388ff609c7f2e5b63f8e94ff4ee2122cd0f8e5ceef1edcb58103bea6edc",
           "id": "mode/setup-glab-env",
           "install_name": "setup-glab-env",
           "path": "skills-unified/06-utilities/setup-glab-env",
-          "token_estimate": 415,
-          "tree_sha256": "68324d398d99cb9b350e2738ee031bac08a14ade6c37d529914fe37173332742"
+          "token_estimate": 407,
+          "tree_sha256": "75dcd388ff609c7f2e5b63f8e94ff4ee2122cd0f8e5ceef1edcb58103bea6edc"
         },
         {
           "active_core": false,
@@ -237,7 +237,7 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 7938
+      "total_tokens": 7930
     },
     "project/modeskills": {
       "hash": "0d75362b7cb267b2d889e227a97ca1e5171cba9577833833e455761908d51675",
@@ -317,6 +317,6 @@
       "total_tokens": 7525
     }
   },
-  "registry_hash": "aad1e47addd3562947698e488e81fad7c7542f20c3918e16159de3cd51382aa8",
+  "registry_hash": "681f0aac978846c7a5141a3c3bb70d396b36d55795a39e69a76e358bd6b42eeb",
   "version": 1
 }
