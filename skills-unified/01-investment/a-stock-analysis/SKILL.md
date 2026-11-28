@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 name: a-stock-analysis
 description: >-
   A股实时行情与分时量能分析；获取沪深股票价格、涨跌与成交量，识别早盘/尾盘放量、资金动向及涨停封单，并管理持仓盈亏。用户查询A股实时行情、分时成交或持仓时使用。

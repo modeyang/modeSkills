@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 name: douyin-monitor
 description: 抖音博主监听、内容提取、投资内容与 AI 技术汇总技能。用于管理博主、维护 SQLite 状态、启动本地 Dashboard、生成最近 24/48/72 小时投资或 AI 内容综述，并导出 Markdown、JSON、HTML 报告。
 authors: [TechAlpha]
@@ -66,8 +65,9 @@ uv run scripts/export_summary.py --kind both --hours 24 --format html --output u
 - **取数通道（`fetch_mode`）**: 抖音已对 `aweme/post` 启用 Argus 请求签名校验（缺 `a_bogus`/`msToken`/`uifid`/`webid`/`timestamp`/`fp`/`x-secsdk-web-signature` 任一即被 403 拦截，且 `a_bogus` 会被真实校验，纯 HTTP 无法本地生成）。因此取数有两种通道：
   - `http`：只用 `requests` 打签名接口（历史行为）。
   - `browser`：用 `bsk` 驱动**用户已登录的 Chrome** 打开博主主页，取出页面自身发出的已签名请求 URL，再由 HTTP 侧原样回放（签名算法变更无需改代码）。
-  - `auto`（默认）：先试 `http`，命中 Argus 拦截后本 run 内自动切 `browser`。
+  - `auto`（默认）：先试 `http`，命中 Argus 拦截后本 run 内自动切 `browser`。`browser` 不可用或捕获失败时，再兜底用 `ego-browser` 打开博主主页、读取页面已渲染的作品链接，并逐条用解析器核对作者与发布时间。
   配置来源：`config.json` 的 `fetch_mode`，或环境变量 `DOUYIN_FETCH_MODE`；`bsk` 路径可用 `DOUYIN_BSK_BIN` 覆盖（默认探测 `~/.local/bin/bsk`）。
+  **ego-browser 兜底只读取页面当前已渲染的作品**：不滚动、无法证明分页或日期覆盖完整，因此结果状态为 `partial`（`error.code=incomplete_capture`），视频仍可入库，但**不推进**最新作品水位。
   **`browser`/`auto` 回退的前提是 Chrome 保持打开并已连接 browser-skill 扩展、`bsk` 守护进程可用**；不满足时报 `browser_unavailable`，不会静默降级为不完整结果。
 
 ## 必须遵守的规则

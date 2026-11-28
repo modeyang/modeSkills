@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 version: 3.1.0
 name: finagent-monitor
 description: >

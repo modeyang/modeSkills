@@ -1,5 +1,5 @@
 {
-  "hash": "cad3af1709ccfeb74e0db57fb4663e3e8e3528e90295c76b3101f569e19ddf2a",
+  "hash": "2105db0489318af613f1768f294d79de9d029412267d370dd430ce935e7bac79",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "d2fe3b988fea20705ebbadda36174807d54ac7a414189b3b8aacfacddb2dd475",
+      "hash": "2f1ee1253199918cd470498e17faf4f0fe74d7a2e10e29db2a3d4f8758767cb3",
       "selected_count": 9,
       "skills": [
         {
@@ -82,12 +82,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
+          "hash": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d",
           "id": "mode/invest-review",
           "install_name": "invest-review",
           "path": "skills-unified/01-investment/invest-review",
-          "token_estimate": 767,
-          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
+          "token_estimate": 760,
+          "tree_sha256": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d"
         },
         {
           "active_core": false,
@@ -130,10 +130,10 @@
           "tree_sha256": "1e71241660a98503c02396cc7622945173409befa2f1ae88f13bc260daa94543"
         }
       ],
-      "total_tokens": 7403
+      "total_tokens": 7396
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "72b2e23a5cfa24cfb4c9342a2101ed412114819885ff37d968febba7833e1b7d",
+      "hash": "99219b560a7f2eef80e0f2953b4f35690773f973226ba92b939a9a9c1d942390",
       "selected_count": 10,
       "skills": [
         {
@@ -179,12 +179,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
+          "hash": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d",
           "id": "mode/invest-review",
           "install_name": "invest-review",
           "path": "skills-unified/01-investment/invest-review",
-          "token_estimate": 767,
-          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
+          "token_estimate": 760,
+          "tree_sha256": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d"
         },
         {
           "active_core": false,
@@ -237,10 +237,10 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 7945
+      "total_tokens": 7938
     },
     "project/modeskills": {
-      "hash": "e1b6c121d7731a717333159ae9d6350d508ddf967871d8a802bc71af38f70a33",
+      "hash": "0d75362b7cb267b2d889e227a97ca1e5171cba9577833833e455761908d51675",
       "selected_count": 7,
       "skills": [
         {
@@ -256,12 +256,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c",
+          "hash": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d",
           "id": "mode/invest-review",
           "install_name": "invest-review",
           "path": "skills-unified/01-investment/invest-review",
-          "token_estimate": 767,
-          "tree_sha256": "f9732bb583d5aff1633b56af5a94028260c8da572f042916a0c862031fbbef9c"
+          "token_estimate": 760,
+          "tree_sha256": "f1b050990c0737e9418fdd88e74eeda6a372f2be9228bb189bdd920b92fb024d"
         },
         {
           "active_core": false,
@@ -276,12 +276,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "d33d8e23ab56721a8603fed18f27e2bc9a0434c379ef61f593b20a65896126c6",
+          "hash": "79e3699bb5718fbc7b3f7a95407dd63d87091d0569430332fdeea58959701efe",
           "id": "mode/a-share-stock-dossier",
           "install_name": "a-share-stock-dossier",
           "path": "skills-unified/01-investment/a-share-stock-dossier",
-          "token_estimate": 1099,
-          "tree_sha256": "d33d8e23ab56721a8603fed18f27e2bc9a0434c379ef61f593b20a65896126c6"
+          "token_estimate": 1091,
+          "tree_sha256": "79e3699bb5718fbc7b3f7a95407dd63d87091d0569430332fdeea58959701efe"
         },
         {
           "active_core": false,
@@ -314,9 +314,9 @@
           "tree_sha256": "254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184"
         }
       ],
-      "total_tokens": 7540
+      "total_tokens": 7525
     }
   },
-  "registry_hash": "c13032ad412f75b0f7a552419a7cf96e0a08bd9a3622c5b5b1b2e7ace1376070",
+  "registry_hash": "aad1e47addd3562947698e488e81fad7c7542f20c3918e16159de3cd51382aa8",
   "version": 1
 }

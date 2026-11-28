@@ -1,0 +1,122 @@
+{
+  "date": "2026-04-20",
+  "total_runs": 2,
+  "status_breakdown": {
+    "succeeded": 2
+  },
+  "success_rate": 1.0,
+  "step_metrics": {
+    "ingest": {
+      "count": 2.0,
+      "success": 2.0,
+      "skipped": 0.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "verify": {
+      "count": 2.0,
+      "success": 2.0,
+      "skipped": 0.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "extract": {
+      "count": 2.0,
+      "success": 2.0,
+      "skipped": 0.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "knowledge": {
+      "count": 2.0,
+      "success": 2.0,
+      "skipped": 0.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "signal": {
+      "count": 2.0,
+      "success": 1.0,
+      "skipped": 1.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "memory": {
+      "count": 2.0,
+      "success": 1.0,
+      "skipped": 1.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    },
+    "log": {
+      "count": 2.0,
+      "success": 2.0,
+      "skipped": 0.0,
+      "failed": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0
+    }
+  },
+  "skill_metrics": {
+    "investrag-source-ingest": {
+      "count": 2.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 1.0
+    },
+    "MX_FinData": {
+      "count": 2.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 1.0
+    },
+    "investrag-extractor": {
+      "count": 2.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 1.0
+    },
+    "investrag-knowledge-writer": {
+      "count": 2.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 1.0
+    },
+    "investment-memory": {
+      "count": 4.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 2.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 0.5
+    },
+    "investrag-log-writer": {
+      "count": 2.0,
+      "success": 2.0,
+      "failed": 0.0,
+      "skipped": 0.0,
+      "duration_total_ms": 0.0,
+      "avg_duration_ms": 0.0,
+      "success_rate": 1.0
+    }
+  }
+}

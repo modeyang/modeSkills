@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 name: invest-review
 description: 执行 A 股盘后持仓与交易复盘；用数据质量门将结果与过程分开评价，通过 portfolio-sync 获取持仓和成交，结合公开行情写入 INVESTRAG 日频研究文件。
 ---
