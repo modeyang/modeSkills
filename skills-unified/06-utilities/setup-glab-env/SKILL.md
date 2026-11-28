@@ -1,5 +1,4 @@
 ---
-disable-model-invocation: true
 name: setup-glab-env
 description: "Configure a GitLab repository for agent development using glab, issue and MR workflows, labels, domain docs and CI checks."
 ---
