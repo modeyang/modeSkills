@@ -1,0 +1,39 @@
+{
+  "features": [
+    {
+      "id": "feat-001",
+      "name": "douyin inline env injection",
+      "description": "修复 --env-file 在 cron/subagent 中失效，改为 bash -c 内联注入 + 三级降级读取",
+      "status": "done",
+      "date": "2026-07-05"
+    },
+    {
+      "id": "feat-002",
+      "name": "douyin no-fallback strategy",
+      "description": "删除 douyin 无效降级链（opencli/generic_url），失败直接报错 + 写 failed_douyin.json",
+      "status": "done",
+      "date": "2026-07-05"
+    },
+    {
+      "id": "feat-003",
+      "name": "douyin failure recording",
+      "description": "结构化 JSON 记录 transcribe 失败（url/title/author/error/retry），供 harness agent 审计",
+      "status": "done",
+      "date": "2026-07-05"
+    },
+    {
+      "id": "feat-004",
+      "name": "harness bootstrap",
+      "description": "构建 AGENTS.md + feature_list.json + init.sh，五子系统覆盖",
+      "status": "done",
+      "date": "2026-07-05"
+    },
+    {
+      "id": "feat-005",
+      "name": "RSS deep content extraction",
+      "description": "二段式链路：取 feed 条目 → 并行抓取正文并清洗",
+      "status": "backlog",
+      "date": "2026-05-09"
+    }
+  ]
+}

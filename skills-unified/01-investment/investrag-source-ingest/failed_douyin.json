@@ -1,0 +1,22 @@
+[
+  {
+    "url": "https://v.douyin.com/DWLkt8mBbfU/",
+    "title": "",
+    "author": "",
+    "error": "Douyin transcribe failed (videoInfoRes); original error redacted after credential-like content was detected.",
+    "failed_at": "2026-10-10T09:00:48Z",
+    "retry_count": 0,
+    "last_retry_at": null,
+    "status": "pending"
+  },
+  {
+    "url": "https://v.douyin.com/_3yRSoWv2vE/",
+    "title": "",
+    "author": "",
+    "error": "command failed (1): uv run video-parser transcribe douyin https://v.douyin.com/_3yRSoWv2vE/; ❌ 'videoInfoRes'",
+    "failed_at": "2026-10-20T04:22:49Z",
+    "retry_count": 0,
+    "last_retry_at": null,
+    "status": "pending"
+  }
+]
