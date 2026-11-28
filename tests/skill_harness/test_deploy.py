@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,3 +43,12 @@ class ManagedDeploymentTests(unittest.TestCase):
         (self.target / "alpha.txt").write_text("user-owned\n", encoding="utf-8")
         with self.assertRaises(Exception):
             _api.plan_deployment(self.source, self.target, self.managed_root)
+
+
+class AntigravityDeploymentConfigTests(unittest.TestCase):
+    def test_agy_target_uses_native_global_skills_root(self):
+        root = Path(__file__).parents[2]
+        deployments = json.loads((root / "control-plane" / "deployments.json").read_text(encoding="utf-8"))
+        self.assertEqual("~/.gemini/config/skills", deployments["targets"]["agy-user"]["path"])
+        profile = json.loads((root / "control-plane" / "profiles" / "agents" / "global.json").read_text(encoding="utf-8"))
+        self.assertIn("mode/portfolio-sync", profile["include_skills"])

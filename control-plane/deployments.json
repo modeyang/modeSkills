@@ -7,6 +7,12 @@
       "profile": "agent/global",
       "strategy": "symlink"
     },
+    "agy-user": {
+      "adapter": "generic",
+      "path": "~/.gemini/config/skills",
+      "profile": "agent/global",
+      "strategy": "symlink"
+    },
     "codex-user": {
       "adapter": "codex",
       "path": "~/.codex/skills",
