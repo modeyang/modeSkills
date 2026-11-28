@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 import pytest
+import requests
 
 from scripts import douyin_browser
 from scripts.douyin_browser import BskBrowserChannel, resolve_bsk_bin
@@ -40,7 +41,7 @@ class DummyResponse:
         return self._payload
 
 
-class DummySession:
+class DummySession(requests.Session):
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
@@ -490,7 +491,11 @@ def test_auto_mode_sticks_to_browser_after_first_block():
     assert "sec_user_id=MS4w.second" in signed[1]["url"]
 
 
-def test_auto_mode_reports_unavailable_browser():
+def test_auto_mode_reports_unavailable_browser(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise MonitorError("browser_unavailable", "ego unavailable")
+
+    monkeypatch.setattr("scripts.douyin_client.fetch_ego_videos", unavailable)
     session = DummySession([DummyResponse(status_code=403, text="Blocked by ArgusSecurityPlugin")])
     channel = RecordingChannel(available=False, urls=[])
     client = DouyinClient(
@@ -584,8 +589,10 @@ def test_empty_aweme_list_is_not_an_error():
     assert client.fetch_blogger_videos(SEC_UID, count=10) == []
 
 
-def test_fetch_requires_cookie_before_touching_browser():
-    channel = RecordingChannel(urls=[_signed_url(SEC_UID)])
+def test_auto_mode_can_use_ego_without_cookie(monkeypatch):
+    observed = []
+    monkeypatch.setattr("scripts.douyin_client.fetch_ego_videos", lambda blogger_id, **kwargs: observed.append(blogger_id) or [])
+    channel = RecordingChannel(available=False, urls=[])
     client = DouyinClient(
         cookie="",
         user_agent="ua",
@@ -594,10 +601,8 @@ def test_fetch_requires_cookie_before_touching_browser():
         browser_channel=channel,
     )
 
-    with pytest.raises(MonitorError) as excinfo:
-        client.fetch_blogger_videos(SEC_UID, count=10)
-
-    assert excinfo.value.code == "auth_missing"
+    assert client.fetch_blogger_videos(SEC_UID, count=10) == []
+    assert observed == [SEC_UID]
     assert channel.navigated == []
 
 

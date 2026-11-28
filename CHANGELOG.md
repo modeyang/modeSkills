@@ -71,6 +71,11 @@
   - `tests/skill_harness`：64/65 通过（`test_to_ontology_registration.py` 6 项全绿）；唯一 1 项失败为 `test_agent_contract_architect_registration.py::test_profiles_and_lock_consistency`（系 `main` 既有问题：`b6900aa` 在 `deploy_skills.py` stdout 增加 deprecation banner 导致该测试 `raw_decode` 在第 0 字符解析 JSON 失败，与 `to-ontology` 无关）。
 - 限制：P0 仅为静态语义底座，不含实时行情、外部信号叠加（`build --overlay` 属 P1+）或直连私有数据库；`xray` 依赖调用方权重或管道输入（市值归一化仅含股票不含现金/衍生品），`Max Blast Radius` 恒为 `non_additive: true` 不可跨桶加总；Tier 3 未量化/争议/过期/遗留记录硬隔离且不参与纯度排序；替代风险雷达仅扫描已建模的 `substitute_for` 边，`tipping_point` 缺失时标 `null` 不作预测。
 - 交付：关闭 [#156](https://github.com/modeyang/modeSkills/issues/156)–[#162](https://github.com/modeyang/modeSkills/issues/162)，关联 [#155](https://github.com/modeyang/modeSkills/issues/155) 与 [PR #163](https://github.com/modeyang/modeSkills/pull/163)；改动涵盖 `skills-unified/01-investment/to-ontology/{ontology,assets,tests,references,SKILL.md,README.md,LIMITATIONS.md,GLOSSARY.md,CHANGELOG.md}`、`docs/adr/0001-to-ontology-readonly-contracts.md`、`control-plane/skills.lock.json` 与根 `CHANGELOG.md`。
+### douyin-monitor — HTTP / bsk 失败时通过 ego-browser 尽力采集可见作品
+- **需求与实现**：Argus 拒绝 HTTP、bsk 浏览器签名通道不可用或未配置 Cookie 时，`auto` 模式追加 ego-browser 可见作品兜底；通过页面作品链接获取视频 ID，再调用现有解析器校验作者 ID 和发布时间，过滤图文链接与无法验证的视频。浏览器结果标为 `partial`，列明覆盖未核实；保留已采集视频用于检查和入库，但不更新“最新作品”检查点，避免把部分页面视为完整扫描。monitor 汇总增加单独的 `partial` 计数。
+- **验证**：新增隔离测试覆盖浏览器结果 ID 去重、畸形 ID、数据校验、AUTO fallback 和 partial 不推进水位；技能全量 pytest 结果记录在最终交付说明。曾用真实 ego-browser 观察铭海阅读作品页（页面标示 110，能读取 71 个视频链接），但本次代码集成真实运行遇到本机浏览器代理连接失败，故没有端到端通过验收。
+- **限制**：只采集当前 DOM 已渲染的作品；不滚动，无法证明分页完整，也不覆盖图文。页面登录、DOM 改版、浏览器控制服务及系统代理均可能使 fallback 失败；解析器逐条校验增加时延。自动扫描只有在可用 ego-browser 环境中执行时才会触发兜底。
+- **交付**：`skills-unified/02-content-extraction/douyin-monitor/scripts/{ego_browser.py,douyin_client.py,monitor_service.py,models.py,cli.py}`、测试、`SKILL.md`、README/runbook。
 
 ### feat(a-share-auction-analysis): 持仓多维竞价与观察池、指数首报优化（#148）
 - 需求：#148 规格要求首报卡片先给市场背景与持仓风险，指数简明且分口径、持仓逐只给多维竞价事实、观察池按用途呈现，缺数明确 `N/A`，完整证据留在底稿。
@@ -80,6 +85,12 @@
 - 交付：关闭 #149–#153，关联 #148；改动集中在 `skills-unified/01-investment/a-share-auction-analysis/{scripts,tests,SKILL.md,OUTPUT_CONTRACT.md,CHANGELOG.md}`。
 
 ## Unreleased
+
+### portfolio-sync — 配置 Pi Chat 与 Antigravity (AGY) 发现
+- **需求与实现**：修复 AGY 无法发现 `portfolio-sync`：Pi 已通过 `~/.agents/skills` 的有效链接发现该技能；Harness 新增 `agy-user` 目标，部署到 AGY 官方全局目录 `~/.gemini/config/skills`，沿用 `agent/global` profile 与软链接策略。该 profile 中的现有技能若已指向相同源码会保持不变，只新增缺失链接；遇到路径冲突则拒绝部署、不覆盖。
+- **验证**：`python3 scripts/skill_harness.py deploy plan --target agy-user` 无冲突，`deploy apply --target agy-user --execute` 成功建立 9 个软链接；`~/.gemini/config/skills/portfolio-sync` 与 Pi 的 `~/.agents/skills/portfolio-sync` 均解析到同一 canonical 目录且 `SKILL.md` 可读。`registry validate` 0 error / 0 warning；新增配置测试与 `test_deploy.py` 5 项通过。全量 `tests/skill_harness` 66 项中 4 项失败，均为工作区既有未提交技能内容导致的 `lock_check` 哈希漂移（改动前同样存在 4 项），本次未重建 lockfile 以免固化他人未提交改动。`/skills` 的 AGY 会话内端到端面板验证未完成，已按 AGY 官方文档与二进制内技能路径字符串核对全局目录。
+- **限制**：目标针对本机 Antigravity/AGY 全局配置目录 `~/.gemini/config/skills`；已打开的聊天会话可能需要执行 `/skills reload` 或新建会话才能刷新技能列表。Harness 的 `agent/global` 会同时安装该 profile 中的其他 8 个技能，这是现有全局 profile 的整体行为；若只需 `portfolio-sync`，可另建窄 profile，但会增加 lockfile 条目。
+- **交付文件**：`control-plane/deployments.json`、`tests/skill_harness/test_deploy.py`、`CHANGELOG.md`。
 
 ### fix(a-share-auction-analysis): 投递截止/并发、预算降级、盘前交接消费与观察池发布证据（PR #147 审查修复）
 - 需求：对 PR #147 的独立 code review 发现 2 个 blocker 与 4 个 major——发送前未重查 09:30 截止、回执查重与发送无锁、基准/梯队等待无预算、盘前交接生成与消费未接通、无观察池/终态全缺时静默退出、仅 `created_at` 被当作发布证据，以及 `fetch_ms` 采样错位。

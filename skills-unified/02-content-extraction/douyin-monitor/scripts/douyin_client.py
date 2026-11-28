@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 import requests
 
 from scripts.douyin_browser import BskBrowserChannel, resolve_bsk_bin
+from scripts.ego_browser import fetch_videos as fetch_ego_videos
 from scripts.errors import MonitorError
 from scripts.models import VideoRecord
 
@@ -218,6 +219,14 @@ class DouyinClient:
         if self._browser_channel is not None:
             self._browser_channel.close()
 
+    def _fetch_browser_with_fallback(self, blogger_id: str, *, count: int) -> list[VideoRecord]:
+        try:
+            return self._fetch_blogger_videos_via_browser(blogger_id)
+        except MonitorError as exc:
+            if exc.code not in {"browser_unavailable", "browser_capture_failed", "browser_replay_failed"}:
+                raise
+            return fetch_ego_videos(blogger_id, count=count, parser_dir=_resolve_douyin_parser_dir())
+
     def fetch_blogger_videos(self, blogger_id: str, *, count: int) -> list[VideoRecord]:
         """Fetch latest posted videos for a blogger.
 
@@ -225,6 +234,8 @@ class DouyinClient:
         back to the browser channel once Douyin's Argus signature check rejects us.
         """
         if not self.cookie:
+            if self.fetch_mode == FETCH_MODE_AUTO:
+                return self._fetch_browser_with_fallback(blogger_id, count=count)
             raise MonitorError(
                 "auth_missing",
                 (
@@ -237,7 +248,7 @@ class DouyinClient:
         if self.fetch_mode == FETCH_MODE_BROWSER:
             return self._fetch_blogger_videos_via_browser(blogger_id)
         if self.fetch_mode == FETCH_MODE_AUTO and self._http_blocked:
-            return self._fetch_blogger_videos_via_browser(blogger_id)
+            return self._fetch_browser_with_fallback(blogger_id, count=count)
 
         try:
             return self._fetch_blogger_videos_via_http(blogger_id, count=count)
@@ -245,7 +256,7 @@ class DouyinClient:
             if self.fetch_mode != FETCH_MODE_AUTO or exc.code != "auth_invalid":
                 raise
             self._http_blocked = True
-            return self._fetch_blogger_videos_via_browser(blogger_id)
+            return self._fetch_browser_with_fallback(blogger_id, count=count)
 
     def _fetch_blogger_videos_via_http(self, blogger_id: str, *, count: int) -> list[VideoRecord]:
         """Fetch latest posted videos for a blogger through the signed HTTP endpoint."""

@@ -227,7 +227,8 @@ def _initial_sync_new_blogger(
     for br in result.bloggers:
         if br.status != "success":
             summary["error"] = br.error or {"code": "sync_failed", "message": "initial sync failed"}
-            continue
+            if br.status != "partial":
+                continue
         matched = br.matched_videos or []
         if matched and sqlite_store:
             blogger_record = sqlite_store.blogger_find(br.blogger_id)
@@ -503,7 +504,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 # SQLite 后端：保存视频记录
                 if sqlite_store and not args.dry_run:
                     for br in result.bloggers:
-                        if br.status == "success" and br.matched_videos:
+                        if br.status in {"success", "partial"} and br.matched_videos:
                             blogger_record = (sqlite_store.blogger_find(br.blogger_id)
                                              or RegistryStore(config.registry_file).find(br.blogger_id))
                             if blogger_record:
@@ -523,7 +524,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 # SQLite 后端：保存视频记录
                 if sqlite_store:
                     for br in result.bloggers:
-                        if br.status == "success" and br.matched_videos:
+                        if br.status in {"success", "partial"} and br.matched_videos:
                             blogger_record = (sqlite_store.blogger_find(br.blogger_id)
                                              or RegistryStore(config.registry_file).find(br.blogger_id))
                             if blogger_record:
@@ -547,7 +548,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 # SQLite 后端：保存视频记录
                 if sqlite_store:
                     for br in result.bloggers:
-                        if br.status == "success" and br.matched_videos:
+                        if br.status in {"success", "partial"} and br.matched_videos:
                             blogger_record = (sqlite_store.blogger_find(br.blogger_id)
                                              or RegistryStore(config.registry_file).find(br.blogger_id))
                             if blogger_record:

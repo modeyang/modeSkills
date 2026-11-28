@@ -66,7 +66,7 @@ class MonitorService:
         base_records: list[BloggerRecord]
         errors: list[BloggerResult] = []
         if all_selected or (not blogger_keys and not direct_refs):
-            base_records = store.blogger_list(enabled_only=True) if self.sqlite_store else store.list(enabled_only=True)
+            base_records = self.sqlite_store.blogger_list(enabled_only=True) if self.sqlite_store else self.registry_store.list(enabled_only=True)
         else:
             base_records, missing = store.resolve_many(blogger_keys, enabled_only=False)
             errors.extend(
@@ -125,7 +125,13 @@ class MonitorService:
                 count=self.config.max_videos_per_blogger,
             )
             previous_state = self.state_store.get(blogger.blogger_id)
-            new_videos = detect_new_videos(videos, previous_state.get("last_seen_video_id"))
+            last_seen = previous_state.get("last_seen_video_id")
+            new_videos = detect_new_videos(videos, last_seen if isinstance(last_seen, str) else None)
+            if getattr(videos, "reason", None):
+                return BloggerResult(blogger_id=blogger.blogger_id, alias=blogger.alias, status="partial",
+                                     matched_videos=list(videos), new_videos=new_videos,
+                                     error={"code": "incomplete_capture", "message": videos.reason},
+                                     state={"updated": False})
             state = {}
             latest_video = _latest_video_by_create_time(videos)
             if latest_video is not None:
@@ -190,12 +196,14 @@ class MonitorService:
                 start_date=start_date,
                 end_date=end_date,
             )
+            partial_reason = getattr(videos, "reason", None)
             return BloggerResult(
                 blogger_id=blogger.blogger_id,
                 alias=blogger.alias,
-                status="success",
+                status="partial" if partial_reason else "success",
                 matched_videos=matched_videos,
                 new_videos=[],
+                error={"code": "incomplete_capture", "message": partial_reason} if partial_reason else None,
                 state={"updated": False},
             )
         except MonitorError as exc:

@@ -62,7 +62,8 @@ class RunResult:
 
     def to_dict(self) -> dict[str, Any]:
         succeeded = sum(1 for item in self.bloggers if item.status == "success")
-        failed = len(self.bloggers) - succeeded
+        partial = sum(1 for item in self.bloggers if item.status == "partial")
+        failed = len(self.bloggers) - succeeded - partial
         matched_videos = sum(len(item.matched_videos) for item in self.bloggers)
         new_videos = sum(len(item.new_videos) for item in self.bloggers)
         state_updated = sum(1 for item in self.bloggers if item.state.get("updated"))
@@ -73,6 +74,7 @@ class RunResult:
             "summary": {
                 "total_bloggers": len(self.bloggers),
                 "succeeded": succeeded,
+                "partial": partial,
                 "failed": failed,
                 "matched_videos": matched_videos,
                 "new_videos": new_videos,

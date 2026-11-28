@@ -49,14 +49,8 @@ def test_real_douyin_monitor_latest_with_live_ref(monkeypatch, tmp_path, capsys)
     assert isinstance(first_blogger, dict)
     assert isinstance(first_blogger.get("blogger_id"), str) and first_blogger["blogger_id"]
     assert isinstance(first_blogger.get("alias"), str) and first_blogger["alias"]
-    assert first_blogger.get("status") in {"success", "error"}
-
-    if first_blogger["status"] == "success":
-        assert isinstance(first_blogger.get("matched_videos"), list)
-        assert isinstance(first_blogger.get("new_videos"), list)
-        assert isinstance(first_blogger.get("state"), dict)
-    else:
-        error = first_blogger.get("error")
-        assert isinstance(error, dict)
-        assert isinstance(error.get("code"), str) and error["code"]
-        assert isinstance(error.get("message"), str) and error["message"]
+    assert summary["succeeded"] == 1 and summary["failed"] == 0, output
+    assert first_blogger.get("status") == "success", first_blogger.get("error")
+    assert isinstance(first_blogger.get("matched_videos"), list)
+    assert isinstance(first_blogger.get("new_videos"), list)
+    assert isinstance(first_blogger.get("state"), dict)

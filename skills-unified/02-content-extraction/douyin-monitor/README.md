@@ -56,6 +56,12 @@ API semantics are deliberate:
 
 Do not convert a mutation to `GET`, expose the service beyond loopback, or place it behind a public tunnel without a separately reviewed authentication design.
 
+## Fetch fallback and result coverage
+
+`fetch_mode=auto` tries the existing HTTP endpoint first, then the signed `bsk` channel. If the signed browser channel is unavailable/cannot capture or there is no Cookie, it invokes the local `ego-browser` CLI, reads video links currently rendered on the public blogger profile, and verifies each through the discovered `douyin-parser` installation. This fallback uses the already-installed Ego Lite runtime; it adds no Python package.
+
+Ego capture is best-effort: it does not scroll or prove page exhaustion. Returned videos are reported with blogger status `partial` and `error.code=incomplete_capture`; these records may be stored for inspection, but the latest-seen checkpoint is deliberately not advanced. A partial run is not evidence that no other videos exist. `fetch_mode=http` and explicit `fetch_mode=browser` retain their existing behavior.
+
 ## Parser discovery
 
 Video-link-to-blogger resolution runs the separate `douyin-parser` skill. Set an explicit local location when it is not installed in a supported discovery path:
