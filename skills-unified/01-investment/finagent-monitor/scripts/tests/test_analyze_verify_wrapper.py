@@ -34,7 +34,7 @@ class AnalyzeVerifyWrapperTest(unittest.TestCase):
         self.python.chmod(0o755)
         (scripts / "v3" / "ops" / "verify_signals.py").write_text(
             "import json, os, sys\n"
-            "assert open(os.environ['TEST_EVENTS']).read().splitlines() == ['analyze']\n"
+            "assert open(os.environ['TEST_EVENTS']).read().splitlines()[-1] == 'analyze'\n"
             "open(os.environ['TEST_EVENTS'], 'a').write('verify\\n')\n"
             "if os.environ.get('TEST_VERIFY_FAIL'): raise SystemExit(9)\n"
             "print(json.dumps({'checked':4,'errors':[],'distribution':{"
@@ -62,6 +62,33 @@ class AnalyzeVerifyWrapperTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+
+    def _stub_prefilter(self, exit_code: int = 0) -> None:
+        (self.root / "scripts" / "v3" / "ops" / "prefilter_gate.py").write_text(
+            "import json, os, sys\n"
+            "open(os.environ['TEST_EVENTS'], 'a').write('prefilter\\n')\n"
+            f"if {exit_code}: raise SystemExit({exit_code})\n"
+            "print(json.dumps({'processed':1,'errors':0,'verdict_distribution':{'research':1},"
+            "'backends':{'jev_ok':1,'flash_used':0}}))\n"
+        )
+
+    def test_prefilter_runs_before_analyze(self) -> None:
+        self._stub_prefilter()
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(),
+                         ["prefilter", "analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("PREFILTER_DONE", log)
+        self.assertIn("research=1", log)
+
+    def test_prefilter_failure_does_not_block_analyze(self) -> None:
+        self._stub_prefilter(exit_code=7)
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.events.read_text().splitlines(), ["prefilter", "analyze", "verify"])
+        log = (self.root / "data" / "logs" / "invest-analyzer.log").read_text()
+        self.assertIn("PREFILTER_FAILED exit=7", log)
 
     def test_runs_analyzer_then_verification_and_logs_distribution(self) -> None:
         result = self._run()
