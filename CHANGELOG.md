@@ -1,5 +1,13 @@
 ## Unreleased
 
+### feat(finagent-monitor): analyze 前置 System One 预筛（定时采集+判断筛选成链）
+
+- **需求**：把「定时采集」与「判断筛选」串成自动工作流——每次 analyze 之前先用 System One 压缩近 N 天 pending，避免把 commentary/noise 送去评估。
+- **实现**：`finagent-invest-analyze.sh` 在 analyzer 之前调用 `v3/ops/prefilter_gate.py --days ${FINAGENT_PREFILTER_DAYS:-2} --limit ${FINAGENT_PREFILTER_LIMIT:-200} --apply`；预筛**失败不阻断** analyze（只记 `PREFILTER_FAILED exit=…`）与 verify；成功记 `PREFILTER_DONE elapsed=… processed=… research=/commentary=/noise=/jev_ok=/flash_used=`。
+- **验证**：wrapper 单测 7 项通过（新增「预筛先于 analyze」与「预筛失败不影响 analyze/verify」两条）；真实库试跑 `--limit 1` 返回 candidates 0（近 2 天已判完），耗时 0.13s。
+- **限制**：预筛范围固定近 2 天，历史积压不动；阈值 jev 0.5 / flash 0.7；单次上限 200 条，超出的等下一轮。
+- **交付**：`skills-unified/01-investment/finagent-monitor/scripts/finagent-invest-analyze.sh`、`scripts/tests/test_analyze_verify_wrapper.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### feat(finagent-monitor): pending 队列 System One 预筛（jev 主用 + flash 兜底）
 
 - **需求**：1.8 万 pending 积压待分流；owner 定「低置信全保留」，且只处理近 2 天（历史积压不动）。

@@ -9,6 +9,30 @@ LOG_FILE="${LOG_DIR}/invest-analyzer.log"
 LOOKBACK_HOURS="${FINAGENT_INVEST_LOOKBACK:-4}"
 PYTHON_BIN="${FINAGENT_PYTHON_BIN:-python3}"
 
+# System One 预筛：先压缩近 N 天 pending（research 放行 / commentary·noise 归档 / 低置信保留）。
+# 预筛失败不阻断 analyze —— 采集与评估照常，只在日志里记 PREFILTER_FAILED。
+PREFILTER_DAYS="${FINAGENT_PREFILTER_DAYS:-2}"
+PREFILTER_LIMIT="${FINAGENT_PREFILTER_LIMIT:-200}"
+PREFILTER_START=$SECONDS
+PREFILTER_EXIT=0
+PREFILTER_RESULT=$("$PYTHON_BIN" "${SCRIPT_DIR}/v3/ops/prefilter_gate.py" \
+    --days "$PREFILTER_DAYS" --limit "$PREFILTER_LIMIT" --apply 2>>"$LOG_FILE") || PREFILTER_EXIT=$?
+PREFILTER_ELAPSED=$((SECONDS - PREFILTER_START))
+if [[ "$PREFILTER_EXIT" == 0 ]]; then
+    PREFILTER_SUMMARY=$(printf '%s' "$PREFILTER_RESULT" | "$PYTHON_BIN" -c '
+import json,sys
+d=json.load(sys.stdin)
+dist=d.get("verdict_distribution") or {}
+be=d.get("backends") or {}
+print("processed={} errors={} research={} commentary={} noise={} jev_ok={} flash_used={}".format(
+    d.get("processed",0), d.get("errors",0), dist.get("research",0), dist.get("commentary",0),
+    dist.get("noise",0), be.get("jev_ok",0), be.get("flash_used",0)))
+' 2>/dev/null) || PREFILTER_SUMMARY="processed=?"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] PREFILTER_DONE elapsed=${PREFILTER_ELAPSED}s $PREFILTER_SUMMARY" >> "$LOG_FILE"
+else
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] PREFILTER_FAILED exit=$PREFILTER_EXIT elapsed=${PREFILTER_ELAPSED}s; 跳过预筛继续 analyze" >> "$LOG_FILE"
+fi
+
 # The analyzer owns a per-database OS lock and durable retries.
 ANALYZE_START=$SECONDS
 EXIT_CODE=0
