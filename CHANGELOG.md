@@ -1,5 +1,14 @@
 ## Unreleased
 
+### feat(finagent-monitor): pending 队列 System One 预筛（jev 主用 + flash 兜底）
+
+- **需求**：1.8 万 pending 积压待分流；owner 定「低置信全保留」，且只处理近 2 天（历史积压不动）。
+- **实现**：新增 `scripts/v3/ops/prefilter_gate.py`，只读 DB 取 `--days` 内 pending，调 System One 判 purpose；`research` 且置信≥0.5 放行、`commentary`/`noise` 且≥0.5 归档（写 `last_error` 原因）、**置信<0.5 一律保持 pending**；结果落 `prefilter_results`（含 `backend` 列）与 `prefilter_daily_state`。`--min-confidence` 下限锁死 0.5，不提供放宽开关。默认 dry-run，`--apply` 才写。
+- **兜底**：System One 不可用（402/5xx/超时/解析失败）时自动降级到 `auto/qwen3.8-flash`（`/v1/chat/completions`，temperature 0，严格 JSON），**flash 阈值提高到 0.7**——实测 flash 自报置信度无区分度（模糊条目也报 0.60–0.82），沿用 0.5 会让「低置信保留」失效。
+- **验证**：`pytest scripts/v3/tests/test_prefilter_gate.py` 7 项通过（分类规则、幂等、错误重试不改队列、dry-run 不写库、阈值不可放宽、flash 阈值、jev 失败自动降级）。真实库近 2 天 660 条实跑：单批 200 条约 116 秒，分类分布 research 119 / commentary 89 / noise 18（首批 226 条累计），误判率按本次抽样 12/12 与 jev 一致。
+- **限制**：未接入定时调度（本次为一次性分流）；flash 兜底单条约 15 秒，显著慢于 jev 的毫秒级；`prefilter_results` 只记判定与原因，不改动原评估数据结构。
+- **交付文件**：`skills-unified/01-investment/finagent-monitor/scripts/v3/ops/prefilter_gate.py`、`skills-unified/01-investment/finagent-monitor/scripts/v3/tests/test_prefilter_gate.py`、`CHANGELOG.md`。
+
 ### fix(harness): 补齐迁移技能的镜像与重算 lock 指纹
 - 需求：`e44fc75` 迁入 investrag-workflow、daily-market-briefing、investrag-source-ingest 后，CI 的 5 项 harness 测试失败（`agent/global`、`agent/xiaoyuzhou-podcast` profile 哈希 mismatch、registry 哈希 mismatch、`skills/` 双轨镜像缺 3 条软链）。
 - 实现：为三个技能补 `skills/<name>` → `../skills-unified/01-investment/<name>` 镜像软链；按最终文件集重跑 `scripts/skill_harness.py lock update --write` 重算全部 profile 与 registry 指纹。
