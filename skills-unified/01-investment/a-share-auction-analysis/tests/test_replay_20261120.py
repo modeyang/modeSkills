@@ -48,8 +48,8 @@ class ReplayTest(unittest.TestCase):
                                 str(self.out / 'auction.json')],
                                text=True, capture_output=True)
         self.assertEqual(check.returncode, 0, check.stderr)
-        self.assertEqual(self.payload['schema_version'], 2)
-        self.assertEqual(render.CONTRACT_VERSION, '2.3')
+        self.assertEqual(self.payload['schema_version'], 3)
+        self.assertEqual(render.CONTRACT_VERSION, '3.0')
 
     def test_indices_keep_unknown_observation_time(self):
         block = self.payload['indices']

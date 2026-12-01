@@ -36,7 +36,7 @@ class PremarketTest(unittest.TestCase):
 
     def test_complete(self):
         result = self.prepare()
-        self.assertEqual(result['gaps'], [])
+        self.assertTrue(any('watchlist 缺失' in gap for gap in result['gaps']))
         self.assertEqual(len(result['sources']['review']['sha256']), 64)
         self.assertEqual(result['sources']['review']['topics'], ['人工智能'])
         self.assertEqual(result['sources']['watchlist']['codes'], ['600519.SH'])
@@ -70,7 +70,7 @@ class PremarketTest(unittest.TestCase):
         result = premarket.prepare(RECORDED_DAY, sources, root,
                                    cache_dir=self.cache, now='2026-11-11T09:00:00+08:00',
                                    source=datasource.FixtureSource(FIXTURES / 'metrics_day'))
-        self.assertEqual(result['gaps'], [])
+        self.assertTrue(any('watchlist 缺失' in gap for gap in result['gaps']))
         benchmark = result['benchmark']
         self.assertEqual(benchmark['requested_date'], '2026-11-10')
         self.assertEqual(benchmark['date'], '2026-11-10')
@@ -109,10 +109,10 @@ class PremarketTest(unittest.TestCase):
 
     def test_version_conflict(self):
         result = self.prepare()
-        path = self.cache / '2026-11-11.json'
+        path = next(self.cache.glob('2026-11-11-*.json'))
         result['version'] = 'sha256:wrong'
         path.write_text(json.dumps(result), encoding='utf-8')
-        self.assertIn('版本冲突', premarket.load('2026-11-11', self.cache)['gaps'][0])
+        self.assertIn('交接缺失', premarket.load('2026-11-11', self.cache)['gaps'][0])
 
     def test_new_process_reuses_without_sources(self):
         result = self.prepare()
@@ -127,7 +127,7 @@ class PremarketTest(unittest.TestCase):
         fixture = Path(__file__).parent / 'fixtures' / 'premarket.json'
         self.cache.mkdir()
         (self.cache / '2026-11-11.json').write_text(fixture.read_text(encoding='utf-8'))
-        self.assertEqual(premarket.load('2026-11-11', self.cache)['gaps'], [])
+        self.assertIn('交接缺失', premarket.load('2026-11-11', self.cache)['gaps'][0])
         out = self.root / 'out'
         env = {**os.environ, 'XDG_CACHE_HOME': str(self.root / 'empty')}
         engine = Path(str(premarket.__file__)).parent / 'auction_engine.py'
@@ -137,6 +137,32 @@ class PremarketTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads((out / 'auction.json').read_text())
         self.assertTrue(any('盘前交接缺失' in gap for gap in report['gaps']))
+
+    def test_freeze_selects_latest_eligible_version_and_survives_source_changes(self):
+        source = FIXTURES / 'watchlist' / '01_sources/research/daily/2026-11-10/watchlist.json'
+        daily = self.root / '01_sources/research/daily/2026-11-10'
+        daily.mkdir(parents=True)
+        original = json.loads(source.read_text(encoding='utf-8'))
+        (daily / 'watchlist-a.json').write_text(json.dumps(original), encoding='utf-8')
+        first = self.prepare()
+        revised = dict(original, published_at='2026-11-11T09:10:00+08:00')
+        revised['core_candidates']['items'][0]['condition'] = '账户成本 12345678'
+        (daily / 'watchlist-b.json').write_text(json.dumps(revised), encoding='utf-8')
+        second = premarket.prepare('2026-11-11', self.sources, self.root, self.cache,
+                                   '2026-11-11T09:20:00+08:00')
+        late = premarket.prepare('2026-11-11', self.sources, self.root, self.cache,
+                                 '2026-11-11T09:26:00+08:00')
+        (daily / 'watchlist-b.json').unlink()
+        loaded = premarket.load('2026-11-11', self.cache)
+        self.assertEqual(loaded['version'], second['version'])
+        self.assertNotEqual(loaded['version'], first['version'])
+        self.assertNotEqual(loaded['version'], late['version'])
+        self.assertEqual(loaded['watchlist']['source']['version_time'], '2026-11-11T09:10:00+08:00')
+        roles = [row['source_roles'] for row in loaded['watchlist']['universe']]
+        self.assertTrue(any('holdings' in row for row in roles))
+        self.assertTrue(any('core_candidates' in row and 'bellwether' in row for row in roles))
+        self.assertTrue(any('risk' in row for row in roles))
+        self.assertNotIn('12345678', json.dumps(loaded, ensure_ascii=False))
 
     def test_privacy_and_no_configuration(self):
         self.sources['review']['topics'] = ['账户数量100']

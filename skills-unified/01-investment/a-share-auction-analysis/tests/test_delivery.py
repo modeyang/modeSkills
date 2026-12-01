@@ -176,9 +176,8 @@ class DeliveryTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.receipts = Path(self._tmp.name)
         self.result = sample_result()
-        # Report is only sendable on its own target day before 09:30; tests pin the clock there.
         self.in_window = dt.datetime.fromisoformat(
-            self.result['target_date'] + 'T09:20:00+08:00')
+            self.result['target_date'] + 'T09:26:00+08:00')
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -214,10 +213,11 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(len(fake.lists), 2, 'one list before sending, one to verify')
 
         stored = receipts(self.receipts)
-        self.assertEqual(len(stored), 1)
-        self.assertEqual(stored[0]['message_id'], SEND_MESSAGE_ID)
-        self.assertEqual(stored[0]['idempotency_key'], record['idempotency_key'])
-        self.assertTrue(stored[0]['verified'])
+        self.assertEqual(len(stored), 2)
+        self.assertFalse(stored[0]['verified'])
+        self.assertEqual(stored[1]['message_id'], SEND_MESSAGE_ID)
+        self.assertEqual(stored[1]['idempotency_key'], record['idempotency_key'])
+        self.assertTrue(stored[1]['verified'])
 
     def test_second_run_is_skipped_from_the_receipt_log_without_calling_cli(self):
         deliver.deliver(self.result, receipt_dir=self.receipts, runner=FakeLark(), now=self.in_window)
@@ -241,6 +241,16 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(len(fake.lists), 1)
         self.assertEqual(receipts(self.receipts), [])
 
+    def test_changed_report_and_uncertain_send_do_not_send_again(self):
+        fake = FakeLark(no_message_id=True, echo=False)
+        first = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
+        self.assertEqual(first['reason'], 'send-unverified')
+        changed = sample_result()
+        changed['quotes'][0]['auction_price'] = 1446
+        second = deliver.deliver(changed, receipt_dir=self.receipts, runner=fake, now=self.in_window)
+        self.assertEqual(second['reason'], 'send-unverified')
+        self.assertEqual(len(fake.sends), 1)
+
     def test_send_failure_is_failed_and_never_retried(self):
         fake = FakeLark(send_ok=False)
         record = deliver.deliver(self.result, receipt_dir=self.receipts, runner=fake, now=self.in_window)
@@ -249,7 +259,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(record['reason'], 'send-failed')
         self.assertFalse(record['verified'])
         self.assertEqual(len(fake.sends), 1, 'no automatic retry')
-        self.assertEqual(receipts(self.receipts), [])
+        self.assertFalse(receipts(self.receipts)[0]['verified'])
 
     def test_verification_failure_is_failed_and_not_recorded(self):
         fake = FakeLark(echo=False)
@@ -259,7 +269,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(record['reason'], 'verify-failed')
         self.assertFalse(record['verified'])
         self.assertEqual(len(fake.sends), 1)
-        self.assertEqual(receipts(self.receipts), [])
+        self.assertFalse(receipts(self.receipts)[0]['verified'])
         self.assertNotIn(SEND_MESSAGE_ID, json.dumps(record, ensure_ascii=False))
 
     def test_unreadable_server_list_fails_before_sending(self):
@@ -308,7 +318,7 @@ class DeliveryTest(unittest.TestCase):
 
         changed = sample_result()
         changed['quotes'][0]['auction_price'] = 1446
-        self.assertNotEqual(key_of(changed), key_of(first))
+        self.assertEqual(key_of(changed), key_of(first))
 
     def test_idempotency_key_ignores_the_run_clock_and_timing(self):
         """A later run of the same day must map to the same key, not re-send."""
@@ -339,9 +349,8 @@ class CardTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.receipts = Path(self._tmp.name)
         self.result = sample_result()
-        # Report is only sendable on its own target day before 09:30; tests pin the clock there.
         self.in_window = dt.datetime.fromisoformat(
-            self.result['target_date'] + 'T09:20:00+08:00')
+            self.result['target_date'] + 'T09:26:00+08:00')
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -472,7 +481,7 @@ class CardTest(unittest.TestCase):
         start = threading.Barrier(2)
 
         window = dt.datetime.fromisoformat(
-            sample_result()['target_date'] + 'T09:20:00+08:00')
+            sample_result()['target_date'] + 'T09:26:00+08:00')
 
         def run(fake):
             start.wait()
@@ -486,7 +495,7 @@ class CardTest(unittest.TestCase):
         self.assertCountEqual([record['status'] for record in records], ['sent', 'skipped'])
         self.assertEqual(sum(len(fake.sends) for fake in fakes), 1)
         self.assertEqual(len(chat), 1)
-        self.assertEqual(len(receipts(receipt_dir)), 1)
+        self.assertEqual(len(receipts(receipt_dir)), 2)
 
     def test_unknown_delivery_does_not_send_again(self):
         chat: list = []
@@ -496,7 +505,7 @@ class CardTest(unittest.TestCase):
         self.assertEqual(record['status'], 'failed', record)
         self.assertEqual(record['reason'], 'send-unverified')
         self.assertEqual(len(chat), 1, 'exactly one send, no automatic retry')
-        self.assertEqual(receipts(self.receipts / 'a'), [])
+        self.assertFalse(receipts(self.receipts / 'a')[0]['verified'])
 
         again = FakeLark(chat=chat)
         record = deliver.deliver(self.result, receipt_dir=self.receipts / 'b', runner=again,
@@ -575,6 +584,38 @@ class EngineDeliveryTest(unittest.TestCase):
         self.assertEqual(second['delivery']['reason'], 'already-delivered')
         self.assertEqual(len(fake.sends), 1, 'the same digest must not be sent twice')
         self.assertEqual(json.loads(second_output)['data']['delivery'], 'skipped')
+
+    def test_empty_snapshot_sends_one_gap_notice_and_never_after_deadline(self):
+        class EmptySource(datasource.FixtureSource):
+            def auction_final(self, codes):
+                snapshot = super().auction_final(codes)
+                snapshot['items'] = []
+                return snapshot
+
+        clock = dt.datetime.fromisoformat('2026-11-11T09:26:05+08:00')
+        fake = FakeLark()
+        for name in ('first-gap', 'second-gap'):
+            out = self.root / name
+            args = arguments(out_dir=str(out), deliver=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                status = engine.run(args, EmptySource(PRE_OPEN), runner=fake,
+                                    receipt_dir=self.receipts, started_at=clock,
+                                    ready_at=clock, delivery_clock=clock)
+            self.assertEqual(status, engine.EXIT_UPSTREAM)
+            self.assertTrue((out / 'diagnostic.json').exists())
+            self.assertFalse((out / 'auction.json').exists())
+        self.assertEqual(len(fake.sends), 1)
+        self.assertIn('终态竞价未返回任何样本', fake.sends[0][-1])
+        report_status, _ = run_engine(arguments(out_dir=str(self.root / 'report'), deliver=True),
+                                      fake, self.receipts)
+        self.assertEqual(report_status, 0)
+        self.assertEqual(len(fake.sends), 1, 'gap and first report share a daily identity')
+        late = dt.datetime.fromisoformat('2026-11-11T09:30:00+08:00')
+        with contextlib.redirect_stdout(io.StringIO()):
+            engine.run(arguments(out_dir=str(self.root / 'late'), deliver=True),
+                       EmptySource(PRE_OPEN), runner=fake, receipt_dir=self.root / 'late-receipt',
+                       started_at=clock, ready_at=late, delivery_clock=late)
+        self.assertEqual(len(fake.sends), 1)
 
     def test_delivery_failure_exits_six_and_is_recorded_in_the_artifact(self):
         fake = FakeLark(send_ok=False)

@@ -66,7 +66,10 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
         cache_obj['benchmark'] = bench_data
         cache_obj['ladder'] = ladder_data
         cache_obj['version'] = premarket.digest({k: v for k, v in cache_obj.items() if k != 'version'})
-        cache_file.write_text(json.dumps(cache_obj, ensure_ascii=False), encoding='utf-8')
+        for old in self.cache_dir.glob(RECORDED_DAY + '-*.json'):
+            old.unlink()
+        versioned = self.cache_dir / (RECORDED_DAY + '-' + cache_obj['version'].split(':')[1] + '.json')
+        versioned.write_text(json.dumps(cache_obj, ensure_ascii=False), encoding='utf-8')
 
         # 2. Spy on source calls
         base = self._base_source()
@@ -154,10 +157,11 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
                 os.environ.pop('XDG_CACHE_HOME', None)
 
         self.assertEqual(status, 0)
-        self.assertEqual(len(bench_called), 1)
-        self.assertEqual(len(ladder_called), 1)
+        self.assertEqual(bench_called, [])
+        self.assertEqual(ladder_called, [])
         payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
-        self.assertIsNotNone(payload['benchmark'])
+        self.assertIsNone(payload['benchmark'])
+        self.assertTrue(any('基准缺失' in gap for gap in payload['gaps']))
 
     def test_terminal_snapshot_dedup_and_cap_truncation(self):
         """Single batch request is deduped and capped to 15 (universe.CAP); truncation disclosed in gaps."""
@@ -243,7 +247,7 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
         self.assertLess(elapsed, 2.0, 'benchmark wait must stop at the engine budget')
         payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
         self.assertIsNone(payload['benchmark'])
-        self.assertTrue(any('竞价基准缺口' in gap and '预算' in gap for gap in payload['gaps']),
+        self.assertTrue(any('基准缺失' in gap for gap in payload['gaps']),
                         f"Gaps should record the abandoned benchmark wait: {payload['gaps']}")
     def test_stale_handoff_benchmark_is_reloaded_not_reused(self):
         """A handoff benchmark that does not describe the prior trading day is never shown."""
@@ -279,7 +283,10 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
                                   'item_count': 1, 'note': '过期基准'}
         cache_obj['version'] = premarket.digest(
             {k: v for k, v in cache_obj.items() if k != 'version'})
-        cache_file.write_text(json.dumps(cache_obj, ensure_ascii=False), encoding='utf-8')
+        for old in self.cache_dir.glob(RECORDED_DAY + '-*.json'):
+            old.unlink()
+        versioned = self.cache_dir / (RECORDED_DAY + '-' + cache_obj['version'].split(':')[1] + '.json')
+        versioned.write_text(json.dumps(cache_obj, ensure_ascii=False), encoding='utf-8')
 
         source = CountingSource()
         args = engine.argparse.Namespace(
@@ -296,10 +303,9 @@ class EvidenceAndTerminalPriorityTest(unittest.TestCase):
                 os.environ.pop('XDG_CACHE_HOME', None)
 
         self.assertEqual(status, 0)
-        self.assertEqual(source.bench_dates, ['2026-11-10'], 'stale handoff must be reloaded')
+        self.assertEqual(source.bench_dates, [], 'stale handoff must not trigger a live fetch')
         payload = json.loads((self.out_dir / 'auction.json').read_text(encoding='utf-8'))
-        self.assertEqual(payload['benchmark']['requested_date'], '2026-11-10')
-        self.assertNotEqual(payload['benchmark'].get('note'), '过期基准')
+        self.assertIsNone(payload['benchmark'])
         self.assertTrue(any('盘前交接基准不可复用' in gap for gap in payload['gaps']))
 
     def test_slow_optional_source_degrades_gracefully(self):

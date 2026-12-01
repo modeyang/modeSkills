@@ -108,7 +108,7 @@ class ContractTest(unittest.TestCase):
     def test_emitted_artifact_satisfies_the_contract(self):
         self.assertEqual(render.validate_auction(self.payload), [])
         self.assertEqual(self.payload['schema_version'], render.SCHEMA_VERSION)
-        self.assertEqual(render.CONTRACT_VERSION, '2.3')
+        self.assertEqual(render.CONTRACT_VERSION, '3.0')
         self.assertEqual(render.CONTRACT_VERSION.split('.')[0],
                          str(self.payload['schema_version']))
 
@@ -304,11 +304,10 @@ class TimingGateTest(unittest.TestCase):
         self.assertIn('degraded', ' '.join(render.validate_auction(payload)))
 
     def test_over_budget_is_reported_not_hidden(self):
-        with mock.patch.object(engine, 'BUDGET_MS', 0):
-            with tempfile.TemporaryDirectory() as directory:
-                payload, markdown = self.replay(
-                    directory, dt.datetime(2026, 11, 11, 9, 26, 3,
-                                           tzinfo=datasource.SHANGHAI))
+        with mock.patch.object(engine, 'BUDGET_MS', 0), tempfile.TemporaryDirectory() as directory:
+            payload, markdown = self.replay(
+                directory, dt.datetime(2026, 11, 11, 9, 26, 3,
+                                       tzinfo=datasource.SHANGHAI))
         self.assertEqual(payload['timing']['budget_status'], 'over')
         self.assertEqual(payload['timing']['budget_ms'], 0)
         self.assertGreaterEqual(payload['timing']['elapsed_ms'], 0)

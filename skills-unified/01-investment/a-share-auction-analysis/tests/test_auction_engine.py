@@ -56,7 +56,7 @@ class TracerBulletTest(unittest.TestCase):
             text = (out / 'auction.md').read_text()
             self.assertTrue((out / 'auction.md').is_file())
 
-            self.assertEqual(payload['schema_version'], 2)
+            self.assertEqual(payload['schema_version'], 3)
             self.assertEqual(payload['target_date'], RECORDED_DAY)
             self.assertEqual(payload['stage'], 'final')
             self.assertEqual(payload['data_status'], 'final')
