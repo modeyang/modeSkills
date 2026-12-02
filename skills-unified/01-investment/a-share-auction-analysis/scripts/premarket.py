@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import datasource
 import metrics
+import universe
 
 KINDS = ('review', 'briefing', 'watchlist')
 ZONE = ZoneInfo('Asia/Shanghai')
@@ -32,9 +33,12 @@ def timestamp(value):
 
 def cache_path(day, cache_dir=None):
     dt.date.fromisoformat(day)
-    base = Path(cache_dir) if cache_dir else Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'a-share-auction-analysis' / 'premarket'
-    if 'user-data' in base.resolve().parts:
-        raise ValueError('交接缓存不得写入 user-data')
+    if cache_dir:
+        base = Path(cache_dir)
+    elif os.environ.get('XDG_CACHE_HOME'):
+        base = Path(os.environ['XDG_CACHE_HOME']) / 'a-share-auction-analysis' / 'premarket'
+    else:
+        base = Path(__file__).resolve().parents[1] / 'user-data' / day
     return base / (day + '.json')
 
 
@@ -79,12 +83,13 @@ def prefetch(source, day):
 
 def prepare(day, sources, root, cache_dir=None, now=None, source=None):
     dt.date.fromisoformat(day)
-    now = timestamp(now) if now else dt.datetime.now(ZONE)
+    fixed_now = now is not None
+    now = timestamp(now) if fixed_now else dt.datetime.now(ZONE)
     root = Path(root).resolve()
     result = {'schema_version': 1, 'target_date': day, 'prepared_at': now.isoformat(),
-              'sources': {}, 'gaps': []}
-    if now.astimezone(ZONE) >= dt.datetime.combine(dt.date.fromisoformat(day), dt.time(9, 25), ZONE):
-        result['gaps'].append('盘前准备晚于或等于目标日 09:25')
+              'published_at': now.isoformat(), 'sources': {}, 'gaps': []}
+    if now.astimezone(ZONE) > dt.datetime.combine(dt.date.fromisoformat(day), dt.time(9, 25), ZONE):
+        result['gaps'].append('盘前准备晚于目标日 09:25')
     for kind in KINDS:
         item = sources.get(kind)
         if not isinstance(item, dict):
@@ -117,13 +122,41 @@ def prepare(day, sources, root, cache_dir=None, now=None, source=None):
                 for code in codes
             ):
                 raise ValueError('证券代码格式不合规')
+            summary = item.get('summary')
+            if summary is not None and (not isinstance(summary, str) or len(summary) > 300
+                    or re.search(r'账户|账号|持仓|数量|成本|市值|盈亏|券商|负债|account|quantity|cost|pnl|profit|\d{6,}', summary, re.I)):
+                raise ValueError('摘要存在隐私信息或超过 300 字')
             data = path.read_bytes()
             result['sources'][kind] = {'ref': ref, 'sha256': hashlib.sha256(data).hexdigest(),
                                        'observed_at': observed.isoformat(),
                                        'published_at': published.isoformat(), 'topics': topics,
-                                       'codes': codes}
+                                       'codes': codes, 'summary': summary}
         except (OSError, ValueError, TypeError, KeyError) as exc:
             result['gaps'].append(f'{kind} 来源缺失或无效: {exc}')
+    # Freeze the selected published watchlist before the market opens; the engine never rereads it.
+    frozen = universe.from_watchlist(day, base=root, asof=now)
+    if frozen['source']['matched']:
+        private = re.compile(r'账户|账号|持仓数量|持仓成本|市值|盈亏|券商|负债|account|quantity|cost|pnl|profit|\d{8,}', re.I)
+        for row in frozen['universe']:
+            for field in ('name', 'direction', 'declared_role', 'condition_text', 'invalidation_text'):
+                if isinstance(row.get(field), str) and private.search(row[field]):
+                    row[field] = None
+                    frozen['gaps'].append(f'观察池 {row["thscode"]} 的 {field} 含私有信息，已移除')
+            threshold = row.get('threshold')
+            if isinstance(threshold, dict) and isinstance(threshold.get('source'), str) and private.search(threshold['source']):
+                threshold['source'] = None
+                frozen['gaps'].append(f'观察池 {row["thscode"]} 阈值来源含私有信息，已移除')
+        grouping = frozen.get('grouping') or {}
+        for mapping in (grouping.get('directions') or {}, grouping.get('roles') or {}):
+            for code, value in list(mapping.items()):
+                if private.search(json.dumps(value, ensure_ascii=False)):
+                    del mapping[code]
+                    frozen['gaps'].append(f'观察池 {code} 分组含私有信息，已移除')
+        frozen['direction_entries'] = [entry for entry in frozen.get('direction_entries', [])
+                                       if not private.search(entry.get('label', ''))]
+        result['watchlist'] = frozen
+    else:
+        result['gaps'].extend(frozen['gaps'])
     if source is not None:
         # #143: the prior-day benchmark and ladder belong to premarket, not the 09:26 run.
         benchmark, ladder, prefetch_gaps = prefetch(source, dt.date.fromisoformat(day))
@@ -132,6 +165,11 @@ def prepare(day, sources, root, cache_dir=None, now=None, source=None):
         if ladder is not None:
             result['ladder'] = ladder
         result['gaps'].extend(prefetch_gaps)
+    if not fixed_now:
+        published = dt.datetime.now(ZONE)
+        result['published_at'] = published.isoformat()
+        if published > dt.datetime.combine(dt.date.fromisoformat(day), dt.time(9, 25), ZONE):
+            result['gaps'].append('盘前交接完成晚于目标日 09:25，不可用于首报')
     result['version'] = digest(result)
     path = cache_path(day, cache_dir)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -140,7 +178,11 @@ def prepare(day, sources, root, cache_dir=None, now=None, source=None):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(result, handle, ensure_ascii=False, indent=2)
-        os.replace(temporary, path)
+        versioned = path.with_name(f'{day}-{result["version"].split(":", 1)[1]}.json')
+        os.replace(temporary, versioned)
+        # Keep the historical single-file path for callers that read it directly.
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.chmod(path, 0o600)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -150,16 +192,24 @@ def prepare(day, sources, root, cache_dir=None, now=None, source=None):
 def load(day, cache_dir=None):
     try:
         path = cache_path(day, cache_dir)
-        result = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(result, dict):
-            raise ValueError('交接内容不是对象')
-        version = result.get('version')
-        content = {k: v for k, v in result.items() if k != 'version'}
-        if result.get('schema_version') != 1 or version != digest(content):
-            return {'sources': {}, 'gaps': ['盘前交接版本冲突或内容校验失败']}
-        if result.get('target_date') != day:
-            return {'sources': {}, 'gaps': ['盘前交接过期：目标日不匹配']}
-        return result
+        cutoff = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(9, 25), ZONE)
+        candidates = []
+        for candidate in path.parent.glob(day + '-*.json'):
+            try:
+                item = json.loads(candidate.read_text(encoding='utf-8'))
+                content = {k: v for k, v in item.items() if k != 'version'}
+                published = timestamp(item['published_at'])
+                if (item.get('schema_version') == 1 and item.get('target_date') == day
+                        and item.get('version') == digest(content) and published <= cutoff):
+                    candidates.append((published, item))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        if not candidates:
+            return {'sources': {}, 'gaps': ['盘前交接缺失：无目标日 09:25 前可确认的有效版本']}
+        candidates.sort(key=lambda pair: pair[0])
+        if len(candidates) > 1 and candidates[-1][0] == candidates[-2][0]:
+            return {'sources': {}, 'gaps': ['盘前交接版本冲突：最新发布时间相同']}
+        return candidates[-1][1]
     except FileNotFoundError:
         return {'sources': {}, 'gaps': ['盘前交接缺失：请先执行盘前准备']}
     except (OSError, ValueError, TypeError) as exc:

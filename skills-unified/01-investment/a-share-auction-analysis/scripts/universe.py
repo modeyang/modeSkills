@@ -80,7 +80,7 @@ def declared_stamps(data):
             for field in STAMP_FIELDS if data.get(field) is not None]
 
 
-def find_watchlist(target_date, base=None):
+def find_watchlist(target_date, base=None, asof=None):
     """Select the latest provably published version before the target day's cutoff."""
     daily = (base or root()) / DAILY
     paths = sorted(daily.glob('*/watchlist*.json')) if daily.is_dir() else []
@@ -114,8 +114,8 @@ def find_watchlist(target_date, base=None):
                         '生成/改写时间不能证明 09:25 前已发布')
             continue
         version_time = max(stamp for _, stamp in stamps)
-        if version_time >= cutoff:
-            gaps.append(f'watchlist 版本不早于 09:25，拒绝 {path}: '
+        if version_time >= cutoff or (asof is not None and version_time > asof):
+            gaps.append(f'watchlist 版本晚于准备时点或不早于 09:25，拒绝 {path}: '
                         f'{version_time.astimezone(CST).isoformat()}')
             continue
         candidates.append((version_time, path, data))
@@ -254,9 +254,9 @@ def assemble(data, gaps):
     return ordered[:CAP], counts, len(ordered), grouping, direction_entries
 
 
-def from_watchlist(target_date, base=None):
+def from_watchlist(target_date, base=None, asof=None):
     """Assemble the capped universe for target_date. Degrades with gaps, never fabricates."""
-    path, data, gaps = find_watchlist(target_date, base)
+    path, data, gaps = find_watchlist(target_date, base, asof)
     source = {'kind': 'watchlist', 'path': None, 'target_trade_date': None,
               'version_time': None, 'matched': False, 'counts': {}, 'unique': 0, 'kept': 0, 'truncated': 0}
     empty = {'directions': {}, 'roles': {}}

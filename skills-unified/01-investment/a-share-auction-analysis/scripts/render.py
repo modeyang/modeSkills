@@ -28,8 +28,8 @@ SHANGHAI = datasource.SHANGHAI
 AUCTION_CLOSE = dt.time(9, 30)
 # 上游在 09:25 撮合完成后报 'matched'，09:30 开盘后才转 'closed'；两者都表示竞价已终态。
 FINAL_PHASES = frozenset({'matched', 'closed'})
-CONTRACT_VERSION = '2.3'
-SCHEMA_VERSION = 2
+CONTRACT_VERSION = '3.0'
+SCHEMA_VERSION = 3
 REPORT_KINDS = ('first_report', 'diagnostic')
 DEGRADED_CAUSES = ('observed', 'assembly', 'run', 'ready')
 DISCLAIMER = '仅供理论学习和理论练习使用，不构成投资建议'
@@ -71,7 +71,7 @@ HOLDINGS_OPTIONAL = ('items', 'mismatch')
 HOLDING_ITEM_NUMBERS = ('auction_price', 'auction_pct', 'auction_amount',
                         'auction_volume_ratio', 'auction_turnover_pct', 'auction_unmatched')
 TIMING_KEYS = ('elapsed_ms', 'budget_ms', 'budget_status', 'stages')
-STAGE_KEYS = ('fetch_ms', 'render_ms', 'delivery_ms')
+STAGE_KEYS = ('startup_ms', 'fetch_ms', 'render_ms', 'delivery_ms')
 BUDGET_STATUSES = ('ok', 'over')
 DELIVERY_KEYS = ('status', 'reason', 'detail', 'idempotency_key', 'artifact_digest',
                  'contract_version', 'verified')
@@ -505,10 +505,12 @@ def _validate_delivery(record, errors):
     detail = record.get('detail')
     if detail is not None and not isinstance(detail, str):
         errors.append('delivery.detail 必须是字符串或 null')
-    for key in ('idempotency_key', 'artifact_digest'):
-        value = record.get(key)
-        if value is not None and not _is_digest(value):
-            errors.append(f'delivery.{key} 必须是 sha256 十六进制或 null')
+    key = record.get('idempotency_key')
+    if key is not None and not (isinstance(key, str) and re.fullmatch(r'intraday-\d{8}-0926', key)):
+        errors.append('delivery.idempotency_key 必须是目标日投递键或 null')
+    digest = record.get('artifact_digest')
+    if digest is not None and not _is_digest(digest):
+        errors.append('delivery.artifact_digest 必须是 sha256 十六进制或 null')
     if record.get('contract_version') != CONTRACT_VERSION:
         errors.append(f'delivery.contract_version 必须是 {CONTRACT_VERSION}')
     verified = record.get('verified')
@@ -1340,6 +1342,11 @@ def message_blocks(result):
     gate_contamination(result)
     forecast = ensure_forecast(result)
     forecast_lines = _forecast_block(forecast)
+    sources = (result.get('premarket_context') or {}).get('sources') or {}
+    for kind, label in (('review', '昨夜基线'), ('briefing', '早报变量')):
+        summary = (sources.get(kind) or {}).get('summary')
+        if summary:
+            forecast_lines.append(f'{label}：{summary}（与竞价证据分列，待人工核验）')
     return [
         {'label': None, 'card': None, 'break_before': False,
          'lines': [f"A 股集合竞价速报 {result['target_date']}"]},

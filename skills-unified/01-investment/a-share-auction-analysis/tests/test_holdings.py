@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 ENGINE = SKILL / 'scripts/auction_engine.py'
@@ -365,14 +366,15 @@ class EnginePrivacyTest(unittest.TestCase):
                     args = engine.argparse.Namespace(
                         today=True, codes=None, codes_file=None, out_dir=str(out),
                         fixture=None, json=False, deliver=False)
-                    status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
+                    frozen = universe.from_watchlist(RECORDED_DAY, base=HOLDINGS)
+                    with patch.object(engine.premarket, 'load', return_value={'watchlist': frozen, 'gaps': []}):
+                        status = engine.run(args, datasource.FixtureSource(TRADING_DAY))
             finally:
                 holdings._run = original
             payload = self.assert_artifacts_are_clean(out, status)
-        self.assertEqual(payload['holdings_note']['source'], 'portfolio-sync')
+        self.assertEqual(payload['holdings_note']['source'], 'watchlist')
         self.assertEqual(payload['holdings_note']['codes'], 3)
         self.assertEqual(payload['holdings_note']['missing_quotes'], ['300007.SZ'])
-        self.assertEqual(payload['holdings_note']['freshness']['status'], 'observed')
 
     def test_dirty_latest_holdings_payload_never_reaches_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:

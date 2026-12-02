@@ -29,6 +29,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 from contextlib import contextmanager
@@ -77,9 +78,8 @@ def artifact_digest(result):
 
 
 def idempotency_key(target_date, digest, contract_version=render.CONTRACT_VERSION):
-    """Stable key: same day + same report + same contract -> same key, always."""
-    material = f'auction-delivery|{contract_version}|{target_date}|{digest}'
-    return hashlib.sha256(material.encode('utf-8')).hexdigest()
+    """One delivery identity per target day, independent of report content."""
+    return 'intraday-' + target_date.replace('-', '') + '-0926'
 
 
 def card_json(card):
@@ -183,20 +183,26 @@ def prepare_card(result, key=None):
 
 # ---------------------------------------------------------------------- receipts
 
-def receipt_exists(key, directory=None):
+def receipt_status(key, directory=None, target_date=None):
     path = Path(directory or RECEIPT_DIR) / RECEIPT_FILE
     try:
         lines = path.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return False
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise DeliveryError('receipt-unwritten', f'回执读取失败：{exc}') from exc
+    pending = False
     for line in lines:
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict) and record.get('idempotency_key') == key:
-            return True
-    return False
+        except json.JSONDecodeError as exc:
+            raise DeliveryError('receipt-unwritten', '回执损坏，无法确认历史送达，禁止重发') from exc
+        if isinstance(record, dict) and (record.get('idempotency_key') == key or
+                (record.get('target_date') == target_date and record.get('verified') is True)):
+            if record.get('verified') is True:
+                return 'verified'
+            pending = True
+    return 'pending' if pending else None
 
 
 def append_receipt(key, digest, result, message_id, directory=None):
@@ -308,12 +314,14 @@ def _sendable_at(result, now=None):
     now = now or _beijing_now()
     if now.date().isoformat() != result.get('target_date'):
         return False, '报告目标日不是发送当日，禁止事后补发'
+    if now.timetz().replace(tzinfo=None) < dt.time(9, 26):
+        return False, '尚未到 09:26 首报窗口，未发送'
     if not render.before_deadline(now):
         return False, '发送前已到 09:30 硬截止，未发送'
     return True, None
 
 
-def deliver(result, receipt_dir=None, runner=None, now=None):
+def deliver(result, receipt_dir=None, runner=None, now=None, gap_message=None):
     """Deliver the report once; returns the record stored as result['delivery'].
 
     A diagnostic (any recorded clock not before 09:30) is never sent: the first
@@ -334,18 +342,44 @@ def deliver(result, receipt_dir=None, runner=None, now=None):
         return {**record, 'status': 'skipped', 'reason': 'past-deadline',
                 'detail': f"产物是诊断（{result.get('degraded_cause')}），首报窗口已关闭，未发送"}
     try:
-        payload = card_json(prepare_card(result, key))
+        if gap_message is None:
+            card = prepare_card(result, key)
+        else:
+            card = {'config': {'wide_screen_mode': True},
+                    'header': {'title': {'tag': 'plain_text', 'content': '集合竞价数据缺口'},
+                               'template': 'blue'},
+                    'elements': [{'tag': 'div', 'text': {'tag': 'lark_md',
+                                 'content': gap_message + '\n' + MARKER + key}}]}
+            guard_card(card)
+        payload = card_json(card)
         with _delivery_lock(receipt_dir):
-            if receipt_exists(key, receipt_dir):
+            receipt = receipt_status(key, receipt_dir, result['target_date'])
+            if receipt == 'verified':
                 return {**record, 'status': 'skipped', 'reason': 'already-delivered',
-                        'detail': '私有回执已记录同一幂等键，未重发'}
+                        'detail': '私有回执已确认同日送达，未重发'}
             if any(key in _message_text(message) for message in fetch_messages(runner)):
                 return {**record, 'status': 'skipped', 'reason': 'already-delivered',
                         'detail': '服务端消息列表已存在同一幂等键，未重发'}
+            if receipt == 'pending':
+                return {**record, 'reason': 'send-unverified',
+                        'detail': '此前发送状态未知，回查未确认，禁止重发'}
             sendable, detail = _sendable_at(result, now)
             if not sendable:
                 return {**record, 'status': 'skipped', 'reason': 'past-deadline',
                         'detail': detail}
+            # Persist an uncertain attempt before sending; a crash must never permit a blind retry.
+            directory = Path(receipt_dir or RECEIPT_DIR)
+            try:
+                with open(directory / RECEIPT_FILE, 'a', encoding='utf-8') as handle:
+                    handle.write(json.dumps({'idempotency_key': key, 'target_date': result['target_date'],
+                                             'verified': False}) + '\n')
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except OSError as exc:
+                raise DeliveryError('receipt-unwritten', f'投递占位写入失败：{exc}') from exc
+            sendable, detail = _sendable_at(result, now)
+            if not sendable:
+                return {**record, 'status': 'skipped', 'reason': 'past-deadline', 'detail': detail}
             requested_at = now or _beijing_now()
             result['send_requested_at'] = requested_at.isoformat(timespec='seconds')
             envelope = _call([CLI, 'im', '+messages-send', '--as', 'bot', '--chat-id', GROUP_ID,

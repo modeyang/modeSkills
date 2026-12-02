@@ -417,7 +417,7 @@ class EngineUniverseTest(unittest.TestCase):
             failure = json.loads(result.stdout)
             self.assertEqual(failure['ok'], False)
             self.assertEqual(failure['code'], 'universe-unavailable')
-            self.assertIn('watchlist 缺失', failure['message'])
+            self.assertIn('观察池不可用', failure['message'])
             self.assertIn('watchlist 缺失', '；'.join(failure['gaps']))
             self.assertFalse((out / 'auction.json').exists(), 'no report may be invented')
             diagnostic = json.loads((out / 'diagnostic.json').read_text())
