@@ -144,7 +144,24 @@ def query_new_signals(db_path: Path, last_id: int = 0, lookback_hours: int = 12,
                 conn.commit()
             queue_join = f"JOIN {QUEUE_TABLE} q ON q.signal_id=fs.id"
             where = "q.status IN ('pending','retry','running') AND (? IS NULL OR fs.raw_event_id>?)"
-            order = "CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,q.updated_at,q.signal_id"
+            # 价值优先队列：pending 先于 retry；同档内按 新鲜度×独立作者共振×硬事件词×标的可抽取
+            # 排序（替代 FIFO），让稀缺评估预算先给期望价值最高的内容。权重为整数档，避免浮点噪声。
+            # SQLite 无 REGEXP，用 GLOB 实现（*词* 子串匹配）。
+            text_col = "COALESCE(np.canonical_text,'')"
+            resonance = ("(SELECT COUNT(DISTINCT r2.author_username) FROM fact_signals f2 "
+                         "JOIN raw_events r2 ON r2.id=f2.raw_event_id WHERE f2.event_key=fs.event_key)")
+            freshness = ("CASE WHEN julianday('now')-julianday(re.created_at)<=1 THEN 3 "
+                         "WHEN julianday('now')-julianday(re.created_at)<=3 THEN 2 "
+                         "WHEN julianday('now')-julianday(re.created_at)<=7 THEN 1 ELSE 0 END")
+            event_glob = " OR ".join(f"{text_col} GLOB '*{w}*'" for w in
+                                      ("产能", "订单", "业绩", "扩产", "量产", "中标", "收购", "获批", "公告"))
+            ticker_glob = " OR ".join(f"{text_col} GLOB '*{p}*'" for p in
+                                      ("[0-9][0-9][0-9][0-9][0-9][0-9]", "$[A-Z]"))
+            event_cue = f"CASE WHEN {event_glob} THEN 1 ELSE 0 END"
+            ticker_cue = f"CASE WHEN {ticker_glob} THEN 1 ELSE 0 END"
+            value_score = (f"({freshness})*4 + MIN({resonance},4)*3 + ({event_cue})*2 + ({ticker_cue})")
+            order = (f"CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,"
+                     f"{value_score} DESC,q.updated_at,q.signal_id")
             extra = "q.workflow_run_id,q.status AS queue_status"
             params = (boundary, boundary)
         else:
