@@ -35,7 +35,23 @@ DB_PATH = Path(os.environ.get("FINAGENT_DB_PATH", str(DEFAULT_DB_PATH))).expandu
 INVESTRAG_BASE = Path(
     os.environ.get("INVESTRAG_ROOT", str(Path.home() / "INVESTRAG"))
 ).expanduser()
-WORKFLOW_DIR = Path(os.environ.get("FINAGENT_WORKFLOW_DIR", str(Path.home() / ".hermes/skills/investment/investrag-workflow"))).expanduser()
+def _default_workflow_dir() -> Path:
+    """harness 库默认路径：环境变量 > 现行 skills 安装位 > 旧 hermes 位（兼容）。
+
+    2026-12-03：旧默认 ~/.hermes/... 已不存在，launchd 未设 FINAGENT_WORKFLOW_DIR，
+    导致 accepted 候选全部卡在 'installed INVESTRAG harness library unavailable'。
+    """
+    env = os.environ.get("FINAGENT_WORKFLOW_DIR")
+    if env:
+        return Path(env).expanduser()
+    for candidate in (Path.home() / ".agents/skills/investrag-workflow",
+                      Path.home() / ".hermes/skills/investment/investrag-workflow"):
+        if (candidate / "scripts/harness/orchestrator.py").is_file():
+            return candidate
+    return Path.home() / ".agents/skills/investrag-workflow"
+
+
+WORKFLOW_DIR = _default_workflow_dir()
 WORKFLOW_RUNNER = SCRIPT_DIR / "finagent-workflow-runner.py"
 WORKFLOW_DB = Path(os.environ.get("FINAGENT_WORKFLOW_DB", str(DEFAULT_WORKFLOW_DB_PATH))).expanduser()
 WORKFLOW_SOURCE_DIR = Path(
