@@ -1,0 +1,91 @@
+{
+  "ok": true,
+  "schema_version": "1",
+  "data": [
+    {
+      "id": "2128018710204190856",
+      "text": "12.02 周三 14:45 涨停预测（10 只），打码名单见图。\n\n代码中间两位打码，收盘后揭晓；近20日此时点模型均值31.3%，实际封板3.5%。\n\n#A股 模型实验，不构成投资建议。 https://t.co/nTgARncj16",
+      "author": {
+        "id": "2113822982288375808",
+        "name": "A股研究工作室",
+        "screenName": "YaoguRadar",
+        "profileImageUrl": "https://pbs.twimg.com/profile_images/2113857332035878913/gdZWc8N-_normal.jpg",
+        "verified": true,
+        "followers": 21,
+        "following": 14,
+        "viewerFollowing": false,
+        "viewerFollowedBy": false
+      },
+      "metrics": {
+        "likes": 0,
+        "retweets": 0,
+        "replies": 0,
+        "quotes": 0,
+        "views": 0,
+        "bookmarks": 0
+      },
+      "createdAt": "Wed Dec 02 06:49:31 +0000 2026",
+      "createdAtLocal": "2026-12-02 14:49",
+      "createdAtISO": "2026-12-02T06:49:31+00:00",
+      "media": [
+        {
+          "type": "photo",
+          "url": "https://pbs.twimg.com/media/HYg9onXbEAAvALt.jpg",
+          "width": 1600,
+          "height": 900,
+          "adultContent": false,
+          "graphicViolence": false,
+          "otherWarning": false
+        }
+      ],
+      "urls": [],
+      "isRetweet": false,
+      "retweetedBy": null,
+      "lang": "zh",
+      "score": null,
+      "isSubscriberOnly": false,
+      "isPromoted": false,
+      "possiblySensitive": false,
+      "conversationId": "2128018710204190856"
+    },
+    {
+      "id": "2128018514447626617",
+      "text": "@Tuo1uoluo 这账算得清么",
+      "author": {
+        "id": "2049574788134506496",
+        "name": "H.清风老弟儿（a股咨询版）",
+        "screenName": "qingfeng_notes",
+        "profileImageUrl": "https://pbs.twimg.com/profile_images/2126370143278415872/ykoSxWUb_normal.jpg",
+        "verified": true,
+        "followers": 1114,
+        "following": 987,
+        "viewerFollowing": false,
+        "viewerFollowedBy": false
+      },
+      "metrics": {
+        "likes": 0,
+        "retweets": 0,
+        "replies": 0,
+        "quotes": 0,
+        "views": 2,
+        "bookmarks": 0
+      },
+      "createdAt": "Wed Dec 02 06:48:45 +0000 2026",
+      "createdAtLocal": "2026-12-02 14:48",
+      "createdAtISO": "2026-12-02T06:48:45+00:00",
+      "media": [],
+      "urls": [],
+      "isRetweet": false,
+      "retweetedBy": null,
+      "lang": "zh",
+      "score": null,
+      "isSubscriberOnly": false,
+      "isPromoted": false,
+      "possiblySensitive": false,
+      "conversationId": "2127967338905719030",
+      "inReplyToStatusId": "2127967338905719030",
+      "inReplyToUserId": "2022664901932781568",
+      "inReplyToScreenName": "Tuo1uoluo"
+    }
+  ]
+}

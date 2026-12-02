@@ -41,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--x-backend",
         default=None,
-        choices=["auto", "bird", "opencli", "kaze"],
+        choices=["auto", "twittercli", "bird", "opencli", "kaze"],
         help="X fetch backend (default: env FINAGENT_X_BACKEND or auto)",
     )
     parser.add_argument(

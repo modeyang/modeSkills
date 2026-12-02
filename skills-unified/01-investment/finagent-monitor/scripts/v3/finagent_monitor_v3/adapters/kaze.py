@@ -27,7 +27,7 @@ def classify_error(error: object) -> str:
     return "unknown"
 
 
-async def _call_mcp(list_id: str, limit: int) -> dict[str, Any]:
+async def _call_mcp(command: str, args: dict[str, Any]) -> dict[str, Any]:
     binary = os.environ.get("FINAGENT_KAZE_MCP", str(Path.home() / "Library/Application Support/Kite/bin/kaze-mcp"))
     process = await asyncio.create_subprocess_exec(
         binary, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -62,8 +62,8 @@ async def _call_mcp(list_id: str, limit: int) -> dict[str, Any]:
             stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             await stdin.drain()
             return await request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-                "name": "site_run", "arguments": {"site": "twitter", "command": "list-tweets",
-                "args": {"list_id": list_id, "limit": limit}},
+                "name": "site_run", "arguments": {"site": "twitter", "command": command,
+                "args": args},
             }})
     finally:
         if process.returncode is None:
@@ -72,26 +72,57 @@ async def _call_mcp(list_id: str, limit: int) -> dict[str, Any]:
         await process.wait()
 
 
+def _call_site(command: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Run one `site_run twitter <command>` call and return its JSON content."""
+    result = asyncio.run(_call_mcp(command, args))
+    content = result.get("structuredContent")
+    if content is None:
+        entries = result.get("content", [])
+        try:
+            content = json.loads(entries[0]["text"]) if entries else None
+        except (json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
+            raise RuntimeError("invalid Kaze response") from exc
+    if result.get("isError") or not isinstance(content, dict) or content.get("ok") is False:
+        raise RuntimeError(str(content or "invalid Kaze response"))
+    return content
+
+
+def fetch_article(tweet_id: str) -> dict[str, object]:
+    """X Article (or long note) body via `site_run twitter article`.
+
+    Kaze returns `{ok: true, value: {title, author, content, url}}`; a tweet with
+    neither article nor note raises `empty_result` upstream.
+    """
+    content = _call_site("article", {"tweet_id": str(tweet_id)})
+    raw_value = content.get("value")
+    if not isinstance(raw_value, dict):
+        raw_value = content.get("data")
+    value: dict[str, Any] = raw_value if isinstance(raw_value, dict) else {}
+    title = str(value.get("title") or "")
+    if title == "(Note Tweet)":
+        title = ""
+    body = str(value.get("content") or value.get("markdown") or value.get("text") or "")
+    if not body.strip():
+        raise RuntimeError("empty article body")
+    return {
+        "title": title,
+        "content": body,
+        "body": body,
+        "url": str(value.get("url") or ""),
+    }
+
+
 def fetch_list(list_id: str, limit: int) -> list[dict[str, object]]:
     # shortcut: Kaze MCP truncates site_run payloads above 120k chars; cap at 80 and halve once if truncated.
     attempt_limit = min(max(limit, 1), 80)
     content: dict[str, Any] | None = None
     for _ in range(2):
-        result = asyncio.run(_call_mcp(list_id, attempt_limit))
-        content = result.get("structuredContent")
-        if content is None:
-            entries = result.get("content", [])
-            try:
-                content = json.loads(entries[0]["text"]) if entries else None
-            except (json.JSONDecodeError, KeyError, TypeError, IndexError) as exc:
-                raise RuntimeError("invalid Kaze response") from exc
-        if result.get("isError") or not isinstance(content, dict) or content.get("ok") is False:
-            raise RuntimeError(str(content or "invalid Kaze response"))
+        content = _call_site("list-tweets", {"list_id": list_id, "limit": attempt_limit})
         if content.get("truncated") and attempt_limit > 20:
             attempt_limit //= 2
             continue
         break
-    if not isinstance(content, dict):
+    if content is None:
         raise RuntimeError("invalid Kaze response")
     rows = content.get("rows")
     if rows is None and isinstance(content.get("data"), dict):

@@ -1,19 +1,62 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from ..utils import backend_health
+from . import twittercli as tc
 from . import x_runtime as xr
 from .base import FetchBatch
 from .kaze import CollectorError, classify_error, fetch_list
 
 
+def _capability_order(backend: str, capability: str) -> list[str]:
+    """Capability-first backend chain; explicit bird/opencli/kaze stay pinned."""
+    mode = (backend or xr.x_backend_mode()).strip().lower()
+    if mode in {"auto", "twittercli"}:
+        if capability == "timeline":
+            return ["opencli"]
+        return ["twittercli", "bird", "opencli"]
+    return [mode]
+
+
+def _collect(
+    fetchers: dict[str, Callable[[], list[dict[str, Any]]]],
+    *,
+    capability: str,
+    backend: str,
+    label: str,
+) -> list[dict[str, Any]]:
+    """Try each backend in capability order; one dead channel must not end the round."""
+    errors: list[str] = []
+    for name in _capability_order(backend, capability):
+        fetcher = fetchers.get(name)
+        if fetcher is None:
+            continue
+        try:
+            posts = fetcher()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{name}:{exc}")
+            backend_health.note_failure(name, exc)
+            continue
+        if not posts:
+            errors.append(f"{name}:empty_result")
+            backend_health.note_failure(name, "empty_result")
+            continue
+        backend_health.note_success(name)
+        for post in posts:
+            post.setdefault("via", name)
+        return posts
+    raise RuntimeError(f"{label}: all backends failed ({'; '.join(errors)})")
+
+
 @dataclass(slots=True)
 class XListAdapter:
-    """X List timeline — bird list-timeline with opencli fallback."""
+    """X List timeline — twitter-cli, then bird, then opencli."""
 
     list_id: str
     cookie_source: str = "chrome"
@@ -24,7 +67,6 @@ class XListAdapter:
     backend: str = "auto"
 
     def fetch(self, cursor: str | None, limit: int) -> FetchBatch:
-        posts: list[dict[str, object]] = []
         backend = (self.backend or xr.x_backend_mode()).lower()
         if backend in {"kaze", "opencli"}:
             try:
@@ -35,31 +77,27 @@ class XListAdapter:
                 if not posts:
                     raise CollectorError("empty_result: fetched=0")
                 for post in posts:
+                    post["via"] = backend
                     self._validate_post(post)
+                backend_health.note_success(backend)
                 return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
-            except CollectorError:
+            except CollectorError as exc:
+                backend_health.note_failure(backend, exc)
                 raise
             except Exception as exc:
+                backend_health.note_failure(backend, exc)
                 raise CollectorError(f"{classify_error(exc)}: {backend} collection failed") from exc
-        errors: list[str] = []
 
-        if backend in {"auto", "bird"}:
-            try:
-                posts = self._fetch_bird(limit)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"bird:{exc}")
-                if backend == "bird":
-                    raise
-                print(f"[WARN] x-list bird failed, falling back to opencli: {exc}", file=sys.stderr)
-
-        if not posts and backend in {"auto", "opencli"}:
-            try:
-                posts = self._fetch_opencli(limit)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"opencli:{exc}")
-                if not posts:
-                    raise RuntimeError("; ".join(errors) or str(exc)) from exc
-
+        posts = _collect(
+            {
+                "twittercli": lambda: self._fetch_twittercli(limit),
+                "bird": lambda: self._fetch_bird(limit),
+                "opencli": lambda: self._fetch_opencli(limit),
+            },
+            capability="list",
+            backend=backend,
+            label=f"x-list {self.list_id}",
+        )
         posts = xr.filter_posts_after_cursor(posts, cursor)
         return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
 
@@ -82,6 +120,9 @@ class XListAdapter:
                 parsedate_to_datetime(created)
             except (TypeError, ValueError, IndexError) as exc:
                 raise CollectorError("adapter_missing: invalid post date") from exc
+
+    def _fetch_twittercli(self, limit: int) -> list[dict[str, Any]]:
+        return [tc.normalize_post(row) for row in tc.fetch_list(self.list_id, limit)]
 
     def _fetch_bird(self, limit: int) -> list[dict[str, object]]:
         cmd = [
@@ -109,7 +150,7 @@ class XListAdapter:
 
 @dataclass(slots=True)
 class XSearchAdapter:
-    """Live keyword/topic search via bird search / opencli search."""
+    """Live keyword/topic search — twitter-cli, then bird, then opencli."""
 
     query: str
     cookie_source: str = "chrome"
@@ -126,29 +167,22 @@ class XSearchAdapter:
 
     def fetch(self, cursor: str | None, limit: int) -> FetchBatch:
         del limit
-        posts: list[dict[str, object]] = []
         backend = (self.backend or xr.x_backend_mode()).lower()
-        errors: list[str] = []
-
-        if backend in {"auto", "bird"}:
-            try:
-                posts = self._fetch_bird()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"bird:{exc}")
-                if backend == "bird":
-                    raise
-                print(f"[WARN] x-search bird failed, falling back to opencli: {exc}", file=sys.stderr)
-
-        if not posts and backend in {"auto", "opencli"}:
-            try:
-                posts = self._fetch_opencli()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"opencli:{exc}")
-                if not posts:
-                    raise RuntimeError("; ".join(errors) or str(exc)) from exc
-
+        posts = _collect(
+            {
+                "twittercli": self._fetch_twittercli,
+                "bird": self._fetch_bird,
+                "opencli": self._fetch_opencli,
+            },
+            capability="search",
+            backend=backend,
+            label=f"x-search {self.query}",
+        )
         posts = xr.filter_posts_after_cursor(posts, cursor)
         return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
+
+    def _fetch_twittercli(self) -> list[dict[str, Any]]:
+        return [tc.normalize_post(row) for row in tc.fetch_search(self.query, self.count)]
 
     def _fetch_bird(self) -> list[dict[str, object]]:
         cmd = [
@@ -217,34 +251,28 @@ class XAuthorAdapter:
         return self.username.lstrip("@").strip().lower()
 
     def fetch(self, cursor: str | None, limit: int) -> FetchBatch:
-        # `cursor` is a local high-water ID for observability only.  bird's
-        # --cursor is an opaque pagination token, so passing this ID would skip
-        # the exact historical posts that this recovery sync is meant to repair.
+        # `cursor` is a local high-water ID for observability only.  X pagination
+        # tokens are opaque, so passing this ID would skip the exact historical
+        # posts that this recovery sync is meant to repair.
         del cursor, limit
-        posts: list[dict[str, object]] = []
         backend = (self.backend or xr.x_backend_mode()).lower()
-        errors: list[str] = []
         user = self.username.lstrip("@")
-
-        if backend in {"auto", "bird"}:
-            try:
-                posts = self._fetch_bird(user)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"bird:{exc}")
-                if backend == "bird":
-                    raise
-                print(f"[WARN] x-authors bird failed, falling back to opencli: {exc}", file=sys.stderr)
-
-        if not posts and backend in {"auto", "opencli"}:
-            try:
-                posts = self._fetch_opencli(user)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"opencli:{exc}")
-                if not posts:
-                    raise RuntimeError("; ".join(errors) or str(exc)) from exc
-
+        posts = _collect(
+            {
+                "twittercli": lambda: self._fetch_twittercli(user),
+                "bird": lambda: self._fetch_bird(user),
+                "opencli": lambda: self._fetch_opencli(user),
+            },
+            capability="authors",
+            backend=backend,
+            label=f"x-authors {user}",
+        )
         posts = xr.filter_posts_within_lookback(posts, self.sync_lookback_hours)
         return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
+
+    def _fetch_twittercli(self, user: str) -> list[dict[str, Any]]:
+        rows = tc.fetch_search("", self.count, from_user=user)
+        return [tc.normalize_post(row) for row in rows]
 
     def _fetch_bird(self, user: str) -> list[dict[str, object]]:
         cmd = [
@@ -316,6 +344,8 @@ class XTimelineAdapter:
             ],
             timeout=120.0,
         )
+        for post in posts:
+            post.setdefault("via", "opencli")
         posts = xr.filter_posts_after_cursor(posts, cursor)
         return FetchBatch(source=self.name, posts=posts, next_cursor=xr.max_post_id(posts))
 

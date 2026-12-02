@@ -1,0 +1,78 @@
+{
+  "ok": true,
+  "schema_version": "1",
+  "data": [
+    {
+      "id": "2127710993858044238",
+      "text": "航天电器 半导体测试需求7-8亿，毛利率40-50%，客户长川、华峰等，目前主要配套数字测试机，后续也会拓展至存储芯片；近期头部CSP陆续审厂；\n\n中航光电&航天电器 均已开始小批批产，目前主要聚焦GPU Tray，预计累计交付千套左右，预计12月开始生产其他Tray，在持续扩产中，明年份额预期不变；\n\n华丰科技 截止Q3期末出货1w+套，10月单月1w套，11月预计1.5w，12月预计1.7w套，目前单Tray价值量2w左右，平均到单芯片7k+；",
+      "author": {
+        "id": "1761662813897101312",
+        "name": "livermoer",
+        "screenName": "livermoerR",
+        "profileImageUrl": "https://pbs.twimg.com/profile_images/2007636990393479168/exeoDCcg_normal.jpg",
+        "verified": true,
+        "followers": 12354,
+        "following": 386,
+        "viewerFollowing": true,
+        "viewerFollowedBy": false
+      },
+      "metrics": {
+        "likes": 9,
+        "retweets": 4,
+        "replies": 1,
+        "quotes": 0,
+        "views": 2360,
+        "bookmarks": 6
+      },
+      "createdAt": "Tue Dec 01 10:26:46 +0000 2026",
+      "createdAtLocal": "2026-12-01 18:26",
+      "createdAtISO": "2026-12-01T10:26:46+00:00",
+      "media": [],
+      "urls": [],
+      "isRetweet": false,
+      "retweetedBy": null,
+      "lang": "zh",
+      "score": null,
+      "isSubscriberOnly": false,
+      "isPromoted": false,
+      "possiblySensitive": false,
+      "conversationId": "2127710993858044238"
+    },
+    {
+      "id": "2127716162842812732",
+      "text": "强call重大预期差标的#通鼎互联 \n1、山东工厂复产600吨光棒产能近日已完全释放释放，四季度兑现业绩。\n2、公司是康宁 $GLW 在中国最重要战略合作伙伴，近期在推进几项重要事项。a、与康宁在泰国合作制作光棒， b、康宁全球拉丝代工 c、锁定了康宁2728两年的低价光棒。\n3、公司韶光特种光纤公司近期将投产，会邀请投资者参观。主做保偏和多芯\n\n业绩预测:27年  山东复产工厂按产权300吨，韶关年化400顿，康宁150吨。 保守贡献35亿利润，康宁代工贡献3亿利润。合计保守38亿。\n仅仅5pe",
+      "author": {
+        "id": "1761662813897101312",
+        "name": "livermoer",
+        "screenName": "livermoerR",
+        "profileImageUrl": "https://pbs.twimg.com/profile_images/2007636990393479168/exeoDCcg_normal.jpg",
+        "verified": true,
+        "followers": 12354,
+        "following": 386,
+        "viewerFollowing": true,
+        "viewerFollowedBy": false
+      },
+      "metrics": {
+        "likes": 5,
+        "retweets": 0,
+        "replies": 0,
+        "quotes": 0,
+        "views": 1624,
+        "bookmarks": 5
+      },
+      "createdAt": "Tue Dec 01 10:47:18 +0000 2026",
+      "createdAtLocal": "2026-12-01 18:47",
+      "createdAtISO": "2026-12-01T10:47:18+00:00",
+      "media": [],
+      "urls": [],
+      "isRetweet": false,
+      "retweetedBy": null,
+      "lang": "zh",
+      "score": null,
+      "isSubscriberOnly": false,
+      "isPromoted": false,
+      "possiblySensitive": false,
+      "conversationId": "2127716162842812732"
+    }
+  ]
+}

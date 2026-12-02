@@ -18,8 +18,8 @@ SOURCES="${FINAGENT_SOURCES:-bird}"
 BACKEND="${FINAGENT_X_BACKEND:-kaze}"
 
 case "$BACKEND" in
-  kaze|opencli) ;;
-  *) echo "invalid FINAGENT_X_BACKEND: use kaze or opencli" >&2; exit 2 ;;
+  twittercli|kaze|opencli) ;;
+  *) echo "invalid FINAGENT_X_BACKEND: use twittercli, kaze or opencli" >&2; exit 2 ;;
 esac
 case "$SOURCES" in
   bird|x-list|x_list) ;;
