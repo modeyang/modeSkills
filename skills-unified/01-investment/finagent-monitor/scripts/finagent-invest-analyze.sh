@@ -101,7 +101,7 @@ import json,sys
 d=json.load(sys.stdin)
 errors=d.get("errors") or []
 if errors:
-    sources=sorted({e.partition(":")[0] for e in errors if isinstance(e,str) and e.partition(":")[0] in {"kaze_bookmarks","echopai_reports"}})
+    sources=sorted({e.partition(":")[0] for e in errors if isinstance(e,str) and e.partition(":")[0] in {"bookmarks","kaze_bookmarks","echopai_reports"}})
     source_text=",".join(sources) or "unknown"
     print("errors={} sources={}".format(len(errors),source_text))
     raise SystemExit(2)

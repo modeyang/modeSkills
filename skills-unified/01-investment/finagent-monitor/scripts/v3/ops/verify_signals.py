@@ -125,6 +125,59 @@ def fetch_kaze_bookmarks(limit: int = 80, pages: int = 2) -> list[dict[str, Any]
     return rows[:limit]
 
 
+def fetch_twittercli_bookmarks(limit: int = 80, pages: int = 2) -> list[dict[str, Any]]:
+    """主通道：twitter-cli bookmarks（与采集主通道一致）；kaze 仅作兜底。
+
+    输出行形状对齐 import_bookmarks：id/author/text/created_at/links/url。
+    只读；失败抛异常由调用方降级兜底，不阻断核验流水线。
+    """
+    import subprocess
+
+    binary = os.environ.get("FINAGENT_TWITTER_CLI", str(Path.home() / ".local" / "bin" / "twitter"))
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    per_page = min(max(limit, 1), 80)
+    for _ in range(pages):
+        cmd = [binary, "bookmarks", "-n", str(per_page), "--json"]
+        if cursor:
+            cmd += ["--cursor", cursor]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError(f"twitter bookmarks exit={proc.returncode}: {(proc.stderr or '')[:200]}")
+        payload = _safe_json(proc.stdout, {})
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            raise RuntimeError("twitter bookmarks returned non-ok payload")
+        batch = payload.get("data") or []
+        for item in batch:
+            if not isinstance(item, dict):
+                continue
+            author = item.get("author") or {}
+            screen = str(author.get("screenName") or "").strip()
+            created = str(item.get("createdAtISO") or "").strip()
+            post_id = str(item.get("id") or "").strip()
+            if not post_id or not screen or not created:
+                continue
+            links = []
+            for media_item in item.get("media") or []:
+                if isinstance(media_item, dict) and isinstance(media_item.get("url"), str):
+                    links.append(media_item["url"])
+            entities = item.get("entities") or {}
+            for u in (entities.get("urls") or []):
+                if isinstance(u, dict):
+                    expanded = u.get("expandedUrl") or u.get("expanded_url") or u.get("url")
+                    if isinstance(expanded, str) and expanded.strip():
+                        links.append(expanded.strip())
+            rows.append({
+                "id": post_id, "author": screen, "text": str(item.get("text") or ""),
+                "created_at": created, "links": links,
+                "url": str(item.get("url") or f"https://x.com/{screen}/status/{post_id}"),
+            })
+        cursor = payload.get("nextCursor") or payload.get("cursor")
+        if not cursor or len(rows) >= limit:
+            break
+    return rows[:limit]
+
+
 def _load_echopai_config() -> tuple[str, dict[str, str]]:
     mcp_path = Path.home() / ".pi" / "agent" / "mcp.json"
     if not mcp_path.exists():
@@ -324,10 +377,17 @@ def main() -> int:
         if args.bookmarks_json:
             imported_bookmarks = import_bookmarks(conn, _load_json_rows(args.bookmarks_json))
         elif not args.skip_fetch:
+            # 能力路由对齐采集主通道：twitter-cli 主、kaze 兜底（kaze search 已实测不可用，
+            # bookmarks 也频发超时；两路都失败才记 error，不再让 kaze 单点拖死核验）。
             try:
-                imported_bookmarks = import_bookmarks(conn, fetch_kaze_bookmarks())
-            except Exception as exc:
-                errors.append(f"kaze_bookmarks: {type(exc).__name__}: {exc}")
+                imported_bookmarks = import_bookmarks(conn, fetch_twittercli_bookmarks())
+            except Exception as primary_exc:
+                try:
+                    imported_bookmarks = import_bookmarks(conn, fetch_kaze_bookmarks())
+                except Exception as fallback_exc:
+                    errors.append(
+                        f"bookmarks: twittercli {type(primary_exc).__name__}: {primary_exc}; "
+                        f"kaze {type(fallback_exc).__name__}: {fallback_exc}")
 
         if args.reports_json:
             imported_reports = import_reports(conn, _load_json_rows(args.reports_json))
