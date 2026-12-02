@@ -29,6 +29,7 @@ from .feedback.service import build_feedback_weights, load_feedback_weights, sav
 from .models import IngestionStats
 from .output.reports import render_eod, render_intraday, render_premarket
 from .storage import Repository
+from .utils import backend_health
 from .utils.text import short_text
 from .utils.time import utc_now_iso
 
@@ -81,6 +82,12 @@ class FinAgentPipeline:
 
     def close(self) -> None:
         self.repo.close()
+
+    def _wants_x_sources(self) -> bool:
+        return any(
+            name.strip().lower() == "bird" or is_x_source(name)
+            for name in self.config.source_names
+        )
 
     def _build_adapters(self) -> list[Any]:
         adapters: list[Any] = []
@@ -164,6 +171,8 @@ class FinAgentPipeline:
         return adapters
 
     def run(self, mode: str = "all", *, generate_reports: bool = True) -> PipelineResult:
+        if self._wants_x_sources():
+            backend_health.run_preflight()
         adapters = self._build_adapters()
         latest_run_summaries: list[dict[str, Any]] = []
         self.feedback_weights = self._compute_feedback_weights()

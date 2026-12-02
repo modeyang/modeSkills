@@ -367,7 +367,7 @@ def run_opencli_article(tweet_id: str, *, timeout: float = 90.0) -> dict[str, ob
 
 def x_backend_mode() -> str:
     mode = os.getenv("FINAGENT_X_BACKEND", "auto").strip().lower() or "auto"
-    if mode not in {"auto", "bird", "opencli"}:
+    if mode not in {"auto", "twittercli", "bird", "opencli", "kaze"}:
         return "auto"
     return mode
 

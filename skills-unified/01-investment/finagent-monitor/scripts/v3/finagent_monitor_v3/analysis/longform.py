@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from ..adapters import twittercli as tc
 from ..adapters import x_runtime as xr
 from ..models import NormalizedPost
 
@@ -47,8 +48,16 @@ def enrich_longform(
 
     # Article path first when marked as article
     if essay_kind == "article" or _payload_has_article(payload):
-        try:
-            article = xr.run_opencli_article(tweet_id, timeout=timeout_sec)
+        for backend_name, fetch_article in (
+            ("twittercli-article", lambda: tc.fetch_article(tweet_id, timeout=timeout_sec)),
+            ("opencli-article", lambda: xr.run_opencli_article(tweet_id, timeout=timeout_sec)),
+        ):
+            try:
+                article = fetch_article()
+            except Exception as exc:  # noqa: BLE001
+                result["error"] = f"article:{exc}"
+                print(f"[WARN] longform {backend_name} failed id={tweet_id}: {exc}", file=sys.stderr)
+                continue
             title = str(article.get("title") or "")
             body = str(article.get("content") or article.get("body") or article.get("text") or "")
             if body.strip():
@@ -58,14 +67,11 @@ def enrich_longform(
                         "essay_kind": "article",
                         "title": title,
                         "body": body.strip()[:MAX_BODY_CHARS],
-                        "backend": "opencli-article",
+                        "backend": backend_name,
                         "url": article.get("url") or "",
                     }
                 )
                 return result
-        except Exception as exc:  # noqa: BLE001
-            result["error"] = f"article:{exc}"
-            print(f"[WARN] longform article failed id={tweet_id}: {exc}", file=sys.stderr)
 
     # Thread expansion for thread / long_post / article-fallback
     try:

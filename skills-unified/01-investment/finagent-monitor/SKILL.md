@@ -2,7 +2,7 @@
 version: 3.1.0
 name: finagent-monitor
 description: >
-  投资消息中枢 Agent 底座：从 X/Twitter（bird + opencli）与 RSS/新闻 dump 采集
+  投资消息中枢 Agent 底座：从 X/Twitter（twitter-cli 主通道，bird/opencli 兜底）与 RSS/新闻 dump 采集
   及时消息(flash)、新闻(news)、小作文(essay)，完成富化/打分/分栏报告。
   Use when user says /finagent-monitor, FinAgent, X 投资消息, 小作文, 盘前/盘中/日终情报.
 ---
@@ -34,15 +34,22 @@ description: >
 
 | 能力 | 优先工具 | 降级 | 说明 |
 |------|---------|------|------|
-| List 时间线 | `bird list-timeline` | `opencli twitter list-tweets` | 默认 FinAgent List |
-| 关键词实时搜索 | `bird search` | `opencli twitter search --product live` | `x-search` |
-| 重点账号 | `bird user-tweets` | `opencli twitter tweets` | `x-authors`（逐博主回补） |
-| Following 时间线 | — | `opencli twitter timeline --type following` | 仅 opencli |
-| 线程展开 | `bird thread` | `opencli twitter thread` | 疑似小作文一律深取 |
-| X Article | — | `opencli twitter article` | 长文正文 |
+| List 时间线 | `twitter list <list_id> -n N --json` | `bird list-timeline` → `opencli twitter list-tweets` | 默认 FinAgent List |
+| 关键词实时搜索 | `twitter search "<q>" -t latest -n N --json` | `bird search` → `opencli twitter search --product live` | `x-search` |
+| 重点账号 | `twitter search --from <user> -n N --json` | `bird user-tweets` → `opencli twitter tweets` | `x-authors`（逐博主回补） |
+| Following 时间线 | — | `opencli twitter timeline --type following` | 仅 opencli（`twitter feed` 未接入） |
+| 线程展开 | `bird thread` | `opencli twitter thread` | 疑似小作文一律深取；X Article 走下一行 |
+| X Article | `twitter article <id> --json` | `opencli twitter article` | 长文正文 |
 | 批处理入库 | `scripts/finagent-monitor-v3.py` | — | fact-store 主链路 |
 | 单次拉帖 | `scripts/finagent-x-fetch.py` | — | Agent ad-hoc |
 | 内容审计/回填 | `scripts/v3/ops/content_audit.py` | — | 本地原始载荷重放，不重新抓 X |
+
+后端状态（2026-12-02 实测）：
+
+- **twitter-cli v0.9.0**（二进制名 `twitter`，`~/.local/bin/twitter`）为主通道：结构化 JSON、ISO 时间戳、支持高级过滤与 X Article、自带 `status`/`doctor` 自检。
+- **bird 0.8.0 已 deprecated**（无 X Article 能力），仅作兜底；`kaze` 的 search 实测不可用（`upstream_error: Timed out waiting for the X search page`），只保留 List 通道与 MCP 形态可用性。
+- 每轮开始打印一行 `PREFLIGHT twittercli=… bird=… kaze=…`；每条入库数据的 `raw_json.via` 记录实际命中通道（`twittercli`/`bird`/`opencli`/`kaze`）。
+- 后端失败日志按指数退避（30s→1m→2m→5m 封顶）并限制每小时最多一条，状态翻转（down→up / up→down）必写。
 
 **禁止**：opencli 写操作（post/like/follow 等）。本 skill 只读。
 
@@ -107,7 +114,7 @@ python3 scripts/finagent-monitor-v3.py --sources bird --mode premarket|intraday|
 |------|------|------|
 | `FINAGENT_SOURCES` | 源列表 | 调度默认 `x-list,x-search,x-authors,x-timeline` |
 | `FINAGENT_LIST_ID` | X List | FinAgent list `2002410599381393796` |
-| `FINAGENT_X_BACKEND` | `auto\|bird\|opencli` | `auto` |
+| `FINAGENT_X_BACKEND` | `auto\|twittercli\|bird\|opencli\|kaze` | `auto`（调度默认 `twittercli`） |
 | `FINAGENT_X_SEARCH_QUERIES` | 搜索词 CSV | 调度默认：`半导体设备,光模块,PCB,覆铜板,英伟达,台积电,AI算力` |
 | `FINAGENT_X_PRIORITY_AUTHORS` | 重点账号 CSV | 调度默认：`livermoerR,cnfinancewatch,Deelu179242,tiany221` |
 | `FINAGENT_X_AUTHOR_LIMIT` | 每位博主每轮最多拉取推文数 | `100` |
@@ -119,7 +126,9 @@ python3 scripts/finagent-monitor-v3.py --sources bird --mode premarket|intraday|
 | `FINAGENT_ENABLE_LONGFORM` | 小作文深取 | true |
 | `FINAGENT_LONGFORM_MAX_PER_RUN` | 每轮深取上限 | 调度默认 `15` |
 | `FINAGENT_OCR_LANGS` | Tesseract OCR 语言 | `chi_sim+eng` |
+| `FINAGENT_TWITTERCLI_BIN` | twitter-cli 二进制路径；缺失时明确报错并降级 bird | `$HOME/.local/bin/twitter` |
 | `FINAGENT_OPENCLI_BIN` / `FINAGENT_BIRD_BIN` | 二进制路径 | auto |
+| `FINAGENT_BACKEND_HEALTH_PATH` | 后端探活/失败降噪状态文件 | `$HOME/.finagent/state/x_backend_health.json` |
 | `FINAGENT_DB_PATH` | fact-store 数据库 | `$HOME/.finagent/finagent_monitor_v3.db` |
 | `FINAGENT_WORKFLOW_DB` | 研究工作流状态库 | `$HOME/.finagent/finagent_research_workflow.db` |
 | `FINAGENT_REPORT_DIR` | 报告目录（兼容 `FINAGENT_REPORTS_DIR`） | `$HOME/.finagent/reports/` |
@@ -202,7 +211,9 @@ scripts/finagent-x-fetch.py             # Agent 单次 X 拉帖
 scripts/finagent-monitor-v3-scheduler.sh
 scripts/v3/finagent_monitor_v3/
   adapters/x_runtime.py                 # bird/opencli 统一运行时
-  adapters/x_twitter.py                 # x-list/search/authors/timeline
+  adapters/twittercli.py                # twitter-cli 主通道（结构化 JSON → bird 契约）
+  adapters/x_twitter.py                 # x-list/search/authors/timeline + 能力路由
+  utils/backend_health.py               # PREFLIGHT 探活 + 失败降噪
   analysis/content_genre.py             # flash/news/essay
   analysis/longform.py                  # thread/article 深取
 scripts/v3/README.md
@@ -214,7 +225,7 @@ docs/ARCHITECTURE_V3.md
 1. **先分类再展开**：能判断 essay 的先深取，再总结；flash 不硬造长逻辑。
 2. **去噪优先**：政治/情绪/晒单/导流类内容不升格为投资信号。
 3. **证据链完整**：报告与对话都保留 X 链接；小作文保留 thread/article 状态。
-4. **失败可降级**：bird 失败切 opencli；深取失败仍保留原文 flash。
+4. **失败可降级**：按能力依次 twitter-cli → bird → opencli（Article 为 twitter-cli → opencli），单能力全失败不影响其余能力；深取失败仍保留原文 flash。
 5. **写库克制**：只有通过研究质量门的产业/公司研究才进入 INVESTRAG 来源处理；默认全量内容停在 fact-store。原始归档、来源全流程完成、正式知识升格不得混称。
 
 ## 核验档位与已知限制

@@ -17,7 +17,7 @@ mkdir -p "$LOG_DIR"
 # ---------------------------------------------------------------------------
 export FINAGENT_SOURCES="${FINAGENT_SOURCES:-x-list,x-search,x-authors,x-timeline}"
 export FINAGENT_LIST_ID="${FINAGENT_LIST_ID:-2002410599381393796}"
-export FINAGENT_X_BACKEND="${FINAGENT_X_BACKEND:-auto}"
+export FINAGENT_X_BACKEND="${FINAGENT_X_BACKEND:-twittercli}"
 export FINAGENT_X_TIMELINE="${FINAGENT_X_TIMELINE:-following}"
 export FINAGENT_X_PRIORITY_AUTHORS="${FINAGENT_X_PRIORITY_AUTHORS:-livermoerR,cnfinancewatch,Deelu179242,tiany221}"
 export FINAGENT_X_SEARCH_QUERIES="${FINAGENT_X_SEARCH_QUERIES:-半导体设备,光模块,PCB,覆铜板,英伟达,台积电,AI算力}"

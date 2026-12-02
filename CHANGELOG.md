@@ -1,5 +1,13 @@
 ## Unreleased
 
+### feat(finagent-monitor): X 主采集通道切换为 twitter-cli，补齐 preflight 与失败降噪
+
+- **需求**：bird 0.8.0 已 deprecated 且无 X Article 能力；kaze search 实测不可用；需要把 X 采集主通道换成 twitter-cli（`jackwener/twitter-cli` v0.9.0），bird/opencli 保留为兜底，并补 preflight 探活与失败日志降噪。
+- **实现**：新增 `adapters/twittercli.py`（`FINAGENT_TWITTERCLI_BIN`，默认 `~/.local/bin/twitter`；`twitter ... --json` 子进程调用；输出归一成 bird 契约：`author.screenName→author.username`、`createdAtISO→createdAt`、`media[].url→media_url`、`urls→entities.urls`、`id→source_post_id`；`nextCursor` 仅在单次调用内分页，管道游标仍是 ID 水位线）。`x_twitter.py` 改为按能力路由：search/list/authors `twittercli→bird→opencli`（`auto`/`twittercli` 同链），Article `twittercli→opencli`；`utils/backend_health.py` 提供每轮 `PREFLIGHT twittercli=… bird=… kaze=…` 一行、失败按 30s→1m→2m→5m 退避且每小时最多一条、状态翻转必写；每条入库数据 `raw_json.via` 记录命中通道。
+- **验证**：新增 `test_twittercli_adapter.py` 12 项（用真实样本 fixtures 断言字段映射、分页、三类错误、降级与降噪）。真实跑两轮（隔离库）：`FINAGENT_X_BACKEND=twittercli` → `PREFLIGHT twittercli=ok bird=ok kaze=ok`，x-list `fetched=200 inserted=200 signals=200`、x-search `fetched=10 inserted=10 signals=10`，`raw_json.via` 全为 `twittercli`；把二进制指到不存在路径 → `PREFLIGHT twittercli=down bird=ok kaze=ok`，x-list/x-search 全部 `via=bird` 且 run 成功（降级不中断）。连续 3 次制造 twittercli 失败只写 1 条 WARN（streak=3）。`lock check` 通过；v3 测试 112 项仅 3 项 `test_prefilter_gate` 失败，均为 `created_at` 硬编码 2026-11-28 与 `--days 2` 的时间窗过期，本次未触碰该文件。
+- **限制**：pipeline 目前没有 bookmarks/news 源（库内无对应 adapter），其路由未接线；kaze 无 Article 能力（`kaze.py` 仅暴露 list），Article 降级实际落到 opencli 而非任务描述中的 kaze；kaze 探针只做「launcher 存在且未关闭」的文件级判断，真正调用会拉起 Electron 应用；`twitter feed` 未接入 timeline。
+- **交付**：`skills-unified/01-investment/finagent-monitor/scripts/v3/finagent_monitor_v3/adapters/twittercli.py`、`adapters/x_twitter.py`、`adapters/x_runtime.py`、`utils/backend_health.py`、`config.py`、`pipeline.py`、`analysis/longform.py`、`scripts/finagent-monitor-v3.py`、`scripts/finagent-monitor-v3-scheduler.sh`、`scripts/ops/finagent-monitor-v3-ingest-only.sh`、`references/com.nexalpha.finagent-monitor.v3.plist`、`scripts/v3/tests/test_twittercli_adapter.py`（+fixtures）、`SKILL.md`、`control-plane/skills.lock.json`。
+
 ### feat(finagent-monitor): analyze 前置 System One 预筛（定时采集+判断筛选成链）
 
 - **需求**：把「定时采集」与「判断筛选」串成自动工作流——每次 analyze 之前先用 System One 压缩近 N 天 pending，避免把 commentary/noise 送去评估。

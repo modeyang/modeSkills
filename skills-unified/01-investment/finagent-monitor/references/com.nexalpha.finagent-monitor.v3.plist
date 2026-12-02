@@ -26,7 +26,7 @@
 		<key>FINAGENT_LIST_ID</key>
 		<string>2002410599381393796</string>
 		<key>FINAGENT_X_BACKEND</key>
-		<string>auto</string>
+		<string>twittercli</string>
 		<key>FINAGENT_X_TIMELINE</key>
 		<string>following</string>
 		<key>FINAGENT_X_PRIORITY_AUTHORS</key>
