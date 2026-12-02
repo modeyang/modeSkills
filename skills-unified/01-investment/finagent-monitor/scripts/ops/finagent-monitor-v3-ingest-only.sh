@@ -15,7 +15,7 @@ LOG_DIR="$FINAGENT_LOG_DIR"
 LOG_FILE="$LOG_DIR/finagent-monitor-v3-ingest.log"
 
 SOURCES="${FINAGENT_SOURCES:-bird}"
-BACKEND="${FINAGENT_X_BACKEND:-kaze}"
+BACKEND="${FINAGENT_X_BACKEND:-twittercli}"
 
 case "$BACKEND" in
   twittercli|kaze|opencli) ;;
