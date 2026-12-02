@@ -13,9 +13,12 @@ V3_DIR = Path(__file__).resolve().parents[1]
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
+from finagent_monitor_v3.adapters import kaze  # noqa: E402
 from finagent_monitor_v3.adapters import twittercli as tc  # noqa: E402
 from finagent_monitor_v3.adapters.x_twitter import _capability_order, _collect  # noqa: E402
+from finagent_monitor_v3.analysis import longform  # noqa: E402
 from finagent_monitor_v3.analysis.extractors import extract_links, extract_media  # noqa: E402
+from finagent_monitor_v3.models import NormalizedPost  # noqa: E402
 from finagent_monitor_v3.utils import backend_health  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "twittercli"
@@ -193,6 +196,98 @@ class BackendHealthDampeningTest(unittest.TestCase):
         backend_health.note("bird", False, path=self.path, now=self.now)
         later = self.now + timedelta(hours=1, minutes=1)
         self.assertTrue(backend_health.note("bird", False, path=self.path, now=later))
+
+
+class KazeArticleTest(unittest.TestCase):
+    """`site_run twitter article` returns {ok, value:{title, content, url}} in content[0].text."""
+
+    def _mcp_result(self, payload: dict[str, object]) -> dict[str, object]:
+        return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+
+    def test_parses_article_envelope(self) -> None:
+        payload = {
+            "ok": True,
+            "value": {
+                "title": "长文标题",
+                "author": "alpha",
+                "content": "正文第一段\n\n正文第二段",
+                "url": "https://x.com/alpha/status/42",
+            },
+        }
+
+        async def fake_call(command: str, args: dict[str, object]) -> dict[str, object]:
+            self.assertEqual(command, "article")
+            self.assertEqual(args, {"tweet_id": "42"})
+            return self._mcp_result(payload)
+
+        with mock.patch.object(kaze, "_call_mcp", fake_call):
+            article = kaze.fetch_article("42")
+        self.assertEqual(article["title"], "长文标题")
+        self.assertIn("正文第一段", str(article["content"]))
+        self.assertEqual(article["url"], "https://x.com/alpha/status/42")
+
+    def test_note_tweet_drops_placeholder_title(self) -> None:
+        payload = {"ok": True, "value": {"title": "(Note Tweet)", "content": "长注正文", "url": "u"}}
+
+        async def fake_call(_command: str, _args: dict[str, object]) -> dict[str, object]:
+            return self._mcp_result(payload)
+
+        with mock.patch.object(kaze, "_call_mcp", fake_call):
+            article = kaze.fetch_article("42")
+        self.assertEqual(article["title"], "")
+
+    def test_empty_result_raises(self) -> None:
+        payload = {"ok": False, "error": {"code": "empty_result", "message": "Article not found"}}
+
+        async def fake_call(_command: str, _args: dict[str, object]) -> dict[str, object]:
+            return self._mcp_result(payload)
+
+        with (
+            mock.patch.object(kaze, "_call_mcp", fake_call),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            kaze.fetch_article("42")
+        self.assertIn("empty_result", str(ctx.exception))
+
+
+class ArticleChainTest(unittest.TestCase):
+    def _post(self) -> NormalizedPost:
+        return NormalizedPost(
+            raw_event_id=1,
+            source="x-list",
+            source_post_id="42",
+            created_at="2026-12-02T00:00:00+00:00",
+            text="原文短句",
+            canonical_text="原文短句",
+            normalized_text_hash="h",
+        )
+
+    def test_kaze_article_is_used_when_twittercli_fails(self) -> None:
+        body = {"title": "T", "content": "kaze 长文正文" * 3, "url": "u"}
+        with (
+            mock.patch.object(longform.tc, "fetch_article", side_effect=RuntimeError("no article")),
+            mock.patch.object(longform, "fetch_kaze_article", return_value=body),
+        ):
+            result = longform.enrich_longform(
+                self._post(),
+                genre_info={"essay_kind": "article", "should_longform": True},
+            )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["backend"], "kaze-article")
+
+    def test_opencli_article_is_last_resort(self) -> None:
+        body = {"title": "T", "content": "opencli 长文正文" * 3, "url": "u"}
+        with (
+            mock.patch.object(longform.tc, "fetch_article", side_effect=RuntimeError("no article")),
+            mock.patch.object(longform, "fetch_kaze_article", side_effect=RuntimeError("empty_result")),
+            mock.patch.object(longform.xr, "run_opencli_article", return_value=body),
+        ):
+            result = longform.enrich_longform(
+                self._post(),
+                genre_info={"essay_kind": "article", "should_longform": True},
+            )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["backend"], "opencli-article")
 
 
 if __name__ == "__main__":

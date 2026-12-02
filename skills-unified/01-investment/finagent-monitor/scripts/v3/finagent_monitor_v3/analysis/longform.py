@@ -5,6 +5,7 @@ from typing import Any
 
 from ..adapters import twittercli as tc
 from ..adapters import x_runtime as xr
+from ..adapters.kaze import fetch_article as fetch_kaze_article
 from ..models import NormalizedPost
 
 
@@ -50,6 +51,7 @@ def enrich_longform(
     if essay_kind == "article" or _payload_has_article(payload):
         for backend_name, fetch_article in (
             ("twittercli-article", lambda: tc.fetch_article(tweet_id, timeout=timeout_sec)),
+            ("kaze-article", lambda: fetch_kaze_article(tweet_id)),
             ("opencli-article", lambda: xr.run_opencli_article(tweet_id, timeout=timeout_sec)),
         ):
             try:

@@ -50,6 +50,14 @@ description: >
 - **bird 0.8.0 已 deprecated**（无 X Article 能力），仅作兜底；`kaze` 的 search 实测不可用（`upstream_error: Timed out waiting for the X search page`），只保留 List 通道与 MCP 形态可用性。
 - 每轮开始打印一行 `PREFLIGHT twittercli=… bird=… kaze=…`；每条入库数据的 `raw_json.via` 记录实际命中通道（`twittercli`/`bird`/`opencli`/`kaze`）。
 - 后端失败日志按指数退避（30s→1m→2m→5m 封顶）并限制每小时最多一条，状态翻转（down→up / up→down）必写。
+- X Article 链路为 `twitter-cli article` → kaze `site_run twitter article` → `opencli twitter article`；kaze 对纯长注（note_tweet）返回的 `(Note Tweet)` 标题会被置空。
+
+### 已知限制（采集通道）
+
+- **bookmarks / news 未接线**：pipeline 没有 bookmarks/news source adapter，`twitter bookmarks`、`twitter news` 只能作 ad-hoc 工具，不参与入库路由。
+- **kaze 探针是文件级判断**：只检查 launcher 存在且未被 `external-agents/off` 关闭，不做真实 MCP 调用（会拉起 Electron 应用）。因此 `PREFLIGHT kaze=ok` 只代表「可用形态存在」，不代表 search 可用（实测 `upstream_error: Timed out waiting for the X search page`）。
+- **`twitter feed` 未接入**：Following 时间线仍只有 `opencli twitter timeline`，twitter-cli 的 home timeline 未接线。
+- **收藏/热榜无路由**：能力路由只覆盖 list/search/authors/article 四类，收藏与热榜在库内无消费方。
 
 **禁止**：opencli 写操作（post/like/follow 等）。本 skill 只读。
 
