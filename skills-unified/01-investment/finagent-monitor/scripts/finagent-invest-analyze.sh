@@ -68,7 +68,8 @@ import subprocess
 import sys
 
 process = subprocess.Popen(
-    [sys.executable, sys.argv[1], "--db", os.environ["FINAGENT_DB_PATH"]],
+    [sys.executable, sys.argv[1], "--db", os.environ["FINAGENT_DB_PATH"],
+     "--limit", os.environ.get("FINAGENT_VERIFY_LIMIT", "100")],
     start_new_session=True,
 )
 try:
