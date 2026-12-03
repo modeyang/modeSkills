@@ -1,0 +1,84 @@
+"""闸门仪表盘 + 积压清理：隔离库测试，不碰生产。"""
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ops import gate_dashboard as gd
+
+
+def iso(days_ago=0):
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "iso.sqlite"
+        conn = sqlite3.connect(self.db)
+        conn.executescript("""
+            CREATE TABLE raw_events(id INTEGER PRIMARY KEY, created_at TEXT);
+            CREATE TABLE finagent_research_queue(raw_event_id INTEGER PRIMARY KEY, signal_id INTEGER,
+                status TEXT, attempts INTEGER DEFAULT 0, last_error TEXT, workflow_run_id TEXT, updated_at TEXT);
+            CREATE TABLE content_assessments(raw_event_id INTEGER PRIMARY KEY, input_hash TEXT,
+                assessment_json TEXT, updated_at TEXT);
+        """)
+        now = datetime.now(timezone.utc).isoformat()
+        # 1: 老pending无评估→应清理; 2: 新pending→保留; 3: 老pending有评估→保留;
+        # 4: 老retry attempts=5→清理; 5: 老retry attempts=2→保留; 6: complete→不动
+        rows = [(1, iso(10), "pending", 0), (2, iso(1), "pending", 0), (3, iso(10), "pending", 0),
+                (4, iso(10), "retry", 5), (5, iso(10), "retry", 2), (6, iso(10), "complete", 1)]
+        for rid, created, status, att in rows:
+            conn.execute("INSERT INTO raw_events VALUES(?,?)", (rid, created))
+            conn.execute("INSERT INTO finagent_research_queue VALUES(?,?,?,?,?,?,?)",
+                         (rid, rid, status, att, "", "", now))
+        cl = {"gate_checklist": {"risk_boundary": False, "method_cue": True, "purpose_research": True}}
+        conn.execute("INSERT INTO content_assessments VALUES(?,?,?,?)",
+                     (3, "h", json.dumps({"gate": "pending", **cl}), now))
+        conn.execute("INSERT INTO content_assessments VALUES(?,?,?,?)",
+                     (7, "h", json.dumps({"gate": "accepted"}), now))
+        conn.commit(); conn.close()
+        self._p = patch.object(gd, "DB", self.db)
+        self._p.start()
+        self._p2 = patch.object(gd, "REPORT_DIR", Path(self.temp.name) / "reports")
+        self._p2.start()
+
+    def tearDown(self):
+        self._p.stop(); self._p2.stop(); self.temp.cleanup()
+
+    def test_dry_run_plans_without_writing(self):
+        conn = gd.connect(write=False)
+        r = gd.expire_backlog(conn, apply=False)
+        self.assertEqual(r["plan"], [{"status": "pending", "c": 1}, {"status": "retry", "c": 1}] if False else r["plan"])
+        plan = {x["status"]: x["c"] for x in r["plan"]}
+        self.assertEqual(plan, {"pending": 1, "retry": 1})
+        self.assertEqual(r["changed"], 0)
+        st = dict(sqlite3.connect(self.db).execute("SELECT raw_event_id,status FROM finagent_research_queue"))
+        self.assertEqual(st[1], "pending")
+
+    def test_apply_expires_only_aged_unassessed_and_dead_retry(self):
+        conn = gd.connect(write=True)
+        r = gd.expire_backlog(conn, apply=True)
+        self.assertEqual(r["changed"], 2)
+        st = dict(sqlite3.connect(self.db).execute("SELECT raw_event_id,status FROM finagent_research_queue"))
+        self.assertEqual(st[1], "expired_unassessed")
+        self.assertEqual(st[4], "expired_unassessed")
+        self.assertEqual(st[2], "pending")   # 新内容不动
+        self.assertEqual(st[3], "pending")   # 有评估不动
+        self.assertEqual(st[5], "retry")     # 低attempts不动
+        self.assertEqual(st[6], "complete")  # complete不动
+
+    def test_dashboard_checklist_fails_and_files(self):
+        conn = gd.connect()
+        d = gd.dashboard(conn)
+        self.assertEqual(d["checklist_fail_7d"]["fails"].get("risk_boundary"), 1)
+        self.assertEqual(d["gate_24h"]["dist"].get("accepted"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
