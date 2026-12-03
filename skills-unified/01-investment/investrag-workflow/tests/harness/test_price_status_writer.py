@@ -212,3 +212,92 @@ class FailClosedPersistenceTests(unittest.TestCase):
         self.mod._persist_fail_closed_gray(self.sig)
         self.assertEqual(self.sig.read_text().count("price_status:"), 1)
         self.assertIn("price_status: reacting", self.sig.read_text())
+
+
+class TargetParsingTests(unittest.TestCase):
+    """master缺陷①：flow/block/dict梯队三种写法都要解析出标的。"""
+    def test_flow_and_block_parse_same_targets(self):
+        flow = """---
+date: 2026-12-02
+signal_targets:
+- {code: 688072.SH, name: 拓荆科技, thesis: t}
+- {code: 301308.SZ, name: x, thesis: t}
+---
+body"""
+        block = """---
+date: 2026-12-02
+signal_targets:
+- code: '688072'
+  name: 拓荆科技
+- code: '301308'
+  name: x
+---
+body"""
+        self.assertEqual(psw.parse_targets(flow), [("688072","SH"),("301308","SZ")])
+        self.assertEqual(psw.parse_targets(block), [("688072","SH"),("301308","SZ")])
+
+    def test_dict_tier_style_codes_extracted(self):
+        text = """---
+date: 2026-12-02
+signal_targets:
+  第一梯队:
+  - 002851_麦格米特 (配合英伟达)
+  - 300870_欧陆通
+  第二梯队:
+  - 鼎龙股份 (300054)
+---
+body"""
+        got = psw.parse_targets(text)
+        self.assertIn(("002851","SZ"), got)
+        self.assertIn(("300870","SZ"), got)
+        self.assertIn(("300054","SZ"), got)
+
+    def test_broken_yaml_falls_back_to_regex(self):
+        text = """---
+date: 2026-12-02
+signal_targets:
+- {code: 688072.SH, name: [broken
+---
+body"""
+        self.assertIn(("688072","SH"), psw.parse_targets(text))
+
+    def test_suffix_inference(self):
+        self.assertEqual(psw._suffix_for("600186"), "SH")
+        self.assertEqual(psw._suffix_for("688072"), "SH")
+        self.assertEqual(psw._suffix_for("002371"), "SZ")
+        self.assertEqual(psw._suffix_for("300843"), "SZ")
+        self.assertEqual(psw._suffix_for("920045"), "BJ")
+
+
+class IntradayClosedBarTests(unittest.TestCase):
+    """master缺陷②（方案A）：盘中不用未收盘bar；当日信号未收盘→gray。"""
+    def test_intraday_today_bar_skipped(self):
+        ks = k(10.1, 400, date="2026-12-03")  # 当日部分量：量比0.4
+        m = psw._metrics_for_date(ks, "2026-12-03", today="2026-12-03", now_hm=(11, 21))
+        # 回退到12-02（close 10, vol 1000）→ chg 0%, 量比1.0
+        self.assertIsNotNone(m)
+        chg, vr, v20, _ = m
+        self.assertAlmostEqual(chg, 0.0, places=3)
+        self.assertAlmostEqual(vr, 1.0, places=3)
+
+    def test_after_close_today_bar_used(self):
+        ks = k(12.0, 2500, date="2026-12-03")
+        m = psw._metrics_for_date(ks, "2026-12-03", today="2026-12-03", now_hm=(15, 45))
+        chg, vr, _, _ = m
+        self.assertAlmostEqual(chg, 20.0, places=3)
+        self.assertAlmostEqual(vr, 2.5, places=3)
+
+    def test_today_signal_intraday_is_gray_not_unreacted(self):
+        from datetime import datetime
+        text = SIG.format(code="300843").replace("date: 2026-12-02", "date: 2026-12-03")
+        # 盘中即使量价看似平静也不得判 unreacted
+        v = psw.classify_signal(text, fetch=lambda c: k(10.1, 400, date="2026-12-03"),
+                                now=datetime(2026, 12, 3, 11, 21))
+        self.assertEqual(v, "gray")
+
+    def test_historical_signal_unaffected(self):
+        from datetime import datetime
+        v = psw.classify_signal(SIG.format(code="300843"),
+                                fetch=lambda c: k(10.05, 900),
+                                now=datetime(2026, 12, 3, 11, 21))
+        self.assertEqual(v, "unreacted")  # 历史信号用已收盘bar，盘中跑也正确
