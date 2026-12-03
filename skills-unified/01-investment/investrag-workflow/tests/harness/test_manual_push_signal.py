@@ -26,9 +26,12 @@ def fixed_now(now=None):
     return FIXED
 
 
-def signal_text(tier="B+", status=None, kind="signal", source="x.com/a/status/1"):
-    lines = ["---", f"type: {kind}", "title: 手工测试信号", "signal_id: manual-signal",
-             "date: 2026-12-02"]
+def signal_text(tier: str | None = "B+", status=None, kind: str | None = "signal",
+                source="x.com/a/status/1"):
+    lines = ["---"]
+    if kind is not None:
+        lines.append(f"type: {kind}")
+    lines += ["title: 手工测试信号", "signal_id: manual-signal", "date: 2026-12-02"]
     if tier is not None:
         lines.append(f"signal_tier: {tier}")
     if status is not None:
@@ -36,6 +39,32 @@ def signal_text(tier="B+", status=None, kind="signal", source="x.com/a/status/1"
     lines += ["sources:", f"- {source}", "signal_targets:", "- {code: 600519.SH, name: 测试}",
               "pushed: false", "---", "正文"]
     return "\n".join(lines) + "\n"
+
+
+def real_signal_text():
+    """按真实 KB Signal 形态（无 type、rating/signal_tier、companies fallback）。"""
+    return """---
+expiry: '2026-12-31'
+knowledge_refs:
+- theme_液冷散热产业链
+pushed: false
+rating: B+
+signal_push_allowed: true
+signal_tier: B+
+source: 微信图片
+sources:
+- x.com/real/status/1
+status: active
+tags:
+- AI算力
+companies:
+- 600519_贵州茅台
+title: 真实形态Signal
+sectors: [AI算力]
+p2_classification: signal
+---
+正文
+"""
 
 
 def kline(close=10.1, volume=1000):
@@ -178,18 +207,44 @@ class PathAndTypeTests(ManualSignalFixture):
         self.assertEqual(rc, 2)
         self.assertIn("not found", out["reason"])
 
-    def test_non_signal_frontmatter_rejected(self):
-        for kind in ("投资信号", "chain_signal", "readme"):
+    def test_known_non_signal_types_rejected(self):
+        for kind in ("readme", "committee_analysis"):
             path = self.write(signal_text(kind=kind))
             rc, out, _ = self.call(str(path), "--dry-run", klines=unreacted(), channel=no_send)
             self.assertEqual(rc, 2, kind)
-            self.assertIn("type: signal", out["reason"])
+            self.assertIn("is not a signal", out["reason"])
+
+    def test_signal_like_types_and_missing_type_accepted(self):
+        for kind in (None, "signal", '"signal"', "投资信号", "chain_signal"):
+            self.write(signal_text(kind=kind))
+            rc, out, _ = self.call("--dry-run", klines=unreacted(), channel=no_send)
+            self.assertEqual(rc, 0, kind)
+            self.assertTrue(out["dry_run"])
+
+    def test_missing_rating_is_input_error(self):
+        self.write(signal_text(tier=None))
+        rc, out, err = self.call("--dry-run", klines=unreacted(), channel=no_send)
+        self.assertEqual(rc, 2)
+        self.assertIn("missing rating", out["reason"])
+        self.assertIn("input error", err)
+        self.assertEqual(self.rows(), [])
 
     def test_missing_frontmatter_rejected(self):
         path = self.write("正文没有 frontmatter\n")
         rc, out, _ = self.call(str(path), "--dry-run", channel=no_send)
         self.assertEqual(rc, 2)
-        self.assertIn("type: signal", out["reason"])
+        self.assertIn("no frontmatter", out["reason"])
+
+    def test_real_signal_shape_dry_run_is_byte_identical(self):
+        path = self.write(real_signal_text())
+        before = path.read_bytes()
+        rc, out, _ = self.call("--dry-run", klines=unreacted(), channel=no_send)
+        self.assertEqual((rc, out["pushed"]), (0, False))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(pg.pending_path(path).exists())
+        row = self.row(out["decision_id"])
+        self.assertEqual(row["signal_file"], "03_memory/signals/2026-12-02_manual_signal.md")
+        self.assertEqual(row["tier"], "B+")
 
     def test_quoted_signal_type_and_relative_path_accepted(self):
         self.write(signal_text(kind='"signal"'))
@@ -242,6 +297,7 @@ class AdmissionAndBusinessTests(ManualSignalFixture):
 
         first = self.call(klines=unreacted(), channel=channel)
         self.assertEqual((first[0], first[1]["pushed"]), (0, True))
+        self.assertEqual((first[1]["shadow_verdict"], first[1]["final_verdict"]), ("allow", "allow"))
         self.assertIn("pushed: true", path.read_text(encoding="utf-8"))
         second = self.call(klines=unreacted(), channel=channel)
         self.assertEqual((second[0], second[1]["pushed"]), (0, False))
@@ -321,6 +377,7 @@ class DryRunTests(ManualSignalFixture):
         rc, out, _ = self.call("--dry-run", klines=deferred(), channel=no_send, config=config)
         self.assertEqual((rc, out["dry_run"], out["pushed"]), (0, True, False))
         self.assertEqual(out["verdict"], "defer")
+        self.assertEqual((out["shadow_verdict"], out["final_verdict"]), ("defer", "allow"))
         self.assertEqual(path.read_bytes(), before)
         self.assertFalse(pg.pending_path(path).exists())
         self.assertEqual(config.read_bytes(), config_bytes)
@@ -351,6 +408,7 @@ class DryRunTests(ManualSignalFixture):
         broken.write_text("{broken", encoding="utf-8")
         rc, out, _ = self.call(klines=None, channel=no_send, config=broken)
         self.assertEqual((rc, out["verdict"], out["pushed"]), (1, "defer", False))
+        self.assertEqual((out["shadow_verdict"], out["final_verdict"]), ("defer", "defer"))
         text = path.read_text(encoding="utf-8")
         self.assertIn("price_status: gray", text)
         self.assertIn("price_status_source: fail_closed", text)

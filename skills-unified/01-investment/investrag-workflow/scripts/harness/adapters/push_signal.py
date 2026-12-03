@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """手建正式 Signal 门禁入口。
 
-只接受 KB 正式 signals 目录（``03_memory/signals``）顶层的现存 Markdown，且 frontmatter
-必须声明 ``type: signal``；``_archive`` / ``_machine`` 等子目录、链接逃逸和非正式类型一律拒绝。
+只接受 KB 正式 signals 目录（``03_memory/signals``）顶层的现存 Markdown；``_archive`` /
+``_machine`` 等子目录与链接逃逸一律拒绝。frontmatter 可以没有 ``type``，或写 ``type: signal`` /
+``type: 投资信号``；只显式拒绝 ``readme`` / ``committee_analysis`` 等已知非信号类型。评级
+是否存在沿用 pusher 的 ``signal_tier > rating > grade`` 解析（``build_signal_context``），缺失
+直接 input_error；B/C/D 仍交给门禁否决。
+
 入口在 runtime 下建独占临时 run 目录、写入 step5_signal.json（artifacts 存 KB 相对路径），
 再调用现行 ``feishu_signal_pusher``，复用其评级准入、锁内重读和持久化语义。
 
@@ -10,9 +14,11 @@
 审计，不改 frontmatter、不写 sidecar/step6、零外发。干跑不获取 Signal 锁，因此不与正式推送
 串行化；并发干跑出现重复审计行属于预期（审计按本次唯一 run_id 定位）。
 
-退出码：业务 veto/defer/skip 默认 0；输入/配置/执行/审计错误非零；``--require-push`` 未真正
-发送则非零。``send_failed:*`` 视为明确未送达，可重跑；飞书已受理但 pushed 写回失败、或拿不到
-pusher 结构化结果时，标记 manual_verify，入口不会自动重发。
+输出区分两层结果：``shadow_verdict`` 是门禁的业务判定（干跑时即影子结果），``final_verdict``
+是本次实际生效动作，``pushed`` 才是真实外发结果。退出码：业务 veto/defer/skip 默认 0；输入/
+配置/执行/审计错误非零；``--require-push`` 未真正发送则非零。``send_failed:*`` 视为明确未
+送达，可重跑；飞书已受理但 pushed 写回失败、或拿不到 pusher 结构化结果时，标记 manual_verify，
+入口不会自动重发。
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ import feishu_signal_pusher as pusher
 import push_gate as pg
 
 SIGNALS_REL = Path("03_memory/signals")
+# 只拦已知非信号类型；无 type、signal、投资信号、chain_signal 等历史写法均放行。
+NON_SIGNAL_TYPES = {"readme", "committee_analysis"}
 _FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", re.DOTALL | re.MULTILINE)
 _TYPE = re.compile(r"^type:[ \t]*([^\n]*)", re.MULTILINE)
 
@@ -54,16 +62,8 @@ def _log_path(runtime: Path) -> Path:
     return Path(explicit).expanduser().resolve() if explicit else (runtime / "logs/gate_decisions.jsonl")
 
 
-def _frontmatter_type(text: str) -> str | None:
-    match = _FRONTMATTER.match(text)
-    if match is None:
-        return None
-    fields = _TYPE.findall(match.group(1))
-    return pg.scalar(fields[0]) if len(fields) == 1 else None
-
-
 def resolve_signal(raw: str, kb_root: Path) -> Path:
-    """相对路径以 KB 根为基准；只放行正式 signals 目录顶层的 type: signal Markdown。"""
+    """相对路径以 KB 根为基准；只放行正式 signals 目录顶层、非已知非信号类型的 Markdown。"""
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = kb_root / candidate
@@ -79,9 +79,18 @@ def resolve_signal(raw: str, kb_root: Path) -> Path:
         text = resolved.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"signal unreadable as UTF-8: {raw}") from exc
-    kind = _frontmatter_type(text)
-    if kind != "signal":
-        raise InputError(f"frontmatter must declare type: signal (got {kind!r}): {raw}")
+    frontmatter = _FRONTMATTER.match(text)
+    if frontmatter is None:
+        raise InputError(f"signal has no frontmatter: {raw}")
+    kinds = _TYPE.findall(frontmatter.group(1))
+    if len(kinds) > 1:
+        raise InputError(f"frontmatter has duplicate type fields: {raw}")
+    kind = pg.scalar(kinds[0]).strip().lower() if kinds else None
+    if kind in NON_SIGNAL_TYPES:
+        raise InputError(f"frontmatter type {kind!r} is not a signal: {raw}")
+    # 与 pusher 共用同一解析（signal_tier > rating > grade），不复制第二套评级规则。
+    if pg.build_signal_context(resolved, text, pg.default_config()).tier is None:
+        raise InputError(f"missing rating: frontmatter needs signal_tier, rating, or grade: {raw}")
     return resolved
 
 
@@ -133,18 +142,21 @@ def run(signal_arg: str, *, dry_run: bool, require_push: bool) -> int:
         signal_path = resolve_signal(signal_arg, kb_root)
     except (InputError, OSError, ValueError) as exc:
         print(f"input error: {exc}", file=sys.stderr)
-        result = {"verdict": "error", "reason": f"input_error: {exc}", "pushed": False,
+        result = {"verdict": "error", "shadow_verdict": None, "final_verdict": None,
+                  "reason": f"input_error: {exc}", "pushed": False,
                   "decision_id": None, "manual_verify": False, "dry_run": dry_run}
         return _emit(result, signal=None, log_path=log_path, rc=2)
     try:
         rc, payload, run_id = _invoke(signal_path, kb_root, runtime, dry_run)
     except Exception as exc:  # pusher 崩溃时无法判断是否已送达 → 保守要求人工核验
         print(f"pusher failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        result = {"verdict": "unknown", "reason": f"pusher_result_unavailable:{type(exc).__name__}",
+        result = {"verdict": "unknown", "shadow_verdict": None, "final_verdict": None,
+                  "reason": f"pusher_result_unavailable:{type(exc).__name__}",
                   "pushed": False, "decision_id": None, "manual_verify": True, "dry_run": dry_run}
         return _emit(result, signal=signal_path, log_path=log_path, rc=2)
     if payload is None:
-        result = {"verdict": "unknown", "reason": "pusher_result_unavailable:delivery_unknown",
+        result = {"verdict": "unknown", "shadow_verdict": None, "final_verdict": None,
+                  "reason": "pusher_result_unavailable:delivery_unknown",
                   "pushed": False, "decision_id": None, "manual_verify": True, "dry_run": dry_run}
         return _emit(result, signal=signal_path, log_path=log_path, rc=2)
 
@@ -154,9 +166,9 @@ def run(signal_arg: str, *, dry_run: bool, require_push: bool) -> int:
     push_result = str(payload.get("push_result") or "")
     reason = str(payload.get("reason") or payload.get("summary") or "")
     dry_run = bool(payload.get("dry_run"))
-    verdict = str(payload.get("verdict") or "unknown")
-    if entry:
-        verdict = str(entry.get("shadow_verdict") if dry_run else entry.get("final_verdict"))
+    shadow_verdict = str(entry.get("shadow_verdict")) if entry else str(payload.get("verdict") or "unknown")
+    final_verdict = str(entry.get("final_verdict")) if entry else str(payload.get("verdict") or "unknown")
+    verdict = shadow_verdict if dry_run else final_verdict
     manual_verify = bool(push_result.startswith("pushed_flag_write_failed:"))
     if manual_verify:
         reason = ("feishu_accepted_but_pushed_flag_not_saved: verify the receipt manually; "
@@ -168,7 +180,8 @@ def run(signal_arg: str, *, dry_run: bool, require_push: bool) -> int:
     if require_push and not pushed:
         rc = rc or 1
         reason = f"{reason}; --require-push: no message was sent"
-    result = {"verdict": verdict, "reason": reason, "pushed": pushed, "decision_id": decision_id,
+    result = {"verdict": verdict, "shadow_verdict": shadow_verdict, "final_verdict": final_verdict,
+              "reason": reason, "pushed": pushed, "decision_id": decision_id,
               "manual_verify": manual_verify, "dry_run": dry_run,
               "skipped": bool(payload.get("skipped")), "run_id": run_id}
     return _emit(result, signal=signal_path, log_path=log_path, rc=rc)
