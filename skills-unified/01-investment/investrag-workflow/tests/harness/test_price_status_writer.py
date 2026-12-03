@@ -1,5 +1,6 @@
 """price_status T+0 写入器：v1.2 三态阈值 / 推文来源限定 / 幂等 / 缺数据保守。"""
 import importlib.util
+import unittest.mock
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,3 +95,60 @@ class WriterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailClosedAndCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.sig = Path(self.temp.name) / "s.md"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_fetch_raises_conservative_gray(self):
+        self.sig.write_text(SIG.format(code="300843"))
+        def boom(c):
+            raise OSError("network down")
+        self.assertEqual(psw.ensure_price_status(self.sig, fetch=boom), "gray")
+
+    def test_cache_same_code_fetched_once(self):
+        psw._KLINE_CACHE.clear()
+        calls = []
+        def counting(tcode):
+            calls.append(tcode)
+            return k(10.5, 900)
+        with unittest.mock.patch.object(psw, "fetch_kline", counting):
+            psw._cached_fetch("sz300843")
+            psw._cached_fetch("sz300843")
+        self.assertEqual(len(calls), 1)
+        psw._KLINE_CACHE.clear()
+
+    def test_reacting_short_circuits_remaining_targets(self):
+        text = SIG.format(code="300843").replace(
+            "- {code: 300843.SZ, name: 测试, thesis: t}",
+            "- {code: 300843.SZ, name: 测试, thesis: t}\n- {code: 600186.SH, name: b, thesis: t}")
+        fetched = []
+        def fetch(c):
+            fetched.append(c)
+            return k(12.0, 1800)  # 第一个就 reacting
+        self.assertEqual(psw.classify_signal(text, fetch=fetch), "reacting")
+        self.assertEqual(len(fetched), 1)  # 第二个标的未取数
+
+    def test_pusher_fail_closed_on_writer_exception(self):
+        # pusher 集成：writer 抛异常 → 推文信号按 gray 延迟，不得放行推送
+        import importlib.util as iu, json, os
+        from unittest.mock import patch
+        kb, run = Path(self.temp.name)/"kb", Path(self.temp.name)/"run"
+        kb.mkdir(); run.mkdir()
+        p = kb/"s.md"; p.write_text(SIG.format(code="300843"))
+        (run/"step5_signal.json").write_text(json.dumps({"artifacts":[str(p)]}))
+        with patch.dict(os.environ, {"INVESTRAG_KB_ROOT":str(kb), "INVESTRAG_RUN_DIR":str(run)}):
+            sp = iu.spec_from_file_location("pusher_fc", ADAPTERS/"feishu_signal_pusher.py")
+            mod = iu.module_from_spec(sp); sp.loader.exec_module(mod)
+        with patch.object(mod, "feishu_push_markdown", side_effect=AssertionError("不得推送")), \
+             patch("price_status_writer.ensure_price_status", side_effect=RuntimeError("boom")):
+            rc = mod.main()
+        out = json.loads((run/"step6_signal_push.json").read_text())
+        self.assertEqual(rc, 0)
+        self.assertFalse(out["pushed"])
+        self.assertIn("push_gate_defer", out["summary"])

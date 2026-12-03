@@ -243,8 +243,20 @@ def main() -> int:
         if written:
             signal_info["content"] = Path(signal_info["path"]).read_text(encoding="utf-8")
             print(f"price_status writer: {written}")
-    except Exception as exc:  # 写入失败不阻断：缺字段走原兼容路径，但记录可见
+    except Exception as exc:
+        # fail-closed（master 复审要求）：writer 异常不得放行推送。
+        # 推文类来源按 gray 处理（宁可延迟交 T+1 裁决，不追高）；
+        # 非推文来源保持原行为（本来就不写字段）。
         print(f"price_status writer failed: {type(exc).__name__}: {exc}")
+        try:
+            from price_status_writer import is_tweet_sourced  # noqa: PLC0415
+            if is_tweet_sourced(signal_info["content"]):
+                signal_info["content"] += "\nprice_status: gray\n"  # 仅内存标记进闸，不写文件
+                print("fail-closed: tweet-sourced signal treated as gray")
+        except Exception:
+            # is_tweet_sourced 也坏了（模块损坏级故障）：同样保守按 gray
+            signal_info["content"] += "\nprice_status: gray\n"
+            print("fail-closed: writer module unavailable, treated as gray")
     price_status = extract_price_status(signal_info["content"])
     if price_status in _PUSH_VETO_STATUS:
         print(f"price_status={price_status} — push vetoed (market already reacted/digested)")
