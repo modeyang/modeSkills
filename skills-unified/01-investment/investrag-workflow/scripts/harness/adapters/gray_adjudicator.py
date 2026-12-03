@@ -1,168 +1,196 @@
 #!/usr/bin/env python3
-"""gray 态 T+1 裁决器（framework_20261203 v1.2，master 阻塞项1的方案A）。
+"""T+1 裁决和补推。默认干跑，--apply 写入，--apply --repush 可重试补推。"""
 
-扫描 KB signals 中 price_status: gray 的文件，取裁决日量价（腾讯日K）：
-  次日量比<1 且涨幅<3% → price_status: unreacted（补推送由调用方重跑 pusher 或
-  本脚本 --repush 直接调 feishu_push_markdown）
-  否则 → price_status: reacting（否决集，不再推送）
-超过 T+1 仍未裁决（如停牌无新K线）→ 保持 gray，最多再等 1 天；T+2 强制转 reacting
-（诚实保守：宁可漏推不可诱导追高）。
-
-用法：
-  python3 gray_adjudicator.py --kb-root ~/INVESTRAG            # 干跑
-  python3 gray_adjudicator.py --kb-root ~/INVESTRAG --apply    # 改字段
-  python3 gray_adjudicator.py --kb-root ~/INVESTRAG --apply --repush  # 改字段+补推
-
-调度：finagent 快速班（10分钟）之后由 launchd 日班调用一次（见 PR 说明）；
-在调度接线前，本脚本可手动/cron 调用，PR body 已如实说明。
-"""
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import re
-import statistics
 import sys
-import urllib.request
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-_PRICE_RE = re.compile(r"^(\s*price_status:\s*['\"]?)([a-z_]+)(['\"]?)", re.MULTILINE)
-_DATE_RE = re.compile(r"^date:\s*['\"]?(\d{4}-\d{2}-\d{2})", re.MULTILINE)
-_TARGET_RE = re.compile(r"\{code:\s*(\d{6})\.(SH|SZ|BJ),", re.IGNORECASE)
+from feishu_signal_pusher import send_signal
+from market_data import (
+    ARCHIVE_TIME,
+    SHANGHAI,
+    MarketDataProvider,
+    closed_bars,
+    closed_snapshot,
+    market_time,
+)
+from push_gate import (
+    STATUS_VERDICT,
+    DecisionLogger,
+    GateDecision,
+    PipelineResult,
+    SignalContext,
+    build_signal_context,
+    evaluate_push_gates,
+    is_shadow_run,
+    load_gate_config,
+    pending_path,
+    rollout_bucket,
+    signal_lock,
+    strongest,
+    target_metrics,
+    update_frontmatter,
+)
 
 
-def tencent_code(code: str, suffix: str) -> str:
-    return {"SH": "sh", "SZ": "sz", "BJ": "bj"}[suffix.upper()] + code
+def _workday_age(signal_date: str, now: datetime) -> int:
+    # 只排除周末的保守兜底：数信号日之后、截至最近已收盘日的工作日。
+    # 长假无法离线识别；有行情时以实际已收盘交易日数为准，此兜底仅用于无行情场景。
+    start = date.fromisoformat(signal_date)
+    last = now.date() if now.time() >= ARCHIVE_TIME else now.date() - timedelta(days=1)
+    return sum(1 for offset in range(1, max((last - start).days, 0) + 1)
+               if (start + timedelta(days=offset)).weekday() < 5)
 
 
-def fetch_kline(tcode: str, n: int = 30) -> list | None:
-    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={tcode},day,,,{n},qfq"
-    try:
-        d = json.loads(urllib.request.urlopen(url, timeout=12).read())
-        return d["data"][tcode].get("qfqday") or d["data"][tcode].get("day")
-    except Exception:
+def adjudicate(ctx: SignalContext, provider: MarketDataProvider, thresholds: dict,
+               reference_bars: list | None = None) -> tuple[str, str, list[dict]]:
+    now = ctx.eval_time
+    signal_date = ctx.signal_date
+    if signal_date is None:
+        modified = datetime.fromtimestamp(ctx.signal_path.stat().st_mtime, SHANGHAI)
+        signal_date = modified.date().isoformat()
+    if signal_date >= now.date().isoformat():
+        return "gray", "await_next_closed_session", []
+    index_bars = closed_bars(reference_bars if reference_bars is not None else
+                             provider.get_kline("000001", "SH", signal_date, now) or [], now)
+    histories = [(target, closed_bars(provider.get_kline(target.code, target.suffix, signal_date, now) or [], now))
+                 for target in ctx.targets]
+    # 缺指数时，以可用的标的日 K 提供交易日证据。有数据但当天尚未归档时继续等待。
+    calendar = index_bars or [row for _, history in histories for row in history]
+    sessions = sorted({row[0] for row in calendar if row[0] > signal_date})
+    age = len(sessions) if calendar else _workday_age(signal_date, now)
+    expired = age >= thresholds["max_wait_trading_days"]
+    metrics = []
+    for target, bars in histories:
+        snapshot = None
+        if ctx.signal_date and sessions:
+            index = next((i for i, row in enumerate(bars) if row[0] == sessions[0]), -1)
+            snapshot = closed_snapshot(target.code, target.suffix, bars, index)
+        if snapshot is not None:
+            quiet = (snapshot.vol_ratio < thresholds["unreacted_vr_lt"]
+                     and snapshot.chg_pct < thresholds["unreacted_chg_lt"])
+            status, rule = ("unreacted", "t1_quiet") if quiet else ("reacting", "t1_reacting")
+        elif expired:
+            status, rule = "reacting", "max_wait_trading_days"
+        else:
+            status, rule = "gray", "await_complete_t1_bar"
+        metrics.append(target_metrics(target, snapshot, status, rule))
+    if not metrics:
+        return ("reacting", "max_wait_trading_days", []) if expired else ("gray", "await_targets", [])
+    verdict = strongest(STATUS_VERDICT[row["target_verdict"]] for row in metrics)
+    status = {"veto": "reacting", "defer": "gray", "allow": "unreacted"}[verdict]
+    reason = next(row["rule"] for row in metrics if row["target_verdict"] == status)
+    return status, reason, metrics
+
+
+def _is_pending(ctx: SignalContext) -> bool:
+    return not ctx.pushed and (ctx.existing_price_status == "gray" or ctx.repush_pending
+                               or ctx.existing_price_status is None and pending_path(ctx.signal_path).exists())
+
+
+def _process_signal(ctx: SignalContext, kb_root: Path, config: dict, provider: MarketDataProvider,
+                    logger: DecisionLogger, *, dry_run: bool, repush: bool) -> dict | None:
+    if not _is_pending(ctx):
         return None
-
-
-def adjudicate(signal_date: str, kline: list, today: date) -> str:
-    """返回 unreacted / reacting / gray（数据不足继续等，T+2 强制 reacting）。
-
-    K线字段非数字时视为数据不足（不崩溃，按缺数据处理）。
-    """
-    idx = next((i for i, r in enumerate(kline) if r[0] > signal_date), None)
-    if idx is None or idx == 0:
-        age = (today - date.fromisoformat(signal_date)).days
-        return "reacting" if age >= 2 else "gray"
+    sig, now = ctx.signal_path, ctx.eval_time
+    sidecar = pending_path(sig)
+    entry: dict = {"file": sig.name}
+    shadow = None
+    bucket = rollout_bucket(ctx, config)
+    reaction = config["gates"]["market_reaction_gate"]
+    metrics = []
+    if not ctx.admitted:
+        status, reason = "reacting", "tier_gate"
+    elif ctx.repush_pending:
+        if ctx.existing_price_status == "gray":
+            status, reason, metrics = adjudicate(ctx, provider, reaction["t1_adjudication"])
+        else:
+            status = "unreacted" if ctx.existing_price_status == "unreacted" else "reacting"
+            reason = "repush_retry" if status == "unreacted" else "repush_status_changed"
+    else:
+        status, reason, metrics = adjudicate(ctx, provider, reaction["t1_adjudication"])
+    entry.update(verdict=status, reason=reason, targets=metrics)
+    pushed, push_result = False, "not_attempted"
     try:
-        c, pc = float(kline[idx][2]), float(kline[idx - 1][2])
-        v, pv = float(kline[idx][5]), float(kline[idx - 1][5])
-    except (ValueError, TypeError, IndexError):
-        age = (today - date.fromisoformat(signal_date)).days
-        return "reacting" if age >= 2 else "gray"
-    chg = (c / pc - 1) * 100 if pc else 0.0
-    vr = v / pv if pv else 0.0
-    return "unreacted" if (vr < 1 and chg < 3) else "reacting"
+        if ctx.admitted and not dry_run:
+            if sidecar.exists() and ctx.existing_price_status is None:
+                update_frontmatter(sig, {"price_status": "gray", "price_status_source": "fail_closed",
+                                         "fact_status": "unverified"}, missing_only=True)
+                entry["recovered_from"] = "pending-gray"
+            if sidecar.exists():
+                sidecar.unlink()
+            if status != "gray" and not ctx.repush_pending:
+                update_frontmatter(sig, {"price_status": status,
+                                         "price_status_repush_pending": "true" if status == "unreacted" and repush else None})
+                entry["applied"] = True
+            if status == "unreacted" and repush:
+                current = build_signal_context(sig, sig.read_text(encoding="utf-8"), config, now)
+                push_gate = evaluate_push_gates(current, config, provider)
+                if current.admitted and not current.pushed and push_gate.final_verdict == "allow":
+                    pushed, push_result = send_signal(current, kb_root, repush=True)
+                    entry.update(repushed=pushed, push_result=push_result)
+                if not pushed and push_gate.final_verdict != "allow":
+                    push_result = f"repush_gate_{push_gate.final_verdict}"
+                shadow = push_gate
+    except (OSError, ValueError) as exc:
+        entry["error"] = type(exc).__name__
+        push_result = "state_update_failed"
+        print(f"gray state update failed for {sig.name}: {exc}", file=sys.stderr)
+    raw_verdict = STATUS_VERDICT[status]
+    gate = "tier_gate" if not ctx.admitted else "t1_adjudication"
+    verdict = strongest([raw_verdict, shadow.final_verdict] if shadow else [raw_verdict])
+    details = [GateDecision(gate, "dry_run" if dry_run and ctx.admitted else "enforce", raw_verdict, raw_verdict, reason)]
+    if shadow:
+        details.extend(shadow.decisions)
+    result = PipelineResult(verdict, verdict, [d.gate_name for d in details if d.effective_verdict == verdict],
+                            details, metrics, bucket, dry_run)
+    logger.append(ctx, result, pushed=pushed, event_type="t1_adjudication", push_result=push_result)
+    return entry
 
 
-def _push_via_available_channel(msg: str) -> dict:
-    """补推通道：环境变量有凭证走 pusher API；否则降级 lark-cli（keychain 凭证，本机已登录）。
-
-    2026-12-03 接线实测：launchd 环境无 FEISHU_APP_ID/SECRET（lark-cli 凭证在 keychain，
-    非明文），直调 API 会失败；lark-cli 是 INVESTRAG 推送规则文档的同源通道。
-    """
-    import subprocess
-
-    if os.environ.get("FEISHU_APP_ID") and os.environ.get("FEISHU_APP_SECRET"):
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import feishu_signal_pusher as pusher  # noqa: PLC0415
-        r = pusher.feishu_push_markdown(msg)
-        return {**r, "channel": "api"}
-    target = os.environ.get("INVESTRAG_FEISHU_TARGET", "oc_2dacf1e9a6b5e7d0263847d25123e27a")
+def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kb-root", required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--repush", action="store_true", help="裁决后补推或重试待补推信号")
+    args = parser.parse_args(argv)
+    kb_root = Path(args.kb_root).expanduser().resolve()
     try:
-        proc = subprocess.run(
-            ["lark-cli", "im", "+messages-send", "--chat-id", target,
-             "--content", json.dumps({"text": msg}, ensure_ascii=False)],
-            capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0:
-            return {"code": -1, "error": (proc.stderr or proc.stdout)[:200], "channel": "lark-cli"}
-        out = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
-        return {"code": 0 if out.get("ok") else -1, "channel": "lark-cli",
-                "error": None if out.get("ok") else proc.stdout[:200]}
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {"code": -1, "error": f"{type(exc).__name__}: {exc}", "channel": "lark-cli"}
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--kb-root", required=True)
-    ap.add_argument("--apply", action="store_true")
-    ap.add_argument("--repush", action="store_true", help="转 unreacted 后直接补推飞书")
-    args = ap.parse_args()
-    kb = Path(args.kb_root).expanduser()
-    today = datetime.now().date()
+        config = load_gate_config()
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        print(f"push gate config invalid: {exc}", file=sys.stderr)
+        # 既有 gray 和重试标记继续留存，待配置修复再处理。
+        print(json.dumps({"status": "failed", "summary": "config_invalid_fail_closed"}))
+        return 1
+    provider = MarketDataProvider(config["market_data"])
+    logger = DecisionLogger(config, kb_root)
+    now = market_time(now)
     results = []
-    # 旁路标记回收：pusher 落盘也失败时写的 .pending-gray → 补写 frontmatter gray 后接管
-    for sidecar in sorted((kb / "03_memory" / "signals").glob("*.md.pending-gray")):
-        sig_path = Path(str(sidecar)[: -len(".pending-gray")])
+    for sig in sorted((kb_root / "03_memory" / "signals").glob("*.md")):
         try:
-            text = sig_path.read_text(encoding="utf-8")
-            if not re.search(r"^\s*price_status:", text, re.MULTILINE) and text.startswith("---"):
-                parts = text.split("---", 2)
-                sig_path.write_text("---" + parts[1].rstrip("\n") +
-                                    "\nprice_status: gray\nprice_status_source: fail_closed\n---" + parts[2],
-                                    encoding="utf-8")
-            sidecar.unlink()
-            results.append({"file": sig_path.name, "recovered_from": "pending-gray"})
-        except OSError as exc:
-            results.append({"file": sig_path.name, "sidecar_error": str(exc)[:120]})
-    for sig in sorted((kb / "03_memory" / "signals").glob("*.md")):
-        text = sig.read_text(encoding="utf-8")
-        m = _PRICE_RE.search(text)
-        if not m or m.group(2) != "gray":
-            continue
-        dm = _DATE_RE.search(text)
-        targets = _TARGET_RE.findall(text)
-        if not dm or not targets:
-            results.append({"file": sig.name, "verdict": "gray", "reason": "缺date或targets，保持"})
-            continue
-        # 多标的：任一 reacting 即整体 reacting（保守）
-        verdicts = []
-        for code, suffix in targets:
-            ks = fetch_kline(tencent_code(code, suffix))
-            if not ks:
-                verdicts.append("gray")
+            ctx = build_signal_context(sig, sig.read_text(encoding="utf-8"), config, now)
+            if not _is_pending(ctx):
                 continue
-            verdicts.append(adjudicate(dm.group(1), ks, today))
-        verdict = ("reacting" if "reacting" in verdicts
-                   else "gray" if "gray" in verdicts else "unreacted")
-        entry = {"file": sig.name, "verdict": verdict, "targets": verdicts}
-        if args.apply and verdict != "gray":
-            new_text = _PRICE_RE.sub(lambda mm: mm.group(1) + verdict + mm.group(3), text, count=1)
-            sig.write_text(new_text, encoding="utf-8")
-            entry["applied"] = True
-            if verdict == "unreacted" and args.repush:
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                import feishu_signal_pusher as pusher  # noqa: PLC0415
-                title_m = re.search(r"^title:\s*(.+)$", new_text, re.MULTILINE)
-                tier_m = re.search(r"^rating:\s*(B\+|A[+-]?)$", new_text, re.MULTILINE)
-                msg = pusher.build_signal_message(
-                    {"path": str(sig), "tier": tier_m.group(1) if tier_m else "B+",
-                     "title": title_m.group(1).strip() if title_m else sig.stem,
-                     "content": new_text},
-                    pusher.utc_now() + "（gray T+1 裁决补推）")
-                r = _push_via_available_channel(msg)
-                entry["repushed"] = r.get("code") == 0
-                entry["push_channel"] = r.get("channel")
-                if entry["repushed"]:
-                    pusher.patch_pushed_true(sig)
-                else:
-                    entry["push_error"] = str(r.get("error"))[:200]
-        results.append(entry)
+            dry_run = (not args.apply or is_shadow_run(ctx, config)
+                       or config["gates"]["market_reaction_gate"]["mode"] != "enforce")
+            lock = signal_lock(sig) if ctx.admitted and not dry_run else nullcontext()
+            with lock:
+                if not dry_run:
+                    ctx = build_signal_context(sig, sig.read_text(encoding="utf-8"), config, now)
+                entry = _process_signal(ctx, kb_root, config, provider, logger, dry_run=dry_run, repush=args.repush)
+            if entry is not None:
+                results.append(entry)
+        except (OSError, UnicodeError, ValueError) as exc:
+            results.append({"file": sig.name, "error": type(exc).__name__})
     print(json.dumps({"adjudicated": results, "apply": args.apply}, ensure_ascii=False, indent=2))
-    return 0
+    failures = any(entry.get("error") or "repushed" in entry and not entry["repushed"] for entry in results)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
