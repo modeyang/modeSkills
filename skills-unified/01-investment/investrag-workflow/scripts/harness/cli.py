@@ -93,7 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "retry":
-        result = orchestrator.retry_run(args.run_id, kb_root=args.kb_root)
+        try:
+            result = orchestrator.retry_run(args.run_id, kb_root=args.kb_root)
+        except ValueError as exc:
+            print(json.dumps({"error": "retry_refused", "message": str(exc)}, ensure_ascii=True))
+            return 1
         print(json.dumps({"run_id": result.run_id, "status": result.status, "message": result.message}, ensure_ascii=True))
         return 0
 

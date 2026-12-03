@@ -33,15 +33,16 @@ class HarnessLedger:
         finally:
             conn.close()
 
-    def create_run(self, run_id: str, source_type: str, source_uri: str, rating: str) -> None:
+    def create_run(self, run_id: str, source_type: str, source_uri: str, rating: str,
+                   kb_root: str | None = None) -> None:
         now = utc_now_iso()
         with self._connection() as conn:
             conn.execute(
                 """
-                INSERT INTO runs (run_id, source_type, source_uri, rating, status, started_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO runs (run_id, source_type, source_uri, rating, status, started_at, kb_root)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, source_type, source_uri, rating, "queued", now),
+                (run_id, source_type, source_uri, rating, "queued", now, kb_root),
             )
 
     def update_run(
@@ -93,6 +94,11 @@ class HarnessLedger:
                     run_id,
                 ),
             )
+
+    def set_run_kb_root(self, run_id: str, kb_root: str) -> None:
+        """Persist a retry-time kb_root for legacy runs that predate the column."""
+        with self._connection() as conn:
+            conn.execute("UPDATE runs SET kb_root = ? WHERE run_id = ?", (kb_root, run_id))
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         with self._connection() as conn:

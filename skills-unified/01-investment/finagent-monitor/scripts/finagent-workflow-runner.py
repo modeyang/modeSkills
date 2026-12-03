@@ -86,8 +86,8 @@ def main(argv: list[str] | None = None) -> int:
                 except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     ledger.update_step(args.run_id, step["step_name"], attempt=int(step["attempt"]), status="failed")
                     break
-        result = (orchestrator.run(RunRequest(source_type="extracted", source_uri=str(args.source_uri.resolve()), rating=args.rating))
-                  if args.command == "run" else orchestrator.retry_run(args.run_id))
+        result = (orchestrator.run(RunRequest(source_type="extracted", source_uri=str(args.source_uri.resolve()), rating=args.rating, kb_root=str(root)))
+                  if args.command == "run" else orchestrator.retry_run(args.run_id, kb_root=str(root)))
         payload = {"run_id": result.run_id, "status": result.status, "message": result.message}
         if result.status == "succeeded":
             sync_completed_run(ledger.list_steps(result.run_id), root)

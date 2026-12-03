@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import uuid
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Any, Optional
 
 from .bridges.workflow_steps import WorkflowStepBridge
 from .ledger import HarnessLedger
@@ -21,6 +22,35 @@ from .state import STEP_STATUS_RUNNING
 from .state import STEP_STATUS_SUCCESS
 
 
+def _canonical_kb_root(kb_root: str | None) -> str | None:
+    """Persist a canonical (realpath) form so retries compare against one spelling."""
+    return str(Path(kb_root).expanduser().resolve()) if kb_root else None
+
+
+def _resolve_retry_kb_root(run: dict[str, Any], override: str | None) -> str | None:
+    """Retries reuse the recorded kb_root; overrides must match it exactly.
+
+    Legacy non-manual runs predate kb_root persistence: they must name the root
+    explicitly — the orchestrator never falls back to the production knowledge
+    base (isolation guard, see WorkflowStepBridge._resolve_kb_root).
+    """
+    recorded = run.get("kb_root") or None
+    override_root = _canonical_kb_root(override)
+    if (run.get("source_type") or "manual") == "manual":
+        return override_root
+    if recorded and override_root and override_root != recorded:
+        raise ValueError(
+            f"kb_root override {override_root} does not match the recorded root {recorded}; "
+            "refusing cross-knowledge-base replay"
+        )
+    if not recorded and not override_root:
+        raise ValueError(
+            "this non-manual run has no recorded kb_root (legacy run); pass --kb-root "
+            "explicitly; refusing to fall back to the production knowledge base"
+        )
+    return override_root or recorded
+
+
 class HarnessOrchestrator:
     def __init__(self, ledger: HarnessLedger, bridge: WorkflowStepBridge, retry_policy: Optional[RetryPolicy] = None):
         self.ledger = ledger
@@ -30,11 +60,13 @@ class HarnessOrchestrator:
 
     def run(self, request: RunRequest, fail_step: Optional[str] = None, fail_error: str = "") -> RunResult:
         run_id = self._new_run_id()
+        kb_root = _canonical_kb_root(request.kb_root)
         self.ledger.create_run(
             run_id=run_id,
             source_type=request.source_type,
             source_uri=request.source_uri,
             rating=request.rating,
+            kb_root=kb_root,
         )
         self.ledger.add_event(run_id, "run_created", "run created", {"source_type": request.source_type})
 
@@ -44,7 +76,7 @@ class HarnessOrchestrator:
         return self._execute_steps(
             run_id=run_id,
             source_uri=request.source_uri,
-            kb_root=request.kb_root,
+            kb_root=kb_root,
             start_from=None,
             fail_step=fail_step,
             fail_error=fail_error,
@@ -54,6 +86,12 @@ class HarnessOrchestrator:
         run = self.ledger.get_run(run_id)
         if not run:
             raise KeyError(f"run not found: {run_id}")
+
+        effective_kb_root = _resolve_retry_kb_root(run, kb_root)
+        recorded = run.get("kb_root") or None
+        if (run.get("source_type") or "manual") != "manual" and not recorded and effective_kb_root:
+            # Legacy run: persist the explicitly supplied root so later retries need no override.
+            self.ledger.set_run_kb_root(run_id, effective_kb_root)
 
         steps = self.ledger.list_steps(run_id)
         failed_step = None
@@ -72,7 +110,7 @@ class HarnessOrchestrator:
         return self._execute_steps(
             run_id=run_id,
             source_uri=run["source_uri"],
-            kb_root=kb_root,
+            kb_root=effective_kb_root,
             start_from=failed_step,
             fail_step=None,
             fail_error="",
@@ -94,7 +132,7 @@ class HarnessOrchestrator:
         runtime_root = os.path.dirname(self.ledger.db_path)
 
         started = False if start_from else True
-        step_results: Dict[str, str] = {}
+        step_results: dict[str, str] = {}
         for step in WORKFLOW_STEPS:
             if start_from and step == start_from:
                 started = True

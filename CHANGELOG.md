@@ -1,5 +1,13 @@
 ## Unreleased
 
+### fix(investrag-workflow): kb_root 持久化与重试语义（master 复审项）
+
+- **需求**：master 复审 task 5b7a2f8a8a77：FinAgent runner 把已验证的 kb_root 传给 RunRequest 与 retry_run；ledger 持久化新 run 的规范化 kb_root（旧库迁移兼容），重试默认用记录值；无记录的旧 non-manual run 必须显式声明且给清晰错误、绝不回退生产根；有记录时拒绝指向不同根的覆盖（防跨库重放）。
+- **实现**：`runs` 表新增 `kb_root` 列（CREATE TABLE 含新列 + ensure_schema 对旧库 PRAGMA 探测后 ALTER 迁移）；`create_run` 持久化 realpath 规范化根；orchestrator `retry_run` 解析顺序＝记录值优先 → 覆盖必须与记录一致（不一致抛 `kb_root override ... does not match ... refusing cross-knowledge-base replay`）→ 旧记录为空时必须显式传入（否则抛 `no recorded kb_root ... refusing to fall back to the production knowledge base`），显式传入后回写记录（`set_run_kb_root`），manual 来源不受约束；CLI retry 捕获 ValueError 返回 `retry_refused` exit 1；FinAgent runner 的 run/retry 均显式传 `kb_root=str(root)`。
+- **验证**：investrag-workflow 94 项全绿，新增 `test_kb_isolation.py` 的持久化/重试语义/旧库迁移 10 项（含真实 CLI retry、旧库 ALTER 迁移、跨根覆盖拒绝后原 run 仍可在正确根重试）；finagent-monitor 43 项全绿，新增真实 runner 集成测试 `RunnerKbRootAndSyncIntegration`——临时 KB+本地裸远端跑真实 `finagent-workflow-runner.py`（--library 指仓内 investrag-workflow）：run 后 `runs.kb_root == realpath(kb)`、sync 推送的 commit 文件集恰等于实际产出（01_sources 产物 + log.md，seed 文件不在内）、retry 复用记录值且 sync NOOP 不产生空提交、全程生产 `~/INVESTRAG` 的 HEAD+`git status --porcelain=v1 -uall` 逐字节不变。遗留调用核查：直接调 `retry_run`/`RunRequest` 的仅 harness cli.py 与 finagent-workflow-runner.py（均已更新）；`fact_signal_invest_analyzer.py` 经 runner CLI 调用，无需改动（其对旧 run 的 retry 会显式传根并被回写记录）。
+- **限制**：已安装副本（`~/.agents/skills`、`~/.hermes`）在技能重新部署前仍带旧行为；生产 retry 旧 run 第一次仍需 runner 显式传根（已传，无需人工介入）。
+- **交付**：`scripts/harness/{orchestrator,ledger,cli}.py`、`scripts/harness/storage/migrations.py`、`scripts/harness/adapters/log_writer.py`、`tests/harness/test_kb_isolation.py`、finagent-monitor `scripts/finagent-workflow-runner.py`、`scripts/tests/test_workflow_sync.py`。
+
 ### fix(investrag-workflow): 非 manual 运行必须显式声明 kb_root（隔离门禁）
 
 - **需求**：master 指令（task 060583846794）：隔离验证把 PROCESSED 条目写进了生产 `~/INVESTRAG/log.md`（18:13，来源 /tmp 沙箱），要求修掉写穿隔离的漏洞并加断言。
