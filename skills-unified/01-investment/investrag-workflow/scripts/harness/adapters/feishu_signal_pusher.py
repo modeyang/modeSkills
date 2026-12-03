@@ -117,6 +117,7 @@ def _output(run_dir: Path, rc: int, pushed: bool, summary: str, *, dry_run: bool
                "pushed": pushed, "summary": summary}
     out = json.dumps(payload, ensure_ascii=False)
     if not dry_run:
+        # dry-run 不落盘 step6_signal_push.json：harness 对该文件无独立消费者（external 模式由 stdout 覆写），且干跑不应留下本步骤产物。
         (run_dir / "step6_signal_push.json").write_text(out + "\n", encoding="utf-8")
     print(out)
     return rc
