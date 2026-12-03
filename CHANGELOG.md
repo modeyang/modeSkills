@@ -1,5 +1,13 @@
 ## Unreleased
 
+### feat(investrag-workflow): 回放离线分析①覆盖率缺口 + ②阈值敏感性（只读统计，master 先审）
+
+- **需求**：基于已合并 signal_replay（main bbe8ac6）两项纯离线分析：①对 216 条 parse_failed 只读统计「正文点名了公司但 targets 未落代码」的三类分布（正文 6 位代码 / KB 卡名匹配 / 纯主题），为未来补全抽取决策提供输入；②用 185 条可判定样本 targets_metrics 离线复算阈值分位与敏感性矩阵。不碰生产 KB/配置/调度，不实现 A 方案正文抽码。
+- **实现**：新增 `scripts/analyze_coverage_gap.py`（读 replay_decisions.jsonl + KB signals 只读 + 02_knowledge/companies 卡名，复用 push_gate 的 frontmatter/代码正则）与 `scripts/analyze_threshold_sensitivity.py`（复用 push_gate.classify_snapshot 判定，对 20cm chg 10–14 / 10cm chg 5–8 / v20 1.5–3.0 / vr 1.5–2.5 单维扫描，信号级三态=最强态）；报告落 `docs/replay/SIGNAL_COVERAGE_GAP_20261204.md` 与 `docs/replay/THRESHOLD_SENSITIVITY_20261204.md`。
+- **验证**：新增 `tests/harness/test_replay_offline_analysis.py` 15 项全绿（三类分类、日期/非法前缀剔除、扫描阈值翻转计数、分位函数、metrics 重建快照）；复算基态 68/21/96 与回放报告 §2 完全一致；`lock check` ok；全程零网络零 KB 写入。
+- **限制**：①B 类按 KB 卡名精确子串匹配，同名歧义与 KB 外公司（如全信股份）不计入 B；②为单维扫描，未做组合扫描与滚动窗口分布。
+- **交付**：`skills-unified/01-investment/investrag-workflow/scripts/{analyze_coverage_gap,analyze_threshold_sensitivity}.py`、`tests/harness/test_replay_offline_analysis.py`、`docs/replay/{SIGNAL_COVERAGE_GAP,THRESHOLD_SENSITIVITY}_20261204.md`、`CHANGELOG.md`。
+
 ### feat(investrag-workflow): 推送门禁 v1——可配置骨架 + 实盘缺陷收敛（master 先审）
 
 - **需求**：owner 在 Orca item 81 确认验收标准并授权 v1。把 v1.2 推送闸抽成可拆卸/可配置骨架，收敛三处实盘缺陷，保持 `>=B+` 准入不可旁路、dry-run 零副作用、默认行为与 v1.2 等价（仅获批差异单列）。基线 `main` `76cb53f4b`（含已合并 #194）。
