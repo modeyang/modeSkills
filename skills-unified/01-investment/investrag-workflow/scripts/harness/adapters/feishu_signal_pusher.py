@@ -37,6 +37,18 @@ INVESTRAG_RUN_ID = os.environ.get("INVESTRAG_RUN_ID", "")
 
 _SIGNAL_STEP_FILE = "step5_signal.json"
 
+# --- 推送闸 v1.2（framework_20261203_推文三层处理，master两轮实测定稿）---
+# price_status 三态：reacting/overreacted 否决自动推送（防追高）；gray 短跟踪 T+1 裁决；
+# unreacted/缺失（非推文类来源或未评估）保持原行为。
+_PUSH_VETO_STATUS = {"reacting", "overreacted", "digested"}
+_PUSH_DEFER_STATUS = {"gray"}
+
+
+def extract_price_status(content: str) -> str | None:
+    """读 signal frontmatter 的 price_status（顶层字段）；缺失返回 None 不阻断。"""
+    m = re.search(r"^price_status:\s*([a-z_]+)\s*$", content, re.MULTILINE)
+    return m.group(1) if m else None
+
 
 def utc_now(fmt="%Y-%m-%d %H:%M") -> str:
     return datetime.now(timezone.utc).strftime(fmt)
@@ -216,6 +228,18 @@ def main() -> int:
     if tier not in ("B+", "A", "A-"):
         print(f"Signal tier={tier} — skipping push (threshold is B+)")
         write_step_output(True, False, f"tier={tier}, below threshold")
+        return 0
+
+    # 推送闸 v1.2：市场已反应/已消化的不自动推送（防 KB 诱导追高）；
+    # gray 短跟踪 T+1 由跟踪流程补推；字段缺失保持原行为（向后兼容）。
+    price_status = extract_price_status(signal_info["content"])
+    if price_status in _PUSH_VETO_STATUS:
+        print(f"price_status={price_status} — push vetoed (market already reacted/digested)")
+        write_step_output(True, False, f"push_gate_veto: price_status={price_status}")
+        return 0
+    if price_status in _PUSH_DEFER_STATUS:
+        print(f"price_status={price_status} — push deferred to T+1 watch adjudication")
+        write_step_output(True, False, f"push_gate_defer: price_status={price_status}")
         return 0
 
     # Build and send Feishu message
