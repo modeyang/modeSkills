@@ -4,10 +4,14 @@ on:
   push:
     paths:
       - "skills-unified/01-investment/investrag-workflow/**"
+      - "skills-unified/01-investment/finagent-monitor/scripts/finagent-shadow-candidates.py"
+      - "skills-unified/01-investment/finagent-monitor/scripts/finagent-invest-analyze-fast.sh"
       - ".github/workflows/investrag-workflow-ci.yml"
   pull_request:
     paths:
       - "skills-unified/01-investment/investrag-workflow/**"
+      - "skills-unified/01-investment/finagent-monitor/scripts/finagent-shadow-candidates.py"
+      - "skills-unified/01-investment/finagent-monitor/scripts/finagent-invest-analyze-fast.sh"
       - ".github/workflows/investrag-workflow-ci.yml"
 
 jobs:
@@ -20,6 +24,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Install source metadata parser
+        run: python -m pip install PyYAML
 
       - name: Run investrag harness business tests (offline, no external sends)
         working-directory: skills-unified/01-investment/investrag-workflow

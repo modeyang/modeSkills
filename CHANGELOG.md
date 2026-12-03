@@ -165,6 +165,13 @@
 
 ## 未发布
 
+### finagent-monitor / investrag-workflow — 快速班影子候选试运行
+
+- **需求与实现**：从快速班 `complete` 队列关联来源索引和抽取结果。按来源与上海发布日期去重，评级至少 B+ 且有代码级标的和有效来源时间时进入 v1 门禁。强制干跑，独立追加审计日志和生成统计，飞书调用计数为 0。快速班尾部在设置影子日志路径时调用。
+- **验证**：INVESTRAG harness 73 项通过。43 条真实完成来源的隔离副本中，3 条有可用标的和腾讯日 K，40 条因标的缺失被拒绝。重复执行零新增，正式产物保持原字节。
+- **限制**：真实样本仅 3 条，全部判为 `unreacted`，还差 2 条可复算样本。试运行后延长观察的条件及独立复算命令见 PR。
+- **交付**：`finagent-monitor/scripts/finagent-shadow-candidates.py`、`finagent-monitor/scripts/finagent-invest-analyze-fast.sh`、`investrag-workflow/scripts/harness/adapters/push_gate.py`、`investrag-workflow/tests/harness/test_finagent_shadow_candidates.py`、`investrag-workflow-ci.yml`。
+
 ### sites — 同步 Kaze 浏览器站点画像（cls.cn、xueqiu.com）
 
 - **需求与实现**：用户要求把 Kaze 浏览器里各站点的 `site.md` 同步进本仓。Kaze 画像位于 `~/Library/Application Support/Kite/agent/workspace/*.site.md`，实测共 6 份：`cls`、`iwencai`、`robo`、x.com（两份同内容）、`xueqiu`。其中 `x.com`、`iwencai.com` 与仓内既有版逐字一致，`robo.datayes.com` 仓内为更晚整理的精简画像，均不改动；本次新增 `sites/cls.cn/site.md` 与 `sites/xueqiu.com/site.md`，按 `sites/README.md` 的 profile 结构（frontmatter + `## Overview` / `Page map` / `How to` / `Endpoints` / `Where the data is` / `Pitfalls`，逐行标注 `(✓ 2026-11-16)`）重写，保留全部端点、参数契约、签名算法与踩坑项。同步时按仓规脱敏：删除 Kaze 原文中的登录账号名，`Cookie` 示例里被替换为占位符的 cookie 名统一还原为公开的 `xq_a_token`，不写入任何令牌、账户 ID 或用户数据。`sites/README.md` 画像表补两行。另按仓规将 `sites/x.com/site.md` 请求头示例里的 X Web 客户端公开静态 Bearer 常量换成 `{web_bearer}` 占位，并注明从浏览器 Network 面板的 GraphQL 请求头读取；该常量本就全网公开，属占位整理而非泄露修复。

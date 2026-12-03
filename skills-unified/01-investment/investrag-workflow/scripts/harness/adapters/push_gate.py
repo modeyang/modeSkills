@@ -379,7 +379,7 @@ def target_metrics(target: TargetRef, snapshot: MarketSnapshot | None, status: s
 
 
 def _market_gate(ctx: SignalContext, cfg: dict, provider: MarketDataProvider,
-                 fail_closed: bool) -> tuple[str, str, list[dict], str | None, bool]:
+                 fail_closed: bool, *, collect_all: bool = False) -> tuple[str, str, list[dict], str | None, bool]:
     if ctx.existing_price_status is not None:
         for action in SEVERITY:
             if ctx.existing_price_status in cfg[f"{action}_statuses"]:
@@ -397,7 +397,7 @@ def _market_gate(ctx: SignalContext, cfg: dict, provider: MarketDataProvider,
         else:
             status, rule = "gray", "no_complete_market_snapshot"
         metrics.append(target_metrics(target, snapshot, status, rule))
-        if status == "reacting":
+        if status == "reacting" and not collect_all:
             break
     actions = [STATUS_VERDICT[row["target_verdict"]] for row in metrics]
     missing = not metrics or any(row["data_source"] is None for row in metrics)
@@ -444,7 +444,8 @@ def is_shadow_run(ctx: SignalContext, config: dict) -> bool:
     return g["dry_run"] or rollout_bucket(ctx, config) >= g["rollout_pct"]
 
 
-def evaluate_push_gates(ctx: SignalContext, config: dict, provider: MarketDataProvider) -> PipelineResult:
+def evaluate_push_gates(ctx: SignalContext, config: dict, provider: MarketDataProvider, *,
+                        collect_all: bool = False) -> PipelineResult:
     g = config["global"]
     bucket = rollout_bucket(ctx, config)
     dry_run = is_shadow_run(ctx, config)
@@ -461,7 +462,8 @@ def evaluate_push_gates(ctx: SignalContext, config: dict, provider: MarketDataPr
             continue
         if name == "market_reaction_gate":
             try:
-                verdict, reason, metrics, status, fail_closed = _market_gate(ctx, cfg, provider, g["fail_closed"])
+                verdict, reason, metrics, status, fail_closed = _market_gate(
+                    ctx, cfg, provider, g["fail_closed"], collect_all=collect_all)
             except Exception as exc:
                 print(f"market gate failed ({type(exc).__name__})", file=sys.stderr)
                 fail_closed = g["fail_closed"]
@@ -488,13 +490,13 @@ class DecisionLogger:
         self.config = config
         self.kb_root = kb_root.resolve()
 
-    def append(self, ctx: SignalContext, result: PipelineResult, *, pushed: bool,
-               event_type: str = "t0_push_gate", push_result: str = "not_attempted") -> bool:
+    def entry(self, ctx: SignalContext, result: PipelineResult, *, pushed: bool,
+              event_type: str, push_result: str) -> dict:
         try:
             signal_file = str(ctx.signal_path.relative_to(self.kb_root))
         except ValueError:
             signal_file = ctx.signal_path.name
-        entry = {
+        return {
             "decision_id": uuid.uuid4().hex, "logged_at": ctx.eval_time.isoformat(),
             "run_id": os.environ.get("INVESTRAG_RUN_ID", ""), "event_type": event_type,
             "config_version": self.config["config_version"], "signal_id": ctx.signal_id,
@@ -507,6 +509,10 @@ class DecisionLogger:
             "push_result": push_result, "targets_metrics": result.targets_metrics,
             "ignored_targets": ctx.ignored_targets, "gate_decisions": [asdict(d) for d in result.decisions],
         }
+
+    def append(self, ctx: SignalContext, result: PipelineResult, *, pushed: bool,
+               event_type: str = "t0_push_gate", push_result: str = "not_attempted") -> bool:
+        entry = self.entry(ctx, result, pushed=pushed, event_type=event_type, push_result=push_result)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as stream:
