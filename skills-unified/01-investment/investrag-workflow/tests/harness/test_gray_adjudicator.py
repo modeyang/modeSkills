@@ -50,3 +50,29 @@ class RegexTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PushChannelTests(unittest.TestCase):
+    def test_lark_cli_fallback_when_no_env_credentials(self):
+        import os
+        from unittest.mock import patch, MagicMock
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ.pop("FEISHU_APP_ID", None)
+            os.environ.pop("FEISHU_APP_SECRET", None)
+            proc = MagicMock(returncode=0, stdout='{"ok": true}', stderr="")
+            with patch("subprocess.run", return_value=proc) as run:
+                r = adj._push_via_available_channel("test msg")
+            self.assertEqual(r["code"], 0)
+            self.assertEqual(r["channel"], "lark-cli")
+            self.assertEqual(run.call_args[0][0][0], "lark-cli")
+
+    def test_lark_cli_failure_reported_not_silent(self):
+        import os
+        from unittest.mock import patch, MagicMock
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ.pop("FEISHU_APP_ID", None)
+            proc = MagicMock(returncode=1, stdout="", stderr="auth expired")
+            with patch("subprocess.run", return_value=proc):
+                r = adj._push_via_available_channel("test msg")
+            self.assertEqual(r["code"], -1)
+            self.assertIn("auth expired", r["error"])

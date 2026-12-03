@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
@@ -63,6 +64,34 @@ def adjudicate(signal_date: str, kline: list, today: date) -> str:
     chg = (c / pc - 1) * 100 if pc else 0.0
     vr = v / pv if pv else 0.0
     return "unreacted" if (vr < 1 and chg < 3) else "reacting"
+
+
+def _push_via_available_channel(msg: str) -> dict:
+    """补推通道：环境变量有凭证走 pusher API；否则降级 lark-cli（keychain 凭证，本机已登录）。
+
+    2026-12-03 接线实测：launchd 环境无 FEISHU_APP_ID/SECRET（lark-cli 凭证在 keychain，
+    非明文），直调 API 会失败；lark-cli 是 INVESTRAG 推送规则文档的同源通道。
+    """
+    import subprocess
+
+    if os.environ.get("FEISHU_APP_ID") and os.environ.get("FEISHU_APP_SECRET"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import feishu_signal_pusher as pusher  # noqa: PLC0415
+        r = pusher.feishu_push_markdown(msg)
+        return {**r, "channel": "api"}
+    target = os.environ.get("INVESTRAG_FEISHU_TARGET", "oc_2dacf1e9a6b5e7d0263847d25123e27a")
+    try:
+        proc = subprocess.run(
+            ["lark-cli", "im", "+messages-send", "--chat-id", target,
+             "--content", json.dumps({"text": msg}, ensure_ascii=False)],
+            capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            return {"code": -1, "error": (proc.stderr or proc.stdout)[:200], "channel": "lark-cli"}
+        out = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+        return {"code": 0 if out.get("ok") else -1, "channel": "lark-cli",
+                "error": None if out.get("ok") else proc.stdout[:200]}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"code": -1, "error": f"{type(exc).__name__}: {exc}", "channel": "lark-cli"}
 
 
 def main() -> int:
@@ -109,10 +138,13 @@ def main() -> int:
                      "title": title_m.group(1).strip() if title_m else sig.stem,
                      "content": new_text},
                     pusher.utc_now() + "（gray T+1 裁决补推）")
-                r = pusher.feishu_push_markdown(msg)
+                r = _push_via_available_channel(msg)
                 entry["repushed"] = r.get("code") == 0
+                entry["push_channel"] = r.get("channel")
                 if entry["repushed"]:
                     pusher.patch_pushed_true(sig)
+                else:
+                    entry["push_error"] = str(r.get("error"))[:200]
         results.append(entry)
     print(json.dumps({"adjudicated": results, "apply": args.apply}, ensure_ascii=False, indent=2))
     return 0
