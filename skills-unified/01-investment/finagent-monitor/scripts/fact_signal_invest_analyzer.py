@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from difflib import SequenceMatcher
 import fcntl
 import hashlib
 import json
@@ -211,14 +212,72 @@ def update_queue(db_path: Path, raw_event_id: int, status: str, *, error: str = 
             (status, error[:1000], run_id, raw_event_id))
 
 
+def _cluster_representative_assessment(conn: sqlite3.Connection, signal: dict) -> dict | None:
+    """簇代表评估：同 event_key 已有合成评估（accepted/rejected）且正文判为同件转发时，
+    直接继承结论，不再重复深评。
+
+    诚实约束：继承件不伪造引用——claims/criteria 置空，summary_kind='cluster_inherited'，
+    记录 cluster_inherited_from 供溯源；入库产物仍只由代表本尊生成，继承件不重复走 workflow。
+    """
+    from finagent_monitor_v3.analysis.clustering import (  # noqa: PLC0415
+        cluster_headline, normalize_for_cluster, same_org_forward)
+
+    event_key = str(signal.get("event_key") or "")
+    body = str(signal.get("full_text") or "")
+    if not event_key or len(body) < 8:
+        return None
+    rows = conn.execute(
+        """SELECT ca.raw_event_id, ca.assessment_json, np.canonical_text
+           FROM content_assessments ca
+           JOIN fact_signals fs ON fs.raw_event_id = ca.raw_event_id
+           LEFT JOIN normalized_posts np ON np.raw_event_id = ca.raw_event_id
+           JOIN (SELECT MIN(id) AS id, raw_event_id FROM fact_signals WHERE event_key=?
+                 GROUP BY raw_event_id) mine ON mine.raw_event_id = ca.raw_event_id
+           WHERE fs.event_key=? AND ca.raw_event_id != ?
+           ORDER BY ca.updated_at DESC LIMIT 5""",
+        (event_key, event_key, int(signal["raw_event_id"])),
+    ).fetchall()
+    my_head = cluster_headline(body)
+    for row in rows:
+        try:
+            rep = json.loads(row[1])
+        except (ValueError, TypeError):
+            continue
+        if (not isinstance(rep, dict) or rep.get("summary_kind") != "synthesized"
+                or rep.get("gate") not in ("accepted", "rejected")):
+            continue
+        rep_text = str(row[2] or "")
+        same = ((my_head and my_head == cluster_headline(rep_text))
+                or same_org_forward(body, rep_text)
+                or SequenceMatcher(None, normalize_for_cluster(body[:600]),
+                                   normalize_for_cluster(rep_text[:600])).ratio() >= 0.83)
+        if not same:
+            continue
+        return {
+            **rep,
+            "claims": [], "criteria": {}, "criteria_refs": {},
+            "summary_kind": "cluster_inherited",
+            "cluster_inherited_from": int(row[0]),
+            "body_sha256": content.body_hash(body),
+            "source_complete": bool(signal.get("complete_source")),
+            "reasons": [f"同簇代表 #{row[0]} 已判定（{rep.get('gate')}），同件转发继承结论，不重复深评"],
+        }
+    return None
+
+
 def assess_research_candidate(signal: dict, *, persist: bool = True) -> dict:
     canonical, body = str(signal.get("canonical_text") or ""), str(signal.get("full_text") or "")
     with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + ("?mode=rw" if persist else "?mode=ro"), uri=True)) as conn, conn:
         result = content.get_assessment(conn, int(signal["raw_event_id"]), canonical)
         if (result and result.get("body_sha256") == content.body_hash(body)
                 and result.get("source_complete") == bool(signal.get("complete_source"))
-                and result.get("summary_kind") == "synthesized"):
+                and result.get("summary_kind") in ("synthesized", "cluster_inherited")):
             return result
+        inherited = _cluster_representative_assessment(conn, signal)
+        if inherited is not None:
+            if persist:
+                content.save_assessment(conn, int(signal["raw_event_id"]), canonical, inherited)
+            return inherited
         result = content.assess_content(body, source_url=str(signal.get("source_url") or ""),
             published_at=str(signal.get("post_created_at") or ""), complete=bool(signal.get("complete_source")))
         if persist:
@@ -326,6 +385,13 @@ def main(argv: list[str] | None = None) -> int:
                         update_queue(DB_PATH, raw_id, "retry", error="; ".join(assessment.get("reasons") or []))
                     continue
                 accepted.append(signal)
+                if assessment.get("summary_kind") == "cluster_inherited":
+                    # 继承件：代表本尊已（或将）走 workflow 产出产物，不重复入库；
+                    # 直接标 complete 并记录代表来源，保留可追溯链。
+                    if persist:
+                        update_queue(DB_PATH, raw_id, "complete",
+                                     run_id=f"cluster_of_{assessment.get('cluster_inherited_from')}")
+                    continue
                 if persist:
                     result = run_investrag_workflow(signal, {"tier": "B+", "assessment": assessment})
                     runs.append(result)
