@@ -1,5 +1,14 @@
 ## Unreleased
 
+### fix(investrag-workflow): 非 manual 运行必须显式声明 kb_root（隔离门禁）
+
+- **需求**：master 指令（task 060583846794）：隔离验证把 PROCESSED 条目写进了生产 `~/INVESTRAG/log.md`（18:13，来源 /tmp 沙箱），要求修掉写穿隔离的漏洞并加断言。
+- **根因**：基类 `WorkflowStepBridge._resolve_kb_root` 对非 manual 来源在 context 无 `kb_root` 覆盖时静默回退到硬编码生产根 `KNOWLEDGE_BASE_ROOT=/Users/yanggenxing/INVESTRAG/`（models.py），并把该路径经 `INVESTRAG_KB_ROOT` 传给外部 log 步骤命令（log_writer.py）——验证沙箱（临时 KB+DB）因此把 log 写进了生产库。FinAgent runner 自身全量覆写 execute() 用自己的 --kb-root，未受影响；洞在共享 bridge 的回退逻辑。
+- **实现**：`_resolve_kb_root` 对非 manual 且无显式 `kb_root` 一律 fail-closed（抛 ValueError，不再回退生产根）；`RunRequest` 新增 `kb_root` 字段，orchestrator 把它透传进步骤 context，`retry_run`/CLI `run`/`retry` 均支持 `--kb-root` 显式声明；manual 来源仍用 run_dir 内 mock root，生产 FinAgent runner 行为不变。顺手修 log_writer.py：log.md 不存在时 `bak_path` 未初始化的 NameError（正是泄漏链路上的写入函数）。
+- **验证**：新增 `tests/harness/test_kb_isolation.py` 3 项——①非 manual 无 kb_root 必须失败且生产 `git rev-parse HEAD`+`git status --porcelain=v1 -uall` 快照前后逐字节不变；②带 `--kb-root` 的隔离全链路只写临时 KB（来源路径落在临时目录、不含生产根），生产快照逐字节不变；③manual mock root 行为保持。investrag-workflow 全套 84 项全绿，finagent-monitor 定向 5 项全绿。
+- **限制**：已安装副本（`~/.agents/skills/investrag-workflow`、`~/.hermes/skills/investment/investrag-workflow`）仍带旧回退逻辑，需 PR 合并后重新部署技能才生效；临时 KB 的 log 断言若与生产 launchd 并发写撞车会误报，失败时先分辨写入方。
+- **交付**：`scripts/harness/bridges/workflow_steps.py`、`scripts/harness/models.py`、`scripts/harness/orchestrator.py`、`scripts/harness/cli.py`、`scripts/harness/adapters/log_writer.py`、`tests/harness/test_kb_isolation.py`。
+
 ### feat(investrag-auto-github): 入库后白名单同步与脏状态巡检
 
 - **需求**：INVESTRAG 入库完成后仅同步本次实际产物；同步失败不阻断入库并留下重试清单；提供只读工作树巡检。

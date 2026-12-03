@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from typing import List, Optional
+from typing import Any
 
 from .auditors.artifacts import audit_artifacts
 from .auditors.links import audit_links
@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--source-type", default="manual")
     run_parser.add_argument("--source-uri", required=True)
     run_parser.add_argument("--rating", default="unknown")
+    run_parser.add_argument("--kb-root", default=None,
+                            help="knowledge base root; required for non-manual runs (isolation guard)")
     run_parser.add_argument("--fail-step")
     run_parser.add_argument("--fail-error", default="")
 
@@ -34,6 +36,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     retry_parser = subparsers.add_parser("retry")
     retry_parser.add_argument("--run-id", required=True)
+    retry_parser.add_argument("--kb-root", default=None,
+                              help="knowledge base root; required to retry non-manual runs")
 
     review_parser = subparsers.add_parser("review")
     review_subparsers = review_parser.add_subparsers(dest="review_command", required=True)
@@ -55,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -66,7 +70,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "run":
         result = orchestrator.run(
-            RunRequest(source_type=args.source_type, source_uri=args.source_uri, rating=args.rating),
+            RunRequest(source_type=args.source_type, source_uri=args.source_uri, rating=args.rating,
+                       kb_root=args.kb_root),
             fail_step=args.fail_step,
             fail_error=args.fail_error,
         )
@@ -88,7 +93,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "retry":
-        result = orchestrator.retry_run(args.run_id)
+        result = orchestrator.retry_run(args.run_id, kb_root=args.kb_root)
         print(json.dumps({"run_id": result.run_id, "status": result.status, "message": result.message}, ensure_ascii=True))
         return 0
 
@@ -98,16 +103,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "report" and args.report_command == "daily":
-        payload = daily_report(ledger, args.date)
-        files = save_daily_report(ledger, payload)
-        payload["report_files"] = files
+        payload: dict[str, Any] = dict(daily_report(ledger, args.date))
+        payload["report_files"] = save_daily_report(ledger, payload)
         print(json.dumps(payload, ensure_ascii=True))
         return 0
 
     if args.command == "report" and args.report_command == "failed":
-        payload = failed_report(ledger)
-        files = save_failed_report(ledger, payload)
-        payload["report_files"] = files
+        payload = dict(failed_report(ledger))
+        payload["report_files"] = save_failed_report(ledger, payload)
         print(json.dumps(payload, ensure_ascii=True))
         return 0
 

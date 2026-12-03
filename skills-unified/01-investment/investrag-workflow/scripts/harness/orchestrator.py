@@ -44,12 +44,13 @@ class HarnessOrchestrator:
         return self._execute_steps(
             run_id=run_id,
             source_uri=request.source_uri,
+            kb_root=request.kb_root,
             start_from=None,
             fail_step=fail_step,
             fail_error=fail_error,
         )
 
-    def retry_run(self, run_id: str) -> RunResult:
+    def retry_run(self, run_id: str, kb_root: str | None = None) -> RunResult:
         run = self.ledger.get_run(run_id)
         if not run:
             raise KeyError(f"run not found: {run_id}")
@@ -71,6 +72,7 @@ class HarnessOrchestrator:
         return self._execute_steps(
             run_id=run_id,
             source_uri=run["source_uri"],
+            kb_root=kb_root,
             start_from=failed_step,
             fail_step=None,
             fail_error="",
@@ -80,6 +82,7 @@ class HarnessOrchestrator:
         self,
         run_id: str,
         source_uri: str,
+        kb_root: str | None,
         start_from: Optional[str],
         fail_step: Optional[str],
         fail_error: str,
@@ -124,6 +127,7 @@ class HarnessOrchestrator:
                         "rating": run_rating,
                         "step_results": step_results,
                         "runtime_root": runtime_root,
+                        "kb_root": kb_root,
                         "fail_step": fail_step,
                         "fail_error": fail_error,
                     },
@@ -171,6 +175,7 @@ class HarnessOrchestrator:
                     return self._execute_steps(
                         run_id,
                         source_uri,
+                        kb_root,
                         start_from=step,
                         fail_step=fail_step,
                         fail_error=fail_error,
