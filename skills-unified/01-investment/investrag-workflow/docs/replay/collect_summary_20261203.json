@@ -1,0 +1,15 @@
+{
+  "files_scanned": 426,
+  "written": 14,
+  "resumed_skipped": 412,
+  "kline_network_calls": 0,
+  "kline_disk_cache_hits": 0,
+  "kline_host_fallback_fetches": 0,
+  "unique_tickers_fetched": 0,
+  "elapsed_sec": 2.9,
+  "signals_tree_unchanged": true,
+  "feishu_calls": 0,
+  "dry_run": true,
+  "out": "/Users/yanggenxing/orca/workspaces/_replay-runs/signal-replay-full",
+  "log": "/Users/yanggenxing/orca/workspaces/_replay-runs/signal-replay-full/replay_decisions.jsonl"
+}

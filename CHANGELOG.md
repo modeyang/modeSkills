@@ -165,6 +165,13 @@
 
 ## 未发布
 
+### investrag-workflow — 正式 Signal 历史回放 backtest（方案 B，Orca item 81 换源）
+
+- **需求与实现**：master 审 #197 后判定换源，对全库正式 Signal 做历史回放。新增 `scripts/signal_replay.py`（collect/report 两段式）：只读扫描 signals 顶层 426 条，`push_gate.build_signal_context` 解析 + 只读扩展兜底（ticker/stock/stock_code/company/stocks 梯队/嵌套列表/名称_代码键/损坏 frontmatter 重建）；按 signal_date 以当日 15:10 已归档身份回放 `evaluate_push_gates`（强制 dry_run + collect_all，复用 #197 已认可骨架），同一批已收盘快照按 v1.2 旧规则（gray_vr_chg_le=5）与 v1 新规则（null）双判并逐条对照。腾讯日 K qfq 口径（缺失回退 day 逐行标注），除权日 FH 信息单列 ex_dividend 标记；周末/节假日信号回退前一交易日 bar；停牌/扩窗后仍缺窗口/非A股序列分类单列，不可判定不入三态。评级<B+ 单列 rating_below_threshold 不评价。限速 0.35–0.8s + 进程内/磁盘缓存 + 同接口备用域名回退（腾讯 WAF 间歇 501），断点续跑按 signal_id+内容指纹去重。
+- **验证**：harness 80 项全绿（新增 10 项：零外发 mock 断言+调用计数、零 frontmatter/生产日志写入、哈希前后全等、v1.2 差异表、20cm (5,7] 取证、停牌/窗外/周末回退分类、断点续跑、限速、备用域名回退、损坏 frontmatter 只读重建）。全量真实回放：426 条 → 解析成功 210 → 可判定 185（reacting 68 / gray 21 / unreacted 96；10cm 31 / 20cm 45 / mixed 109）；v1.2 vs v1 信号级/标的级差异均 0 条，20cm (5,7] 44 条样本仅 1 条 vr>2 且两版同判 reacting，修复真实命中 0 条（逐条取证表见报告 §3.3）。10 条随机抽验（seed=20261203）114 个指标独立复算 0 不一致。signals 全目录 10132 文件前后 SHA-256 全等；飞书调用 0。
+- **限制**：不可判定 11 条（缺日期 6、韩股/北交所无腾讯序列 3、新股窗外 1、停牌 1）；评级未准入 14 条单列。腾讯 WAF 间歇限流需多轮续跑，报告含运行记录。
+- **交付**：`investrag-workflow/scripts/signal_replay.py`、`tests/harness/test_signal_replay.py`、`docs/replay/SIGNAL_REPLAY_REPORT_20261203.md`（完整统计口径+分布+diff 表+抽验明细+零写入证据）、`docs/replay/signal_replay_report_20261203.json`、`docs/replay/signals_sha256_evidence_20261203.json`、`docs/replay/collect_summary_20261203.json`；`push_gate.py` 仅移植 #197 已认可的 collect_all/DecisionLogger.entry 骨架（默认行为不变）。
+
 ### sites — 同步 Kaze 浏览器站点画像（cls.cn、xueqiu.com）
 
 - **需求与实现**：用户要求把 Kaze 浏览器里各站点的 `site.md` 同步进本仓。Kaze 画像位于 `~/Library/Application Support/Kite/agent/workspace/*.site.md`，实测共 6 份：`cls`、`iwencai`、`robo`、x.com（两份同内容）、`xueqiu`。其中 `x.com`、`iwencai.com` 与仓内既有版逐字一致，`robo.datayes.com` 仓内为更晚整理的精简画像，均不改动；本次新增 `sites/cls.cn/site.md` 与 `sites/xueqiu.com/site.md`，按 `sites/README.md` 的 profile 结构（frontmatter + `## Overview` / `Page map` / `How to` / `Endpoints` / `Where the data is` / `Pitfalls`，逐行标注 `(✓ 2026-11-16)`）重写，保留全部端点、参数契约、签名算法与踩坑项。同步时按仓规脱敏：删除 Kaze 原文中的登录账号名，`Cookie` 示例里被替换为占位符的 cookie 名统一还原为公开的 `xq_a_token`，不写入任何令牌、账户 ID 或用户数据。`sites/README.md` 画像表补两行。另按仓规将 `sites/x.com/site.md` 请求头示例里的 X Web 客户端公开静态 Bearer 常量换成 `{web_bearer}` 占位，并注明从浏览器 Network 面板的 GraphQL 请求头读取；该常量本就全网公开，属占位整理而非泄露修复。
