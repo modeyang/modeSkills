@@ -111,6 +111,57 @@ class KBIsolationGuard(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(payload["status"], "succeeded", payload)
 
+    def test_step_commands_pin_branch_adapters_for_log_and_signal_push(self):
+        """隔离验证的 log/signal_push 必须运行被测分支的适配器文件，且外发被阻断。
+
+        环境变量只接受字面路径（env 加载器不做 ${...} 展开）；探针阻断真实外发，
+        只记录被加载模块的 __file__ 作为「实际运行的是分支适配器」的证据。
+        """
+        branch_pusher = LOG_WRITER.parent / "feishu_signal_pusher.py"
+        probe = Path(self.temp.name) / "pusher_probe.py"
+        probe.write_text(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(LOG_WRITER.parent)!r})\n"
+            "import feishu_signal_pusher as pusher\n"
+            "calls = []\n"
+            "def blocked_send(_text):\n"
+            "    calls.append('blocked')\n"
+            "    return {'code': -1, 'channel': 'validation-mock'}\n"
+            "pusher.push_via_available_channel = blocked_send\n"
+            "rc = pusher.main()\n"
+            "Path(os.environ['INVESTRAG_RUN_DIR'], 'push_probe.json').write_text(\n"
+            "    json.dumps({'rc': rc, 'calls': len(calls), 'module_file': pusher.__file__}))\n"
+            "sys.exit(rc)\n",
+            encoding="utf-8")
+        env_log, env_push = "INVESTRAG_STEP_CMD_LOG", "INVESTRAG_STEP_CMD_SIGNAL_PUSH"
+        original = {key: os.environ.get(key) for key in (env_log, env_push)}
+        os.environ[env_log] = f"python3 '{LOG_WRITER}'"
+        os.environ[env_push] = f"python3 '{probe}'"
+        try:
+            code, payload = self._run_cli([
+                "run", "--source-type", "extracted",
+                "--source-uri", str(self._source_note()),
+                "--kb-root", str(self.kb),
+            ])
+        finally:
+            for key, value in original.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "succeeded", payload)
+        run_dir = next((Path(self.temp.name) / "runtime" / "exports").glob("run_*"))
+        log_step = json.loads((run_dir / "step8_log.json").read_text(encoding="utf-8"))
+        self.assertEqual(log_step["command"], f"python3 '{LOG_WRITER}'")
+        push_step = json.loads((run_dir / "step6_signal_push.json").read_text(encoding="utf-8"))
+        self.assertEqual(push_step["command"], f"python3 '{probe}'")
+        self.assertIn(str(LOG_WRITER.parent), probe.read_text(encoding="utf-8"), "探针必须钉住分支适配器目录")
+        probe_result = json.loads((run_dir / "push_probe.json").read_text(encoding="utf-8"))
+        self.assertEqual(probe_result["module_file"], str(branch_pusher), probe_result)
+        self.assertEqual(probe_result["calls"], 0, "探针应当阻断全部外发")
+
     def test_run_persists_canonical_kb_root_and_retry_reuses_it(self):
         """新 run 持久化 realpath 形式的 kb_root；重试不传覆盖也用记录值。"""
         # 通过指向隔离 KB 的符号链接传参，验证持久化的是 realpath 规范形式

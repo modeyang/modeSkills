@@ -91,6 +91,7 @@ class HarnessOrchestrator:
         recorded = run.get("kb_root") or None
         if (run.get("source_type") or "manual") != "manual" and not recorded and effective_kb_root:
             # Legacy run: persist the explicitly supplied root so later retries need no override.
+            # Note: this write-back happens even when the retry ends with "no retry needed".
             self.ledger.set_run_kb_root(run_id, effective_kb_root)
 
         steps = self.ledger.list_steps(run_id)
