@@ -36,7 +36,7 @@ def daily_report(ledger: HarnessLedger, date_str: Optional[str] = None) -> Dict[
     }
 
 
-def failed_report(ledger: HarnessLedger) -> Dict[str, List[dict]]:
+def failed_report(ledger: HarnessLedger) -> dict[str, Any]:
     failed = [
         run
         for run in ledger.list_runs()

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "v3"))
 
@@ -30,14 +32,21 @@ def main(argv: list[str] | None = None) -> int:
     if not (root / "AGENTS.md").is_file() or not (root / "SCHEMA.md").is_file():
         parser.error("kb-root must contain AGENTS.md and SCHEMA.md")
     sys.path.insert(0, str(args.library.resolve() / "scripts"))
-    from harness.bridges.workflow_steps import WorkflowStepBridge
-    from harness.ledger import HarnessLedger
-    from harness.models import RunRequest, StepResult
-    from harness.orchestrator import HarnessOrchestrator
-    from harness.skills.observer import SkillObserver
+    workflow_steps = importlib.import_module("harness.bridges.workflow_steps")
+    harness_ledger = importlib.import_module("harness.ledger")
+    harness_models = importlib.import_module("harness.models")
+    harness_orchestrator = importlib.import_module("harness.orchestrator")
+    harness_observer = importlib.import_module("harness.skills.observer")
+    WorkflowStepBridge = workflow_steps.WorkflowStepBridge
+    HarnessLedger = harness_ledger.HarnessLedger
+    RunRequest, StepResult = harness_models.RunRequest, harness_models.StepResult
+    HarnessOrchestrator = harness_orchestrator.HarnessOrchestrator
+    SkillObserver = harness_observer.SkillObserver
 
     spec = importlib.util.spec_from_file_location("finagent_business", Path(__file__).with_name("investrag_workflow_bridge.py"))
-    business = importlib.util.module_from_spec(spec)
+    if spec is None or spec.loader is None:
+        parser.error("could not load investrag_workflow_bridge.py")
+    business: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(business)
     business.KB_ROOT = root
 

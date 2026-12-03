@@ -22,6 +22,8 @@ If a step command is not configured:
 - the bridge does passive observation only
 - step status becomes `skipped` (except `ingest`, which is metadata capture)
 
+Configured command strings are tokenized with POSIX `shlex` and launched without a shell. Shell operators and variable expansion are not interpreted; invoke an explicit wrapper such as `bash /abs/path/step.sh` when a shell script is needed.
+
 ## 2. Input Contract (env from harness)
 
 Harness exports these variables to each configured step command:

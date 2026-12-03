@@ -1,5 +1,13 @@
 ## Unreleased
 
+### fix(investrag-workflow): 统一 runtime root 并验证 Signal 推送链路
+
+- **需求**：修复默认 runtime 数据仍指向历史 `.hermes` 目录的问题；在隔离副本运行真实 extracted 来源，确认正式 workflow 到 pusher 的实际边界且零外发。
+- **实现**：默认 DB、push gate 与 step-command env 统一使用 `~/.local/share/investrag-workflow/data`；push gate 检出旧 `.hermes/workspaces/investrag-workflow/data` 时向 stderr 告警并改用新默认，避免新日志/锁/配置写入历史树。Workflow bridge 将所选 ledger DB 父目录作为子进程 runtime root，并读取 `INVESTRAG_KB_ROOT`，支持隔离 KB；step command 经 `shlex` 解析为 argv 后无 shell 启动，并同步更新命令契约。另修正 `failed_report` 返回类型标注。
+- **验证**：隔离副本真实 extracted 文件哈希一致；完整 harness ledger run succeeded；step1–6 产物链见 [`ISOLATED_SIGNAL_WORKFLOW_VALIDATION_20261203.md`](skills/investrag-workflow/docs/ISOLATED_SIGNAL_WORKFLOW_VALIDATION_20261203.md)。信号步骤实际 skipped、未产 Signal artifact；pusher 确实执行并返回 `no signal artifact, skipped`，发送函数计数为 0，`gate_decisions.jsonl` 未生成。业务测试 85 项通过；`lock check` 在重算 registry hash 后通过。旧 `.hermes` 数据只读核实为 22,335,488 bytes、2,745 runs，未迁移或改写。
+- **限制**：verify、knowledge、signal 命令未配置，因此本次不能证明真实 Signal 生成后的门禁判定；需补齐 signal 产物后才能验证决策日志字段与 verdict。`finagent-workflow-runner.py` 使用 DB 父目录传 runtime root，且其独立流程的 signal_push 明确跳过。
+- **交付**：`skills/investrag-workflow/scripts/harness/{models.py,bridges/workflow_steps.py,adapters/push_gate.py,adapters/investrag-step-commands.env}`、命令契约、测试、验证报告、`skills/finagent-monitor/scripts/finagent-workflow-runner.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### feat(investrag-workflow): 推送门禁 v1——可配置骨架 + 实盘缺陷收敛（master 先审）
 
 - **需求**：owner 在 Orca item 81 确认验收标准并授权 v1。把 v1.2 推送闸抽成可拆卸/可配置骨架，收敛三处实盘缺陷，保持 `>=B+` 准入不可旁路、dry-run 零副作用、默认行为与 v1.2 等价（仅获批差异单列）。基线 `main` `76cb53f4b`（含已合并 #194）。

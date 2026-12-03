@@ -72,8 +72,13 @@ def default_config() -> dict:
 
 
 def _runtime_root() -> Path:
-    return Path(os.environ.get("INVESTRAG_RUNTIME_ROOT") or os.environ.get("INVESTRAG_RUN_DIR")
-                or "~/.hermes/workspaces/investrag-workflow/data").expanduser()
+    root = Path(os.environ.get("INVESTRAG_RUNTIME_ROOT") or os.environ.get("INVESTRAG_RUN_DIR")
+                or "~/.local/share/investrag-workflow/data").expanduser().resolve()
+    legacy = (Path.home() / ".hermes/workspaces/investrag-workflow/data").resolve()
+    if root == legacy or legacy in root.parents:
+        print(f"INVESTRAG_RUNTIME_ROOT points to read-only legacy data; using {Path.home() / '.local/share/investrag-workflow/data'}", file=sys.stderr)
+        return Path.home() / ".local/share/investrag-workflow/data"
+    return root
 
 
 def _config_path() -> Path | None:

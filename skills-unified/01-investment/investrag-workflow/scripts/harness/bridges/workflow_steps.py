@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -159,11 +160,11 @@ class WorkflowStepBridge:
         env["INVESTRAG_SOURCE_URI"] = source_uri
         env["INVESTRAG_RATING"] = rating
         env["INVESTRAG_RUN_DIR"] = str(run_dir)
+        env["INVESTRAG_RUNTIME_ROOT"] = str(run_dir.parent.parent)
         env["INVESTRAG_KB_ROOT"] = str(kb_root)
 
         process = subprocess.run(
-            command,
-            shell=True,
+            shlex.split(command),
             text=True,
             capture_output=True,
             env=env,
@@ -324,7 +325,7 @@ class WorkflowStepBridge:
             mock_root = run_dir / "mock_investrag"
             mock_root.mkdir(parents=True, exist_ok=True)
             return mock_root
-        return Path(KNOWLEDGE_BASE_ROOT)
+        return Path(os.environ.get("INVESTRAG_KB_ROOT") or KNOWLEDGE_BASE_ROOT)
 
     def _resolve_source_path(self, source_uri: str) -> Optional[Path]:
         if source_uri.startswith("file://"):
