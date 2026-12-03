@@ -1,0 +1,26 @@
+name: investrag-workflow-ci
+
+on:
+  push:
+    paths:
+      - "skills-unified/01-investment/investrag-workflow/**"
+      - ".github/workflows/investrag-workflow-ci.yml"
+  pull_request:
+    paths:
+      - "skills-unified/01-investment/investrag-workflow/**"
+      - ".github/workflows/investrag-workflow-ci.yml"
+
+jobs:
+  harness:
+    name: "INVESTRAG push gate & harness tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run investrag harness business tests (offline, no external sends)
+        working-directory: skills-unified/01-investment/investrag-workflow
+        run: python -m unittest discover -s tests/harness -p 'test_*.py' -v
