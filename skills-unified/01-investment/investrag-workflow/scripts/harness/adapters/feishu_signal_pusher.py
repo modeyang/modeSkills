@@ -235,6 +235,16 @@ def main() -> int:
 
     # 推送闸 v1.2：市场已反应/已消化的不自动推送（防 KB 诱导追高）；
     # gray 短跟踪 T+1 由跟踪流程补推；字段缺失保持原行为（向后兼容）。
+    # 推文类来源缺 price_status 时先计算写入（T+0 三态，腾讯日K），再进闸。
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from price_status_writer import ensure_price_status  # noqa: PLC0415
+        written = ensure_price_status(Path(signal_info["path"]))
+        if written:
+            signal_info["content"] = Path(signal_info["path"]).read_text(encoding="utf-8")
+            print(f"price_status writer: {written}")
+    except Exception as exc:  # 写入失败不阻断：缺字段走原兼容路径，但记录可见
+        print(f"price_status writer failed: {type(exc).__name__}: {exc}")
     price_status = extract_price_status(signal_info["content"])
     if price_status in _PUSH_VETO_STATUS:
         print(f"price_status={price_status} — push vetoed (market already reacted/digested)")

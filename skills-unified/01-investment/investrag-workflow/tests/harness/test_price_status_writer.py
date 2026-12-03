@@ -1,0 +1,96 @@
+"""price_status T+0 写入器：v1.2 三态阈值 / 推文来源限定 / 幂等 / 缺数据保守。"""
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+ADAPTERS = Path(__file__).resolve().parents[2] / "scripts/harness/adapters"
+import sys
+sys.path.insert(0, str(ADAPTERS))
+spec = importlib.util.spec_from_file_location("psw_under_test", ADAPTERS / "price_status_writer.py")
+psw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(psw)
+
+# 与阈值实证同构的K线：prev close 10 vol 1000（20日均量近似1000）
+def k(day_close, day_vol, date="2026-12-02"):
+    prior = [[f"2026-11-{d:02d}", "10", "10", "10", "10", "1000"] for d in range(10, 30)]
+    return prior + [["2026-12-01", "10", "10", "10", "10", "1000"],
+                    [date, "10", str(day_close), str(day_close), "10", str(day_vol)]]
+
+SIG = """---
+date: 2026-12-02
+rating: B+
+sources:
+- x.com/a/status/1
+signal_targets:
+- {{code: {code}.SZ, name: 测试, thesis: t}}
+---
+body"""
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_v12_thresholds(self):
+        # 20cm：+20%→reacting；+8.35%→gray（盲区）；+3.78%×2.34倍量→reacting；+2.73%×2.14→unreacted
+        self.assertEqual(psw.classify_t0(20.0, 1.8, 1.9, True, 20), "reacting")
+        self.assertEqual(psw.classify_t0(8.35, 1.06, 1.22, False, 20), "gray")
+        self.assertEqual(psw.classify_t0(3.78, 1.27, 2.34, False, 20), "reacting")
+        self.assertEqual(psw.classify_t0(2.73, 0.98, 2.14, False, 20), "unreacted")
+        # 主板：+4.18%×量比2.14→gray（温和放量存疑）；+6%→gray；-2.76%→unreacted
+        self.assertEqual(psw.classify_t0(4.18, 2.14, 1.97, False, 10), "gray")
+        self.assertEqual(psw.classify_t0(6.0, 1.0, 1.0, False, 10), "gray")
+        self.assertEqual(psw.classify_t0(-2.76, 0.7, 1.02, False, 10), "unreacted")
+
+    def test_board_limit(self):
+        self.assertEqual(psw.board_limit("300843"), 20)
+        self.assertEqual(psw.board_limit("688629"), 20)
+        self.assertEqual(psw.board_limit("600186"), 10)
+        self.assertEqual(psw.board_limit("002371"), 10)
+
+
+class WriterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.sig = Path(self.temp.name) / "s.md"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_tweet_source_missing_field_written_reacting(self):
+        self.sig.write_text(SIG.format(code="300843"))
+        v = psw.ensure_price_status(self.sig, fetch=lambda c: k(12.0, 1800))
+        self.assertEqual(v, "reacting")
+        t = self.sig.read_text()
+        self.assertIn("price_status: reacting", t)
+        self.assertIn("fact_status: unverified", t)
+
+    def test_non_tweet_source_untouched(self):
+        self.sig.write_text(SIG.format(code="300843").replace("x.com/a/status/1", "cninfo.com.cn/ann/1"))
+        v = psw.ensure_price_status(self.sig, fetch=lambda c: k(12.0, 1800))
+        self.assertIsNone(v)
+        self.assertNotIn("price_status", self.sig.read_text())
+
+    def test_idempotent_existing_field_not_overwritten(self):
+        self.sig.write_text(SIG.format(code="300843").replace("rating: B+", "rating: B+\nprice_status: gray"))
+        v = psw.ensure_price_status(self.sig, fetch=lambda c: k(12.0, 1800))
+        self.assertEqual(v, "gray")  # 不覆盖裁决器改写的字段
+        self.assertEqual(self.sig.read_text().count("price_status"), 1)
+
+    def test_missing_kline_conservative_gray(self):
+        self.sig.write_text(SIG.format(code="300843"))
+        v = psw.ensure_price_status(self.sig, fetch=lambda c: None)
+        self.assertEqual(v, "gray")
+
+    def test_multi_target_any_reacting_wins(self):
+        text = SIG.format(code="300843") + "\n- {code: 600186.SH, name: b, thesis: t}"
+        # 第二个 target 在 body 里没关系——targets 正则扫全文；构造两个都在 frontmatter
+        text = SIG.format(code="300843").replace(
+            "- {code: 300843.SZ, name: 测试, thesis: t}",
+            "- {code: 300843.SZ, name: 测试, thesis: t}\n- {code: 600186.SH, name: b, thesis: t}")
+        self.sig.write_text(text)
+        def fetch(c):
+            return k(12.0, 1800) if c.startswith("sz") else k(10.0, 900)
+        self.assertEqual(psw.ensure_price_status(self.sig, fetch=fetch), "reacting")
+
+
+if __name__ == "__main__":
+    unittest.main()
