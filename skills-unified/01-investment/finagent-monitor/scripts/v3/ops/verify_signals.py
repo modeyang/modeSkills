@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import http.client
 import json
+import re
 import os
 import sqlite3
 import sys
@@ -372,6 +373,7 @@ def main() -> int:
     try:
         imported_bookmarks = 0
         imported_reports = 0
+        imported_announcements = 0
         errors: list[str] = []
 
         if args.bookmarks_json:
@@ -401,6 +403,31 @@ def main() -> int:
             except Exception as exc:
                 errors.append(f"echopai_reports: {type(exc).__name__}: {exc}")
 
+        # 三期：巨潮官方公告→ primary 证据（verified_primary 首个真实数据源）。
+        # 失败不阻断核验流水线，只记 error。
+        if not args.skip_fetch:
+            try:
+                from finagent_monitor_v3.analysis.announcements import import_announcements
+                codes = []
+                for name in _accepted_entity_names(conn):
+                    code = re.match(r"^(\d{6})$", str(name).strip())
+                    if code:
+                        codes.append(code.group(1))
+                # 实体名多为中文简称；从 signal_evidence 已有证据的代码字段兼容取数
+                for (ents,) in conn.execute(
+                        "SELECT entities_json FROM signal_evidence ORDER BY published_at DESC LIMIT 200"):
+                    try:
+                        for e in json.loads(ents) or []:
+                            if isinstance(e, str) and re.fullmatch(r"\d{6}", e):
+                                codes.append(e)
+                    except (ValueError, TypeError):
+                        continue
+                if codes:
+                    imported_announcements = import_announcements(conn, codes[:30])
+                    conn.commit()
+            except Exception as exc:
+                errors.append(f"cninfo_announcements: {type(exc).__name__}: {exc}")
+
         summary = verify_recent_signals(
             conn,
             limit=args.limit,
@@ -411,6 +438,7 @@ def main() -> int:
         output = {
             "imported_bookmarks": imported_bookmarks,
             "imported_reports": imported_reports,
+            "imported_announcements": imported_announcements,
             "errors": errors,
             "writeback": not args.dry_run,
             **summary,
