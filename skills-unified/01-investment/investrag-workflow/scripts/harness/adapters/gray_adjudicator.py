@@ -103,6 +103,20 @@ def main() -> int:
     kb = Path(args.kb_root).expanduser()
     today = datetime.now().date()
     results = []
+    # 旁路标记回收：pusher 落盘也失败时写的 .pending-gray → 补写 frontmatter gray 后接管
+    for sidecar in sorted((kb / "03_memory" / "signals").glob("*.md.pending-gray")):
+        sig_path = Path(str(sidecar)[: -len(".pending-gray")])
+        try:
+            text = sig_path.read_text(encoding="utf-8")
+            if not re.search(r"^\s*price_status:", text, re.MULTILINE) and text.startswith("---"):
+                parts = text.split("---", 2)
+                sig_path.write_text("---" + parts[1].rstrip("\n") +
+                                    "\nprice_status: gray\nprice_status_source: fail_closed\n---" + parts[2],
+                                    encoding="utf-8")
+            sidecar.unlink()
+            results.append({"file": sig_path.name, "recovered_from": "pending-gray"})
+        except OSError as exc:
+            results.append({"file": sig_path.name, "sidecar_error": str(exc)[:120]})
     for sig in sorted((kb / "03_memory" / "signals").glob("*.md")):
         text = sig.read_text(encoding="utf-8")
         m = _PRICE_RE.search(text)
