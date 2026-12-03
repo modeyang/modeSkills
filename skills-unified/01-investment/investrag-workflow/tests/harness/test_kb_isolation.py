@@ -31,6 +31,8 @@ LOG_WRITER = Path(__file__).resolve().parents[2] / "scripts" / "harness" / "adap
 
 def production_snapshot() -> bytes:
     """生产库 HEAD 与全部工作树状态的逐字节快照（含未跟踪文件）。"""
+    if not (PRODUCTION_KB / ".git").is_dir():
+        return b""  # 非生产检出环境（CI 等）：快照恒为空，等价于不比对
     head = subprocess.run(["git", "-C", str(PRODUCTION_KB), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=True).stdout
     status = subprocess.run(
@@ -158,6 +160,7 @@ class KBIsolationGuard(unittest.TestCase):
         self.assertIn(again["status"], ("succeeded", "no retry needed"), again)
 
 
+@unittest.skipUnless((PRODUCTION_KB / '.git').is_dir(), 'production INVESTRAG checkout required')
 class LegacyLedgerMigration(unittest.TestCase):
     """旧库（无 kb_root 列）迁移后可读；旧 non-manual run 重试必须显式声明。"""
 
