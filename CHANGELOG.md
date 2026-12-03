@@ -1,6 +1,14 @@
 ## Unreleased
 
-### feat(investrag-workflow): 推送门禁 v1——可配置骨架 + 实盘缺陷收敛（master 先审）
+### feat(investrag-auto-github): 入库后白名单同步与脏状态巡检
+
+- **需求**：INVESTRAG 入库完成后仅同步本次实际产物；同步失败不阻断入库并留下重试清单；提供只读工作树巡检。
+- **实现**：FinAgent runner 在 `log` 成功后从各步骤 workflow JSON 读取 raw/extracted/source_index 三件套及 log 步骤产物，调用 `scripts/sync_github.sh <commit-msg> <path...>`；失败写 `outputs/finagent_sync_retry.jsonl`。生产符号链接指向 modeSkills main，PR 合并后接线方生效。
+- **验证**：INVESTRAG `tests.test_sync_github` 与 `tests.test_kb_dirty_check`；modeSkills `scripts.tests.test_workflow_sync`。真实链路、隔离 clone 推送与 launchd 安装尚待验收/审批。
+- **限制**：生产链路不会在 PR 合并前启用；同步失败记录留给人工/后续重试，不自动重放；launchd plist 未安装。
+- **交付**：INVESTRAG `scripts/{sync_github.py,sync_github.sh,kb-dirty-check}`、对应 tests、`.gitignore`；modeSkills `finagent-workflow-runner.py`、定向测试与本 CHANGELOG。
+
+
 
 - **需求**：owner 在 Orca item 81 确认验收标准并授权 v1。把 v1.2 推送闸抽成可拆卸/可配置骨架，收敛三处实盘缺陷，保持 `>=B+` 准入不可旁路、dry-run 零副作用、默认行为与 v1.2 等价（仅获批差异单列）。基线 `main` `76cb53f4b`（含已合并 #194）。
 - **实现**：新增扁平两模块 `scripts/harness/adapters/market_data.py`（动态 n 根腾讯日 K + 盘中主备 `tencent_qt`/`eastmoney_f50`，5 日量比与 1 日 `v/pv`、20 日 `v20` 严格分口径）与 `push_gate.py`（共享 `build_signal_context` 四种 targets fallback、评级准入、有序门禁链 `veto>defer>allow` 聚合、≤40 行 JSON 配置内置 v1.2 等价默认、`DecisionLogger` 写 `gate_decisions.jsonl`）。改造 `feishu_signal_pusher.py` 与 `gray_adjudicator.py` 共用二者；删除已抽离的 `price_status_writer.py`。获批差异：补 `A+`、兼容 `grade`（`signal_tier>rating>grade`）、复用 #191 `lark-cli` 降级、`companies` fallback、动态 K 线根数、按实际已收盘交易日判超时（修周末/长假误杀）、`gray_vr_chg_le=null` 修 20cm `(5%,7%]` 非单调、`unknown`/非法值区分。配置损坏 fail-closed 落盘 gray 并 exit 1；补推失败可重试、成功后复跑不重发。飞书首行格式不变（`price_status` 展示 deferred 待 v2）。
