@@ -324,6 +324,50 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(ctx.tier, "A-")
         self.assertEqual({t.code for t in ctx.targets}, {"300408"})
 
+    def test_coverage_headline_and_day_adjust_edge_listing(self):
+        # 覆盖率结论进正文开头；day 回退行边缘统计（0条也要明说）。
+        self.klines["sz300001"] = series(DAYS, [10] * 7, [100] * 7)
+        self.add_signal("cov", signal_text(day="2026-12-01"))
+        self.add_signal("no_code", signal_text(targets="- 某公司", day="2026-12-01"))
+
+        def fake_read(provider_self, url):
+            ticker = url.split("param=", 1)[-1].split(",", 1)[0]
+            rows = self.klines.get(ticker)
+            if rows is None:
+                raise OSError(f"offline fixture missing {ticker}")
+            key = "day" if ticker == "sz300001" else "qfqday"
+            provider_self.adjust_by_ticker[ticker] = "day" if key == "day" else "qfq"
+            return json.dumps({"data": {ticker: {key: rows}}}).encode()
+
+        args = SimpleNamespace(**vars(self.args))
+        with patch.object(market.MarketDataProvider, "_read", autospec=True, side_effect=fake_read):
+            replay["collect"](args, now=NOW)
+        report = replay["build_report"](self.out)
+        self.assertEqual(report["coverage"]["determinate"], 1)
+        self.assertEqual(report["coverage"]["samples"], 2)
+        self.assertEqual(report["coverage"]["pct"], 50.0)
+        markdown = replay["render_markdown"](report)
+        head = markdown.split("## 1.")[0]
+        self.assertIn("覆盖率结论", head)
+        self.assertIn("50.0%", head)
+        self.assertIn("更根本的限制", head)
+        # 本 fixture chg=0/vr=1：无边缘 → 明说 0 条。
+        self.assertEqual(report["day_adjust"]["rows"], 1)
+        self.assertEqual(report["day_adjust"]["edge_count"], 0)
+        self.assertIn("0 条边缘", markdown)
+        # 边缘 fixture：20cm chg=11.5%（距12%阈值0.5%）→ 单列。
+        edge_rows = series(DAYS, [10, 10, 10, 10, 10, 11.15, 11.15], [100] * 7)
+        self.klines["sz300001"] = edge_rows
+        fresh = self.root / "edge-out"
+        with patch.object(market.MarketDataProvider, "_read", autospec=True, side_effect=fake_read):
+            replay["collect"](SimpleNamespace(**{**vars(self.args), "out": fresh}), now=NOW)
+        edge_report = replay["build_report"](fresh)
+        self.assertEqual(edge_report["day_adjust"]["edge_count"], 1)
+        row = edge_report["day_adjust"]["edge_rows"][0]
+        self.assertEqual(row["code"], "300001")
+        self.assertTrue(row["near_chg_threshold"])
+        self.assertIn("11.5", replay["render_markdown"](edge_report))
+
     def test_kline_host_fallback_stays_same_endpoint(self):
         # web 主机限流（OSError）→ 回退 ifzq.gtimg.cn 同接口同参数，仍零外发第三方。
         self.klines["sz300001"] = series(DAYS, [10] * 7, [100] * 7)

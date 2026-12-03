@@ -722,6 +722,20 @@
     "qfq": 924,
     "day": 35
   },
+  "day_adjust": {
+    "rows": 35,
+    "edge_definition": "chg 距板块 reacting 阈值（10cm 7% / 20cm 12%）±1% 以内，或 vr 距 2.0 ±0.2 以内",
+    "edge_rows": [],
+    "edge_count": 0,
+    "min_chg_distance": 1.8228,
+    "min_vr_distance": 0.3344
+  },
+  "coverage": {
+    "determinate": 185,
+    "samples": 426,
+    "pct": 43.4,
+    "conclusion": "闸门对现存正式 Signal 只能管到 43%，另一半解析不出代码级标的——这是比快速班零流量更根本的限制"
+  },
   "ex_dividend_during_window_tickers": [
     "000636.SZ",
     "000733.SZ",

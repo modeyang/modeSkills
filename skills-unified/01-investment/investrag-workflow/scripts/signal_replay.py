@@ -565,6 +565,52 @@ def collect(args, now: datetime | None = None) -> dict:
 # ---------------------------------------------------------------------------
 # report
 # ---------------------------------------------------------------------------
+def _coverage_summary(determinate: int, total: int) -> dict:
+    pct = round(determinate / total * 100, 1) if total else 0.0
+    return {"determinate": determinate, "samples": total, "pct": pct,
+            "conclusion": f"闸门对现存正式 Signal 只能管到 {pct:.0f}%，"
+                          "另一半解析不出代码级标的——这是比快速班零流量更根本的限制"}
+
+
+def _day_min_distance(entries: list[dict], metric: str) -> float | None:
+    """day 回退行距阈值的最近距离（取证：0 条边缘时说明余量）。"""
+    distances = []
+    for e in entries:
+        for m in e["targets_metrics"]:
+            if m.get("adjust") != "day" or m["data_source"] is None:
+                continue
+            if metric == "chg":
+                limit = 12.0 if m["board_limit"] == 20 else 7.0
+                distances.append(abs(m["chg_pct"] - limit))
+            else:
+                distances.append(abs(m["vol_ratio"] - 2.0))
+    return round(min(distances), 4) if distances else None
+
+
+def _day_adjust_edge_rows(entries: list[dict]) -> list[dict]:
+    """day（不复权回退）行中判定位于阈值边缘的样本，供 master 用 qfq 复算核对是否翻转。
+
+    边缘定义：chg 距板块 reacting 阈值（10cm 7% / 20cm 12%）±1% 以内，
+    或 vr 距 gray_vr_gt=2.0 ±0.2 以内。
+    """
+    rows = []
+    for e in entries:
+        for m in e["targets_metrics"]:
+            if m.get("adjust") != "day" or m["data_source"] is None:
+                continue
+            limit = 12.0 if m["board_limit"] == 20 else 7.0
+            near_chg = abs(m["chg_pct"] - limit) <= 1.0
+            near_vr = abs(m["vol_ratio"] - 2.0) <= 0.2
+            if near_chg or near_vr:
+                rows.append({"signal_id": e["signal_id"], "signal_date": e["signal_date"],
+                             "code": m["code"], "suffix": m["suffix"], "bar_date": m["bar_date"],
+                             "board_limit": m["board_limit"], "chg_pct": m["chg_pct"],
+                             "vol_ratio": m["vol_ratio"], "v20": m["v20"],
+                             "v1_verdict": m["target_verdict"], "v12_verdict": m["v12_verdict"],
+                             "near_chg_threshold": near_chg, "near_vr_threshold": near_vr})
+    return rows
+
+
 def build_report(out: Path, seed: int = 20261203, sample_count: int = 10) -> dict:
     entries = load_entries(out)
     total = len(entries)
@@ -613,6 +659,7 @@ def build_report(out: Path, seed: int = 20261203, sample_count: int = 10) -> dic
                           for row in e["targets_metrics"] if row.get("ex_dividend_during_window")})
     adjust_counts = Counter(row.get("adjust") for e in entries for row in e["targets_metrics"]
                             if row["data_source"] is not None)
+    day_edge_rows = _day_adjust_edge_rows(entries)
 
     # 随机抽验（固定种子可复现，不挑样本）：从全部可判定信号中抽，展开其全部标的行。
     rng = random.Random(seed)
@@ -667,6 +714,15 @@ def build_report(out: Path, seed: int = 20261203, sample_count: int = 10) -> dic
             "band_20cm_5_7_vr_gt2_count": sum(1 for row in band_rows if row["vol_ratio"] > 2),
         },
         "adjust_counts": dict(adjust_counts),
+        "day_adjust": {
+            "rows": adjust_counts.get("day", 0),
+            "edge_definition": "chg 距板块 reacting 阈值（10cm 7% / 20cm 12%）±1% 以内，或 vr 距 2.0 ±0.2 以内",
+            "edge_rows": day_edge_rows,
+            "edge_count": len(day_edge_rows),
+            "min_chg_distance": _day_min_distance(entries, "chg"),
+            "min_vr_distance": _day_min_distance(entries, "vr"),
+        },
+        "coverage": _coverage_summary(len(determinate), total),
         "ex_dividend_during_window_tickers": [f"{c}.{s}" for c, s in ex_dividend],
         "random_recheck_samples": samples,
         "zero_side_effects": {
@@ -724,9 +780,37 @@ def _render_diff_section(diff: dict) -> list[str]:
     return lines
 
 
+def _render_day_adjust_section(day: dict, adjust_counts: dict) -> list[str]:
+    """day（不复权回退）标的单列说明 + 阈值边缘逐条取证（master 硬要求①）。"""
+    lines = ["", "## 5.1 day（不复权回退）标的单列说明", "",
+             f"qfqday 缺失回退 day 的共 **{day['rows']} 行**（adjust_counts：{adjust_counts}），"
+             "均为腾讯对该标的不提供 qfq 序列（以科创板为主）；窗口内无除权的标的 day 与 qfq 数值一致。",
+             f"阈值边缘定义：{day['edge_definition']}。",
+             f"**边缘条数：{day['edge_count']} 条**" +
+             ("——0 条边缘，day 回退不影响任何判定，无需 qfq 翻转核对。" if not day["edge_rows"]
+              else "，逐条列出供 master 用 qfq 复算核对是否翻转："), ""]
+    if not day["edge_rows"] and day.get("min_chg_distance") is not None:
+        lines += [f"取证余量：全部 day 行中 chg 距最近板块阈值最小 **{day['min_chg_distance']}%**（>1%），"
+                  f"vr 距 2.0 最小 **{day['min_vr_distance']}**（>0.2）。", ""]
+    if day["edge_rows"]:
+        lines += ["| signal_id | 标的 | bar_date | 板块 | chg% | vr | v20 | v1判定 | 边缘 |",
+                  "|---|---|---|---:|---:|---:|---:|---|---|"]
+        for row in day["edge_rows"]:
+            edge = ("chg近阈值" if row["near_chg_threshold"] else "") + \
+                   (" vr近2.0" if row["near_vr_threshold"] else "")
+            lines.append(f"| {row['signal_id']} | {row['code']}.{row['suffix']} | {row['bar_date']} | "
+                         f"{row['board_limit']}cm | {fmt(row['chg_pct'])} | {fmt(row['vol_ratio'])} | "
+                         f"{fmt(row['v20'])} | {row['v1_verdict']} | {edge.strip()} |")
+        lines.append("")
+    return lines
+
+
 def render_markdown(report: dict) -> str:
     t = report["totals"]
-    lines = ["# INVESTRAG 正式 Signal 历史回放报告（方案 B / push gate v1 dry-run）", ""]
+    cov = report["coverage"]
+    lines = ["# INVESTRAG 正式 Signal 历史回放报告（方案 B / push gate v1 dry-run）", "",
+             f"> **覆盖率结论：{cov['determinate']}/{cov['samples']} = {cov['pct']}%。"
+             f"{cov['conclusion']}。**", ""]
     lines += [f"- 回放输出 schema：`{report['schema']}`；随机抽验种子 `seed={report['seed']}`",
               "- 数据源：腾讯历史日 K `fqkline/get`（**qfq 前复权**，现时点口径；缺失回退 `day` 并逐行标注）。",
               "- 量比口径：已收盘 bar `vr = 当日量/昨日量（v/pv）`、`v20 = 当日量/前20根有效bar均量`，与现行 `market_data.closed_snapshot` 完全一致；历史 bar 全部已收盘，仍走 v1 完整 bar 校验（`closed_bars`+`closed_snapshot`）。",
@@ -792,6 +876,8 @@ def render_markdown(report: dict) -> str:
               "复权口径：全部样本用 **qfq（前复权，回放运行时点）**；上表标的在信号日之前发生过除权，"
               "qfq 历史价已整体下调，与「不复权历史价」直接比对会不一致；"
               "复算时请用同一 qfq 序列（本报告 close/prev_close 均为 qfq 值），除权日当bar的 chg 为交易所除权口径。", ""]
+
+    lines += _render_day_adjust_section(report["day_adjust"], report["adjust_counts"])
 
     zero = report["zero_side_effects"]
     c = zero.get("collect", {})
