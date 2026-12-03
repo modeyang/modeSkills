@@ -1,5 +1,6 @@
 """price_status T+0 写入器：v1.2 三态阈值 / 推文来源限定 / 幂等 / 缺数据保守。"""
 import importlib.util
+import json
 import unittest.mock
 import tempfile
 import unittest
@@ -152,3 +153,62 @@ class FailClosedAndCacheTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(out["pushed"])
         self.assertIn("push_gate_defer", out["summary"])
+
+
+class FailClosedPersistenceTests(unittest.TestCase):
+    """master 孤儿问题：失败态必须落盘（或旁路标记），裁决器次日可接管。"""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.kb = Path(self.temp.name)/"kb"; self.run = Path(self.temp.name)/"run"
+        (self.kb/"03_memory"/"signals").mkdir(parents=True); self.run.mkdir()
+        self.sig = self.kb/"03_memory"/"signals"/"s.md"
+        self.sig.write_text(SIG.format(code="300843"))
+        (self.run/"step5_signal.json").write_text(json.dumps({"artifacts":[str(self.sig)]}))
+        import importlib.util as iu, os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"INVESTRAG_KB_ROOT":str(self.kb), "INVESTRAG_RUN_DIR":str(self.run)}):
+            sp = iu.spec_from_file_location("pusher_persist", ADAPTERS/"feishu_signal_pusher.py")
+            self.mod = iu.module_from_spec(sp); sp.loader.exec_module(self.mod)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_writer_exception_persists_gray_with_source(self):
+        from unittest.mock import patch
+        with patch.object(self.mod, "feishu_push_markdown", side_effect=AssertionError("不得推送")), \
+             patch("price_status_writer.ensure_price_status", side_effect=RuntimeError("net down")):
+            rc = self.mod.main()
+        self.assertEqual(rc, 0)
+        t = self.sig.read_text()
+        self.assertIn("price_status: gray", t)
+        self.assertIn("price_status_source: fail_closed", t)
+        # 裁决器扫描条件成立：文件里 gray 可被 _PRICE_RE 命中
+        import importlib.util as iu
+        sp = iu.spec_from_file_location("adj_scan", ADAPTERS/"gray_adjudicator.py")
+        adj = iu.module_from_spec(sp); sp.loader.exec_module(adj)
+        m = adj._PRICE_RE.search(t)
+        self.assertTrue(m and m.group(2) == "gray")
+
+    def test_persist_failure_writes_sidecar_and_adjudicator_recovers(self):
+        from unittest.mock import patch
+        with patch.object(self.mod, "feishu_push_markdown", side_effect=AssertionError("不得推送")), \
+             patch("price_status_writer.ensure_price_status", side_effect=RuntimeError("net down")), \
+             patch.object(self.mod, "_persist_fail_closed_gray", side_effect=OSError("disk full")):
+            rc = self.mod.main()
+        self.assertEqual(rc, 0)
+        sidecar = Path(str(self.sig)+".pending-gray")
+        self.assertTrue(sidecar.exists())
+        # 裁决器回收旁路：补写 gray、删标记
+        import importlib.util as iu, subprocess, sys, json as j
+        p = subprocess.run([sys.executable, str(ADAPTERS/"gray_adjudicator.py"),
+                            "--kb-root", str(self.kb)], capture_output=True, text=True, timeout=60)
+        out = j.loads(p.stdout)
+        self.assertTrue(any(r.get("recovered_from") == "pending-gray" for r in out["adjudicated"]))
+        self.assertFalse(sidecar.exists())
+        self.assertIn("price_status: gray", self.sig.read_text())
+
+    def test_existing_price_status_not_overwritten_by_fail_closed(self):
+        self.sig.write_text(SIG.format(code="300843").replace("rating: B+", "rating: B+\nprice_status: reacting"))
+        self.mod._persist_fail_closed_gray(self.sig)
+        self.assertEqual(self.sig.read_text().count("price_status:"), 1)
+        self.assertIn("price_status: reacting", self.sig.read_text())

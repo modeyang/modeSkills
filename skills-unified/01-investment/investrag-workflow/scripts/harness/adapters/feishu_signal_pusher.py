@@ -212,6 +212,21 @@ def write_step_output(success: bool, pushed: bool, message: str = "") -> None:
     out.write_text(json.dumps(payload, ensure_ascii=True, indent=2), encoding="utf-8")
 
 
+def _persist_fail_closed_gray(signal_path: Path) -> None:
+    """失败态落盘：frontmatter 追加 price_status: gray + price_status_source: fail_closed。
+
+    已有 price_status 不覆盖（裁决器改写优先）；无 frontmatter 的文件不碰（抛异常走旁路）。
+    """
+    text = signal_path.read_text(encoding="utf-8")
+    if re.search(r"^\s*price_status:", text, re.MULTILINE):
+        return
+    if not text.startswith("---") or text.count("---") < 2:
+        raise ValueError("signal has no frontmatter; use sidecar")
+    parts = text.split("---", 2)
+    new_text = "---" + parts[1].rstrip("\n") + "\nprice_status: gray\nprice_status_source: fail_closed\n---" + parts[2]
+    signal_path.write_text(new_text, encoding="utf-8")
+
+
 def main() -> int:
     timestamp = utc_now()
 
@@ -244,19 +259,29 @@ def main() -> int:
             signal_info["content"] = Path(signal_info["path"]).read_text(encoding="utf-8")
             print(f"price_status writer: {written}")
     except Exception as exc:
-        # fail-closed（master 复审要求）：writer 异常不得放行推送。
-        # 推文类来源按 gray 处理（宁可延迟交 T+1 裁决，不追高）；
-        # 非推文来源保持原行为（本来就不写字段）。
+        # fail-closed（master 两轮复审）：writer 异常不得放行推送，且失败态必须落盘——
+        # 仅内存标记会让 15:45 裁决器扫不到→永久静默丢弃（孤儿信号）。
+        # 落盘 price_status: gray + price_status_source: fail_closed，裁决器次日接管。
         print(f"price_status writer failed: {type(exc).__name__}: {exc}")
+        tweet_sourced = True  # 模块损坏时无法判定来源，保守按推文处理
         try:
             from price_status_writer import is_tweet_sourced  # noqa: PLC0415
-            if is_tweet_sourced(signal_info["content"]):
-                signal_info["content"] += "\nprice_status: gray\n"  # 仅内存标记进闸，不写文件
-                print("fail-closed: tweet-sourced signal treated as gray")
+            tweet_sourced = is_tweet_sourced(signal_info["content"])
         except Exception:
-            # is_tweet_sourced 也坏了（模块损坏级故障）：同样保守按 gray
-            signal_info["content"] += "\nprice_status: gray\n"
-            print("fail-closed: writer module unavailable, treated as gray")
+            print("fail-closed: writer module unavailable, conservatively tweet-sourced")
+        if tweet_sourced:
+            signal_info["content"] += "\nprice_status: gray\n"  # 内存进闸
+            try:
+                _persist_fail_closed_gray(Path(signal_info["path"]))
+                print("fail-closed: gray persisted for T+1 adjudicator")
+            except Exception as persist_exc:
+                # 落盘也失败（磁盘/权限级故障）：旁路标记文件兜底，裁决器扫描它
+                try:
+                    Path(str(signal_info["path"]) + ".pending-gray").write_text(
+                        f"fail_closed {utc_now()} {type(exc).__name__}\n", encoding="utf-8")
+                    print("fail-closed: pending-gray sidecar written")
+                except Exception as sidecar_exc:
+                    print(f"fail-closed PERSIST FAILED: {persist_exc}; sidecar: {sidecar_exc}")
     price_status = extract_price_status(signal_info["content"])
     if price_status in _PUSH_VETO_STATUS:
         print(f"price_status={price_status} — push vetoed (market already reacted/digested)")
