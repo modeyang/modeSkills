@@ -38,15 +38,18 @@ INVESTRAG_RUN_ID = os.environ.get("INVESTRAG_RUN_ID", "")
 _SIGNAL_STEP_FILE = "step5_signal.json"
 
 # --- 推送闸 v1.2（framework_20261203_推文三层处理，master两轮实测定稿）---
-# price_status 三态：reacting/overreacted 否决自动推送（防追高）；gray 短跟踪 T+1 裁决；
+# price_status 三态：reacting/overreacted/digested 否决自动推送（防追高/无意义推送）；gray 短跟踪 T+1 裁决；
 # unreacted/缺失（非推文类来源或未评估）保持原行为。
 _PUSH_VETO_STATUS = {"reacting", "overreacted", "digested"}
 _PUSH_DEFER_STATUS = {"gray"}
 
 
 def extract_price_status(content: str) -> str | None:
-    """读 signal frontmatter 的 price_status（顶层字段）；缺失返回 None 不阻断。"""
-    m = re.search(r"^price_status:\s*([a-z_]+)\s*$", content, re.MULTILINE)
+    """读 signal frontmatter 的 price_status（顶层字段）；缺失返回 None 不阻断。
+
+    容忍引号与行尾注释（YAML 合法写法）；未知值不放行——返回原值由调用方判。
+    """
+    m = re.search(r"^\s*price_status:\s*['\"]?([a-z_]+)['\"]?", content, re.MULTILINE)
     return m.group(1) if m else None
 
 
