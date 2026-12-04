@@ -1,11 +1,18 @@
 import contextlib
+import importlib
 import io
 import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from scripts.harness import models
+from scripts.harness.bridges.workflow_steps import WorkflowStepBridge
 from scripts.harness.cli import main
+from scripts.harness.ledger import HarnessLedger
+from scripts.harness.skills.observer import SkillObserver
 
 
 class CLITests(unittest.TestCase):
@@ -123,6 +130,49 @@ class CLITests(unittest.TestCase):
         self.assertTrue(os.path.exists(step_map["verify"]["output_ref"]))
         self.assertTrue(os.path.exists(step_map["extract"]["output_ref"]))
         self.assertTrue(os.path.exists(step_map["knowledge"]["output_ref"]))
+
+    def test_default_database_root_uses_local_share(self):
+        with patch.dict(os.environ, {}, clear=True):
+            importlib.reload(models)
+            self.assertEqual(
+                models.DEFAULT_DB_PATH,
+                str(Path.home() / ".local/share/investrag-workflow/data/investrag_harness.db"),
+            )
+        importlib.reload(models)
+
+    def test_extracted_workflow_requires_explicit_kb_root(self):
+        # main 的隔离门禁（#200）取代了 #201 的 env 回退：非 manual 运行不再读
+        # INVESTRAG_KB_ROOT，必须由调用方在 context 里显式给 kb_root。
+        isolated_kb = Path(self.temp.name) / "kb"
+        bridge = WorkflowStepBridge(SkillObserver(HarnessLedger(self.db_path)))
+        self.assertEqual(
+            bridge._resolve_kb_root("extracted", "source.md", Path(self.temp.name), {"kb_root": str(isolated_kb)}),
+            isolated_kb,
+        )
+        with self.assertRaises(ValueError):
+            bridge._resolve_kb_root("extracted", "source.md", Path(self.temp.name), {})
+
+    def test_external_step_receives_database_runtime_root(self):
+        original = os.environ.get("INVESTRAG_STEP_CMD_VERIFY")
+        os.environ["INVESTRAG_STEP_CMD_VERIFY"] = (
+            "python3 -c \"import json,os;"
+            "print(json.dumps({'status':'success','summary':os.environ['INVESTRAG_RUNTIME_ROOT']}))\""
+        )
+        try:
+            code, out = self._run_cli(["run", "--source-uri", "manual://runtime-root"])
+            self.assertEqual(code, 0)
+            run_id = json.loads(out)["run_id"]
+            code, out = self._run_cli(["status", "--run-id", run_id])
+            self.assertEqual(code, 0)
+            verify = next(row for row in json.loads(out)["steps"] if row["step_name"] == "verify")
+            with open(verify["output_ref"], encoding="utf-8") as handle:
+                payload = json.load(handle)
+            self.assertEqual(payload["summary"], str(Path(self.temp.name).resolve()))
+        finally:
+            if original is None:
+                os.environ.pop("INVESTRAG_STEP_CMD_VERIFY", None)
+            else:
+                os.environ["INVESTRAG_STEP_CMD_VERIFY"] = original
 
     def test_step_command_adapter_can_be_injected_by_env(self):
         original = os.environ.get("INVESTRAG_STEP_CMD_VERIFY")

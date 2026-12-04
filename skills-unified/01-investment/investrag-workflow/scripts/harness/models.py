@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 
 DEFAULT_DB_PATH = os.environ.get(
     "INVESTRAG_HARNESS_DB",
-    "/Users/yanggenxing/.hermes/workspaces/investrag-workflow/data/investrag_harness.db",
+    os.path.expanduser("~/.local/share/investrag-workflow/data/investrag_harness.db"),
 )
 
 KNOWLEDGE_BASE_ROOT = "/Users/yanggenxing/INVESTRAG/"
@@ -58,6 +58,9 @@ class RunRequest:
     source_uri: str
     rating: str = "unknown"
     payload: Optional[Dict[str, Any]] = None
+    # Required for non-manual runs: without it the bridge fails closed instead of
+    # defaulting to the production knowledge base.
+    kb_root: str | None = None
 
 
 @dataclass

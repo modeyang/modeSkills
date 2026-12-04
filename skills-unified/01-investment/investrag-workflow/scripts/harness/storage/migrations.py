@@ -26,7 +26,8 @@ def ensure_schema(db_path: str) -> None:
                 error_category TEXT,
                 error_message TEXT,
                 resolution_mode TEXT,
-                needs_review_reason TEXT
+                needs_review_reason TEXT,
+                kb_root TEXT
             )
             """
         )
@@ -117,6 +118,11 @@ def ensure_schema(db_path: str) -> None:
             )
             """
         )
+        # Legacy databases created before kb_root persistence lack the column;
+        # ALTER keeps their runs readable (kb_root stays NULL = "no record").
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        if "kb_root" not in existing:
+            conn.execute("ALTER TABLE runs ADD COLUMN kb_root TEXT")
         conn.commit()
     finally:
         conn.close()

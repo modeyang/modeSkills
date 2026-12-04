@@ -8,6 +8,49 @@
 - **限制**：只服务已手建的合规正式信号；正式 workflow 的 `SIGNAL` 命令未配置、FinAgent 显式 `NO` 两处业务缺口未改。强制干跑仍会拉行情只读数据；入口把 pusher 的 `send_failed:*` 视为明确未送达（通道级超时无法与拒收区分），送达不明兜底只看“已受理未写回/结果不可解析”。#201 的 runtime 路径迁移未复制，合并性已在临时 worktree 验证。
 - **交付**：`skills-unified/01-investment/investrag-workflow/scripts/harness/adapters/{push_signal.py,feishu_signal_pusher.py}`、`tests/harness/test_manual_push_signal.py`、`SKILL.md`、`CHANGELOG.md`。
 
+### fix(investrag-workflow): 统一 runtime root 并验证 Signal 推送链路
+
+- **需求**：修复默认 runtime 数据仍指向历史 `.hermes` 目录的问题；在隔离副本运行真实 extracted 来源，确认正式 workflow 到 pusher 的实际边界且零外发。
+- **实现**：默认 DB、push gate 与 step-command env 统一使用 `~/.local/share/investrag-workflow/data`；push gate 检出旧 `.hermes/workspaces/investrag-workflow/data` 时向 stderr 告警并改用新默认，避免新日志/锁/配置写入历史树。Workflow bridge 将所选 ledger DB 父目录作为子进程 runtime root，并读取 `INVESTRAG_KB_ROOT`，支持隔离 KB；step command 经 `shlex` 解析为 argv 后无 shell 启动，并同步更新命令契约。另修正 `failed_report` 返回类型标注。
+- **验证**：隔离副本真实 extracted 文件哈希一致；完整 harness ledger run succeeded；step1–6 产物链见 [`ISOLATED_SIGNAL_WORKFLOW_VALIDATION_20261203.md`](skills/investrag-workflow/docs/ISOLATED_SIGNAL_WORKFLOW_VALIDATION_20261203.md)。信号步骤实际 skipped、未产 Signal artifact；pusher 确实执行并返回 `no signal artifact, skipped`，发送函数计数为 0，`gate_decisions.jsonl` 未生成。业务测试 85 项通过；`lock check` 在重算 registry hash 后通过。旧 `.hermes` 数据只读核实为 22,335,488 bytes、2,745 runs，未迁移或改写。
+- **限制**：verify、knowledge、signal 命令未配置，因此本次不能证明真实 Signal 生成后的门禁判定；需补齐 signal 产物后才能验证决策日志字段与 verdict。`finagent-workflow-runner.py` 使用 DB 父目录传 runtime root，且其独立流程的 signal_push 明确跳过。
+- **交付**：`skills/investrag-workflow/scripts/harness/{models.py,bridges/workflow_steps.py,adapters/push_gate.py,adapters/investrag-step-commands.env}`、命令契约、测试、验证报告、`skills/finagent-monitor/scripts/finagent-workflow-runner.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
+### fix(investrag-workflow): kb_root 持久化与重试语义（master 复审项）
+
+- **需求**：master 复审 task 5b7a2f8a8a77：FinAgent runner 把已验证的 kb_root 传给 RunRequest 与 retry_run；ledger 持久化新 run 的规范化 kb_root（旧库迁移兼容），重试默认用记录值；无记录的旧 non-manual run 必须显式声明且给清晰错误、绝不回退生产根；有记录时拒绝指向不同根的覆盖（防跨库重放）。
+- **实现**：`runs` 表新增 `kb_root` 列（CREATE TABLE 含新列 + ensure_schema 对旧库 PRAGMA 探测后 ALTER 迁移）；`create_run` 持久化 realpath 规范化根；orchestrator `retry_run` 解析顺序＝记录值优先 → 覆盖必须与记录一致（不一致抛 `kb_root override ... does not match ... refusing cross-knowledge-base replay`）→ 旧记录为空时必须显式传入（否则抛 `no recorded kb_root ... refusing to fall back to the production knowledge base`），显式传入后回写记录（`set_run_kb_root`），manual 来源不受约束；CLI retry 捕获 ValueError 返回 `retry_refused` exit 1；FinAgent runner 的 run/retry 均显式传 `kb_root=str(root)`。
+- **验证**：investrag-workflow 94 项全绿，新增 `test_kb_isolation.py` 的持久化/重试语义/旧库迁移 10 项（含真实 CLI retry、旧库 ALTER 迁移、跨根覆盖拒绝后原 run 仍可在正确根重试）；另新增 `test_step_commands_pin_branch_adapters_for_log_and_signal_push`——log 与 signal_push 两步都钉到被测分支适配器路径（探针阻断真实外发并记录模块 `__file__`），证明运行的是分支文件而非部署副本；隔离验证语义与可复现命令写入 `docs/STEP_COMMAND_CONTRACT.md` §8 与 `docs/HARNESS.md`（env 加载器不展开 `${...}`，一律字面路径）；旧 run 即使 retry 返回 `no retry needed` 也会回写显式 kb_root（orchestrator 注释与本文均已注明）。finagent-monitor 43 项全绿，新增真实 runner 集成测试 `RunnerKbRootAndSyncIntegration`——临时 KB+本地裸远端跑真实 `finagent-workflow-runner.py`（--library 指仓内 investrag-workflow）：run 后 `runs.kb_root == realpath(kb)`、sync 推送的 commit 文件集恰等于实际产出（01_sources 产物 + log.md，seed 文件不在内）、retry 复用记录值且 sync NOOP 不产生空提交、全程生产 `~/INVESTRAG` 的 HEAD+`git status --porcelain=v1 -uall` 逐字节不变。遗留调用核查：直接调 `retry_run`/`RunRequest` 的仅 harness cli.py 与 finagent-workflow-runner.py（均已更新）；`fact_signal_invest_analyzer.py` 经 runner CLI 调用，无需改动（其对旧 run 的 retry 会显式传根并被回写记录）。
+- **限制**：已安装副本（`~/.agents/skills`、`~/.hermes`）在技能重新部署前仍带旧行为；生产 retry 旧 run 第一次仍需 runner 显式传根（已传，无需人工介入）。
+- **交付**：`scripts/harness/{orchestrator,ledger,cli}.py`、`scripts/harness/storage/migrations.py`、`scripts/harness/adapters/log_writer.py`、`tests/harness/test_kb_isolation.py`、finagent-monitor `scripts/finagent-workflow-runner.py`、`scripts/tests/test_workflow_sync.py`。
+
+### fix(investrag-workflow): 非 manual 运行必须显式声明 kb_root（隔离门禁）
+
+- **需求**：master 指令（task 060583846794）：隔离验证把 PROCESSED 条目写进了生产 `~/INVESTRAG/log.md`（18:13，来源 /tmp 沙箱），要求修掉写穿隔离的漏洞并加断言。
+- **根因**：基类 `WorkflowStepBridge._resolve_kb_root` 对非 manual 来源在 context 无 `kb_root` 覆盖时静默回退到硬编码生产根 `KNOWLEDGE_BASE_ROOT=/Users/yanggenxing/INVESTRAG/`（models.py），并把该路径经 `INVESTRAG_KB_ROOT` 传给外部 log 步骤命令（log_writer.py）——验证沙箱（临时 KB+DB）因此把 log 写进了生产库。FinAgent runner 自身全量覆写 execute() 用自己的 --kb-root，未受影响；洞在共享 bridge 的回退逻辑。
+- **实现**：`_resolve_kb_root` 对非 manual 且无显式 `kb_root` 一律 fail-closed（抛 ValueError，不再回退生产根）；`RunRequest` 新增 `kb_root` 字段，orchestrator 把它透传进步骤 context，`retry_run`/CLI `run`/`retry` 均支持 `--kb-root` 显式声明；manual 来源仍用 run_dir 内 mock root，生产 FinAgent runner 行为不变。顺手修 log_writer.py：log.md 不存在时 `bak_path` 未初始化的 NameError（正是泄漏链路上的写入函数）。
+- **验证**：新增 `tests/harness/test_kb_isolation.py` 3 项——①非 manual 无 kb_root 必须失败且生产 `git rev-parse HEAD`+`git status --porcelain=v1 -uall` 快照前后逐字节不变；②带 `--kb-root` 的隔离全链路只写临时 KB（来源路径落在临时目录、不含生产根），生产快照逐字节不变；③manual mock root 行为保持。investrag-workflow 全套 84 项全绿，finagent-monitor 定向 5 项全绿。
+- **限制**：已安装副本（`~/.agents/skills/investrag-workflow`、`~/.hermes/skills/investment/investrag-workflow`）仍带旧回退逻辑，需 PR 合并后重新部署技能才生效；临时 KB 的 log 断言若与生产 launchd 并发写撞车会误报，失败时先分辨写入方。
+- **交付**：`scripts/harness/bridges/workflow_steps.py`、`scripts/harness/models.py`、`scripts/harness/orchestrator.py`、`scripts/harness/cli.py`、`scripts/harness/adapters/log_writer.py`、`tests/harness/test_kb_isolation.py`。
+
+### feat(investrag-auto-github): 入库后白名单同步与脏状态巡检
+
+- **需求**：INVESTRAG 入库完成后仅同步本次实际产物；同步失败不阻断入库并留下重试清单；提供只读工作树巡检。
+- **实现**：FinAgent runner 在 `log` 成功后从各步骤 workflow JSON 读取 raw/extracted/source_index 三件套及 log 步骤产物，调用 `scripts/sync_github.sh <commit-msg> <path...>`；失败写 `outputs/finagent_sync_retry.jsonl`。生产符号链接指向 modeSkills main，PR 合并后接线方生效。
+- **验证**：INVESTRAG `tests.test_sync_github` 与 `tests.test_kb_dirty_check`；modeSkills `scripts.tests.test_workflow_sync`。真实链路、隔离 clone 推送与 launchd 安装尚待验收/审批。
+- **限制**：生产链路不会在 PR 合并前启用；同步失败记录留给人工/后续重试，不自动重放；launchd plist 未安装。
+- **交付**：INVESTRAG `scripts/{sync_github.py,sync_github.sh,kb-dirty-check}`、对应 tests、`.gitignore`；modeSkills `finagent-workflow-runner.py`、定向测试与本 CHANGELOG。
+
+
+
+### feat(investrag-workflow): 回放离线分析①覆盖率缺口 + ②阈值敏感性（只读统计，master 先审）
+
+- **需求**：基于已合并 signal_replay（main bbe8ac6）两项纯离线分析：①对 216 条 parse_failed 只读统计「正文点名了公司但 targets 未落代码」的三类分布（正文 6 位代码 / KB 卡名匹配 / 纯主题），为未来补全抽取决策提供输入；②用 185 条可判定样本 targets_metrics 离线复算阈值分位与敏感性矩阵。不碰生产 KB/配置/调度，不实现 A 方案正文抽码。
+- **实现**：新增 `scripts/analyze_coverage_gap.py`（读 replay_decisions.jsonl + KB signals 只读 + 02_knowledge/companies 卡名，复用 push_gate 的 frontmatter/代码正则）与 `scripts/analyze_threshold_sensitivity.py`（复用 push_gate.classify_snapshot 判定，对 20cm chg 10–14 / 10cm chg 5–8 / v20 1.5–3.0 / vr 1.5–2.5 单维扫描，信号级三态=最强态）；报告落 `docs/replay/SIGNAL_COVERAGE_GAP_20261204.md` 与 `docs/replay/THRESHOLD_SENSITIVITY_20261204.md`。
+- **验证**：新增 `tests/harness/test_replay_offline_analysis.py` 15 项全绿（三类分类、日期/非法前缀剔除、扫描阈值翻转计数、分位函数、metrics 重建快照）；复算基态 68/21/96 与回放报告 §2 完全一致；`lock check` ok；全程零网络零 KB 写入。
+- **限制**：①B 类按 KB 卡名精确子串匹配，同名歧义与 KB 外公司（如全信股份）不计入 B；②为单维扫描，未做组合扫描与滚动窗口分布。
+- **交付**：`skills-unified/01-investment/investrag-workflow/scripts/{analyze_coverage_gap,analyze_threshold_sensitivity}.py`、`tests/harness/test_replay_offline_analysis.py`、`docs/replay/{SIGNAL_COVERAGE_GAP,THRESHOLD_SENSITIVITY}_20261204.md`、`CHANGELOG.md`。
+
 ### feat(investrag-workflow): 推送门禁 v1——可配置骨架 + 实盘缺陷收敛（master 先审）
 
 - **需求**：owner 在 Orca item 81 确认验收标准并授权 v1。把 v1.2 推送闸抽成可拆卸/可配置骨架，收敛三处实盘缺陷，保持 `>=B+` 准入不可旁路、dry-run 零副作用、默认行为与 v1.2 等价（仅获批差异单列）。基线 `main` `76cb53f4b`（含已合并 #194）。
