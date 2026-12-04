@@ -100,7 +100,6 @@ def extract_cookies_from_browser(domain: str, browser: str = 'chrome') -> dict:
         'chrome': browser_cookie3.chrome,
         'firefox': browser_cookie3.firefox,
         'safari': browser_cookie3.safari,
-        'edge': browser_cookie3.edge,
     }
     
     if browser not in browsers:
@@ -127,7 +126,7 @@ def get_cookies(domain: str, browser: str = 'chrome',
     
     Args:
         domain: 域名（如 bilibili.com）
-        browser: 浏览器名称（chrome/firefox/safari/edge）
+        browser: 浏览器名称（chrome/firefox/safari）
         cookie_dir: Cookie 缓存目录
         force_refresh: 是否强制刷新（忽略缓存）
     

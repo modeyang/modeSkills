@@ -78,7 +78,7 @@ response = session.get('https://api.github.com/user/repos')
 
 **参数**:
 - `domain` (str): 域名（如 'bilibili.com'）
-- `browser` (str): 浏览器名称（chrome/firefox/safari/edge）
+- `browser` (str): 浏览器名称（chrome/firefox/safari）
 - `cookie_dir` (str): Cookie 缓存目录（默认：~/.agents/skills/browser-cookie-helper/cookies）
 - `force_refresh` (bool): 是否强制刷新（默认：False）
 

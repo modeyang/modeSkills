@@ -32,7 +32,7 @@ def get_cookies_for_domain(domain: str, browser: str = 'chrome') -> dict:
     
     Args:
         domain: 域名（如 bilibili.com）
-        browser: 浏览器名称（chrome/firefox/safari/edge）
+        browser: 浏览器名称（chrome/firefox/safari）
     
     Returns:
         Cookie 字典
@@ -41,7 +41,6 @@ def get_cookies_for_domain(domain: str, browser: str = 'chrome') -> dict:
         'chrome': browser_cookie3.chrome,
         'firefox': browser_cookie3.firefox,
         'safari': browser_cookie3.safari,
-        'edge': browser_cookie3.edge,
     }
     
     if browser not in browsers:
@@ -120,7 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description='从浏览器提取 Cookie 并保存到文件')
     parser.add_argument('--domain', '-d', required=True, help='目标域名（如 bilibili.com）')
     parser.add_argument('--browser', '-b', default='chrome', 
-                        choices=['chrome', 'firefox', 'safari', 'edge'],
+                        choices=['chrome', 'firefox', 'safari'],
                         help='浏览器名称（默认：chrome）')
     parser.add_argument('--format', '-f', default='json',
                         choices=['json', 'netscape'],
@@ -147,10 +146,13 @@ def main():
         save_cookies_json(cookies, args.domain, args.output)
     
     print(f"\n💡 使用示例:")
+    default_cookie_dir = os.path.expanduser("~/.agents/skills/browser-cookie-helper/cookies")
     if args.format == 'json':
-        print(f"   python -c \"import json; c=json.load(open('{args.output or f'~/.agents/skills/browser-cookie-helper/cookies/{args.domain}.cookies.json}'))['cookies']\"")
+        out_path = args.output or f"{default_cookie_dir}/{args.domain}.cookies.json"
+        print(f"   python -c \"import json; c=json.load(open('{out_path}'))['cookies']\"")
     else:
-        print(f"   curl -b {args.output or f'~/.agents/skills/browser-cookie-helper/cookies/{args.domain}.txt'} https://{args.domain}")
+        out_path = args.output or f"{default_cookie_dir}/{args.domain}.txt"
+        print(f"   curl -b {out_path} https://{args.domain}")
 
 
 if __name__ == '__main__':

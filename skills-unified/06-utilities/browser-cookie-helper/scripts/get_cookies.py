@@ -36,7 +36,6 @@ def get_browser_func(browser_name: str):
         'chrome': browser_cookie3.chrome,
         'firefox': browser_cookie3.firefox,
         'safari': browser_cookie3.safari,
-        'edge': browser_cookie3.edge,
         'opera': browser_cookie3.opera,
         'chromium': browser_cookie3.chromium,
     }
@@ -49,7 +48,7 @@ def get_cookies(domain: str, browser: str = 'chrome') -> Dict[str, str]:
     
     Args:
         domain: Target domain (e.g., 'github.com')
-        browser: Browser name ('chrome', 'firefox', 'safari', 'edge', 'all')
+        browser: Browser name ('chrome', 'firefox', 'safari', 'all')
     
     Returns:
         Dictionary of cookies {name: value}
@@ -61,7 +60,7 @@ def get_cookies(domain: str, browser: str = 'chrome') -> Dict[str, str]:
     
     if browser.lower() == 'all':
         # Try all browsers
-        for browser_name in ['chrome', 'firefox', 'safari', 'edge']:
+        for browser_name in ['chrome', 'firefox', 'safari']:
             try:
                 browser_func = get_browser_func(browser_name)
                 if browser_func:
@@ -122,7 +121,7 @@ def list_cookies(domain: Optional[str] = None, browser: str = 'chrome') -> List[
     cookie_list = []
     
     if browser.lower() == 'all':
-        browser_names = ['chrome', 'firefox', 'safari', 'edge']
+        browser_names = ['chrome', 'firefox', 'safari']
     else:
         browser_names = [browser]
     
@@ -160,7 +159,7 @@ def main():
     parser.add_argument(
         '--browser', '-b',
         default='chrome',
-        choices=['chrome', 'firefox', 'safari', 'edge', 'opera', 'chromium', 'all'],
+        choices=['chrome', 'firefox', 'safari', 'opera', 'chromium', 'all'],
         help='Browser to extract from (default: chrome)'
     )
     parser.add_argument(
