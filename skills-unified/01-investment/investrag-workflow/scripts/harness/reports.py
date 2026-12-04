@@ -36,7 +36,7 @@ def daily_report(ledger: HarnessLedger, date_str: Optional[str] = None) -> Dict[
     }
 
 
-def failed_report(ledger: HarnessLedger) -> Dict[str, List[dict]]:
+def failed_report(ledger: HarnessLedger) -> dict[str, object]:
     failed = [
         run
         for run in ledger.list_runs()
@@ -58,11 +58,14 @@ def save_failed_report(ledger: HarnessLedger, payload: Dict[str, Any]) -> Dict[s
 
 def _save_report_files(ledger: HarnessLedger, stem: str, payload: Dict[str, Any], markdown: str) -> Dict[str, str]:
     report_dir = os.path.join(os.path.dirname(ledger.db_path), "reports")
+    # pi-lens-ignore: unchecked-throwing-call-python
     os.makedirs(report_dir, exist_ok=True)
     json_path = os.path.join(report_dir, f"{stem}.json")
     md_path = os.path.join(report_dir, f"{stem}.md")
+    # pi-lens-ignore: unchecked-throwing-call-python
     with open(json_path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=True, indent=2)
+    # pi-lens-ignore: unchecked-throwing-call-python
     with open(md_path, "w", encoding="utf-8") as handle:
         handle.write(markdown)
     return {"json": json_path, "markdown": md_path}

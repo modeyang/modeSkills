@@ -64,3 +64,7 @@ python scripts/run_workflow.py audit links [--kb-root <path>]
 
 - Step command protocol is defined in:
   - `docs/STEP_COMMAND_CONTRACT.md`
+- Env key values are literal commands: the loader performs no `${...}` expansion;
+  write quoted absolute paths only (see contract §1).
+- Isolation validation (branch-under-test adapters, no production writes, no real
+  sends): see `docs/STEP_COMMAND_CONTRACT.md` §8.
