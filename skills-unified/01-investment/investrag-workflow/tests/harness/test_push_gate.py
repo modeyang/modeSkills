@@ -217,7 +217,27 @@ class ConfigAndPersistenceTests(unittest.TestCase):
         with patch.dict(os.environ, {"INVESTRAG_RUN_DIR": str(self.root)}, clear=True):
             self.assertEqual(pg.load_gate_config()["config_version"], "v1.2.0-default")
             logger = pg.DecisionLogger(pg.default_config(), self.root)
-            self.assertTrue(str(logger.path).startswith(str(self.root)))
+            self.assertEqual(logger.path, self.root.resolve() / "logs/gate_decisions.jsonl")
+
+    def test_legacy_hermes_root_is_redirected_without_writes(self):
+        home = self.root / "home"
+        legacy = home / ".hermes/workspaces/investrag-workflow/data"
+        runtime = home / ".local/share/investrag-workflow/data"
+        with patch.dict(os.environ, {"HOME": str(home), "INVESTRAG_RUNTIME_ROOT": str(legacy)}, clear=True):
+            with patch("builtins.print") as warning:
+                self.assertEqual(pg._runtime_root(), runtime)
+                logger = pg.DecisionLogger(pg.default_config(), self.root)
+                self.assertEqual(logger.path, runtime / "logs/gate_decisions.jsonl")
+                config_path = runtime / "config/push_gate.json"
+                config_path.parent.mkdir(parents=True)
+                config_path.write_text('{"config_version":"redirect-test"}', encoding="utf-8")
+                self.assertEqual(pg._config_path(), config_path)
+                self.assertEqual(pg.load_gate_config()["config_version"], "redirect-test")
+                with pg.signal_lock(self.path):
+                    pass
+                self.assertIn("read-only legacy data", warning.call_args.args[0])
+            self.assertTrue((runtime / "locks").is_dir())
+            self.assertFalse(legacy.exists())
 
     def test_frontmatter_patch_preserves_body_bytes_and_permissions(self):
         self.path.chmod(0o640)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -159,11 +160,11 @@ class WorkflowStepBridge:
         env["INVESTRAG_SOURCE_URI"] = source_uri
         env["INVESTRAG_RATING"] = rating
         env["INVESTRAG_RUN_DIR"] = str(run_dir)
+        env["INVESTRAG_RUNTIME_ROOT"] = str(run_dir.parent.parent)
         env["INVESTRAG_KB_ROOT"] = str(kb_root)
 
         process = subprocess.run(
-            command,
-            shell=True,
+            shlex.split(command),
             text=True,
             capture_output=True,
             env=env,
@@ -325,9 +326,9 @@ class WorkflowStepBridge:
             mock_root.mkdir(parents=True, exist_ok=True)
             return mock_root
         # Isolation guard: a non-manual run without an explicit kb_root used to fall
-        # back to the hardcoded production KNOWLEDGE_BASE_ROOT, letting validation
-        # runs with external step commands (e.g. log_writer.py) write production
-        # log.md. Fail closed instead — callers must state the KB root explicitly.
+        # back to the production KNOWLEDGE_BASE_ROOT, letting validation runs with
+        # external step commands (e.g. log_writer.py) write production log.md.
+        # Fail closed instead — callers must state the KB root explicitly.
         raise ValueError(
             "kb_root override is required for non-manual runs; refusing to fall back "
             "to the production knowledge base (isolation guard)"

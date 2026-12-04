@@ -22,6 +22,8 @@ If a step command is not configured:
 - the bridge does passive observation only
 - step status becomes `skipped` (except `ingest`, which is metadata capture)
 
+Configured command strings are tokenized with POSIX `shlex` and launched without a shell. Shell operators and variable expansion are not interpreted; invoke an explicit wrapper such as `bash /abs/path/step.sh` when a shell script is needed.
+
 If a step command is not configured:
 - the bridge does passive observation only
 - step status becomes `skipped` (except `ingest`, which is metadata capture)
@@ -30,9 +32,8 @@ If a step command is not configured:
 
 The loader reads `INVESTRAG_STEP_CMD_<STEP_NAME_UPPER>` verbatim from the environment.
 It performs **no `${...}` or `$VAR` expansion itself** — do not write unexpanded
-variables in the value. This repo's bridge executes the command string with
-`shell=True`, so the shell would expand variables incidentally, but that behavior
-must not be relied on: always write a **literal, quoted absolute path** (this also
+variables in the value. This repo's bridge launches the string with `shlex.split` and **no shell**, so no
+variable would ever be expanded: always write a **literal, quoted absolute path** (this also
 stays compatible with deployments that tokenize with `shlex` and no shell).
 
 ```bash
