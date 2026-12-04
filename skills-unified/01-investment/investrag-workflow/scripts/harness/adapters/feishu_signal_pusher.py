@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""读取 step5_signal.json，对 B+ 及以上 Signal 执行门禁和飞书推送。"""
+"""读取 step5_signal.json，对 B+ 及以上 Signal 执行门禁和飞书推送。
+
+`--dry-run` 是强制影子开关：只影响本次执行，不读取也不改写配置文件；配置损坏时仍按
+fail-closed 报错（rc=1），但只写审计，不落 frontmatter、sidecar 和 step6。
+"""
 
 from __future__ import annotations
 
@@ -112,9 +116,13 @@ def _signal_path(run_dir: Path, kb_root: Path) -> Path | None:
         return None
 
 
-def _output(run_dir: Path, rc: int, pushed: bool, summary: str, *, dry_run: bool = False) -> int:
+def _output(run_dir: Path, rc: int, pushed: bool, summary: str, *, dry_run: bool = False,
+            verdict: str = "unknown", reason: str = "", decision_id: str | None = None,
+            skipped: bool = False, push_result: str = "not_attempted") -> int:
     payload = {"status": "failed" if rc else "success", "mode": "external_command",
-               "pushed": pushed, "summary": summary}
+               "pushed": pushed, "summary": summary, "verdict": verdict,
+               "reason": reason or summary, "decision_id": decision_id, "dry_run": dry_run,
+               "skipped": skipped, "push_result": push_result}
     out = json.dumps(payload, ensure_ascii=False)
     if not dry_run:
         # dry-run 不落盘 step6_signal_push.json：harness 对该文件无独立消费者（external 模式由 stdout 覆写），且干跑不应留下本步骤产物。
@@ -123,14 +131,21 @@ def _output(run_dir: Path, rc: int, pushed: bool, summary: str, *, dry_run: bool
     return rc
 
 
-def _config_error_result(ctx: SignalContext, config: dict) -> PipelineResult:
+def _config_error_result(ctx: SignalContext, config: dict, *, dry_run: bool = False) -> PipelineResult:
     name = "config_invalid_fail_closed" if ctx.admitted else "tier_gate"
     verdict = "defer" if ctx.admitted else "veto"
-    return PipelineResult(verdict, verdict, [name], [GateDecision(name, "enforce", verdict, verdict, name)],
-                          [], rollout_bucket(ctx, config), fail_closed_triggered=True)
+    effective = "allow" if dry_run else verdict
+    return PipelineResult(effective, verdict, [name], [GateDecision(name, "enforce", verdict, effective, name)],
+                          [], rollout_bucket(ctx, config), dry_run=dry_run, fail_closed_triggered=True)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = list(argv or [])
+    unknown = [arg for arg in args if arg != "--dry-run"]
+    if unknown:
+        print(f"unsupported arguments: {' '.join(unknown)}", file=sys.stderr)
+        return 2
+    force_dry_run = "--dry-run" in args
     run_dir = Path(os.environ["INVESTRAG_RUN_DIR"]).expanduser().resolve()
     kb_root = Path(os.environ["INVESTRAG_KB_ROOT"]).expanduser().resolve()
     sig = _signal_path(run_dir, kb_root)
@@ -145,38 +160,50 @@ def main() -> int:
         config["config_version"] = "invalid"
         config_error = True
     ctx = build_signal_context(sig, sig.read_text(encoding="utf-8"), config)
-    lock = signal_lock(sig) if ctx.admitted and not is_shadow_run(ctx, config) else nullcontext()
+    lock = (signal_lock(sig) if ctx.admitted and not force_dry_run and not is_shadow_run(ctx, config)
+            else nullcontext())
     try:
         with lock:
-            return _run_signal(sig, run_dir, kb_root, config, config_error)
+            return _run_signal(sig, run_dir, kb_root, config, config_error, force_dry_run)
     except (OSError, ValueError) as exc:
         print(f"signal push failed: {exc}", file=sys.stderr)
-        return _output(run_dir, 1, False, "signal_state_unavailable", dry_run=is_shadow_run(ctx, config))
+        return _output(run_dir, 1, False, "signal_state_unavailable",
+                       dry_run=force_dry_run or is_shadow_run(ctx, config))
 
 
-def _run_signal(sig: Path, run_dir: Path, kb_root: Path, config: dict, config_error: bool) -> int:
+def _run_signal(sig: Path, run_dir: Path, kb_root: Path, config: dict, config_error: bool,
+                force_dry_run: bool) -> int:
     ctx = build_signal_context(sig, sig.read_text(encoding="utf-8"), config)
     logger = DecisionLogger(config, kb_root)
     rc, pushed, push_result = 0, False, "not_attempted"
+    verdict, reason, skipped = "unknown", "", False
     if config_error:
-        result = _config_error_result(ctx, config)
+        result = _config_error_result(ctx, config, dry_run=force_dry_run)
         summary, rc = "config_invalid_fail_closed", 1
-        if ctx.admitted and not ctx.pushed and ctx.source_kind == "tweet" and ctx.existing_price_status is None:
+        verdict, reason, skipped = result.shadow_verdict, "config_invalid_fail_closed", True
+        if (not force_dry_run and ctx.admitted and not ctx.pushed
+                and ctx.source_kind == "tweet" and ctx.existing_price_status is None):
             try:
                 persist_status(ctx, "gray", fail_closed=True)
             except OSError as exc:
                 print(f"gray persistence failed: {exc}", file=sys.stderr)
     else:
+        # 强制干跑只在配置已通过校验后换成影子配置；配置损坏仍走上一分支的 fail-closed，绝不会被覆盖。
+        eval_config = ({**config, "global": {**config["global"], "dry_run": True}}
+                       if force_dry_run else config)
         provider = MarketDataProvider(config["market_data"])
         if ctx.admitted and not ctx.pushed and pending_path(sig).exists() and ctx.existing_price_status is None:
             ctx = replace(ctx, existing_price_status="gray")
-        result = evaluate_push_gates(ctx, config, provider)
+        result = evaluate_push_gates(ctx, eval_config, provider)
         if not ctx.admitted:
             summary = f"tier={ctx.tier}, below threshold"
+            verdict, reason, skipped = "veto", "tier_gate", True
         elif result.dry_run:
             summary = f"push_gate_dry_run: {result.shadow_verdict}"
+            verdict, reason, skipped = result.final_verdict, f"dry_run:{result.shadow_verdict}", True
         elif ctx.pushed:
             summary = "already pushed"
+            verdict, reason, skipped = "allow", "already_pushed", True
         else:
             verdict = result.final_verdict
             try:
@@ -191,14 +218,18 @@ def _run_signal(sig: Path, run_dir: Path, kb_root: Path, config: dict, config_er
                                  triggering_gates=[reason], fail_closed_triggered=True)
             if verdict in ("veto", "defer"):
                 summary = f"push_gate_{verdict}: " + ", ".join(d.reason for d in result.decisions)
+                reason = ", ".join(d.reason for d in result.decisions)
             else:
                 pushed, push_result = send_signal(ctx, kb_root)
                 rc = 0 if pushed or push_result.endswith(":19001") else 1
                 summary = f"signal pushed to Feishu: {ctx.title}" if not rc and pushed else push_result
+                reason = push_result
     if not logger.append(ctx, result, pushed=pushed, push_result=push_result):
         summary += " (decision_log_write_failed)"
-    return _output(run_dir, rc, pushed, summary, dry_run=result.dry_run)
+        reason = f"{reason} (decision_log_write_failed)" if reason else "decision_log_write_failed"
+    return _output(run_dir, rc, pushed, summary, dry_run=result.dry_run, verdict=verdict,
+                   reason=reason, skipped=skipped, push_result=push_result)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

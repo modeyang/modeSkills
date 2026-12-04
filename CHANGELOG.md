@@ -1,5 +1,12 @@
 ## Unreleased
 
+### feat(investrag-workflow): 手建正式 Signal 门禁入口（push_signal.py）
+
+- **需求**：Orca item 81 要求给已手建的合规正式 Signal 一个受控推送入口：路径/类型严格边界、复用现行 pusher 的评级准入/锁内重读/持久化、正式模式不重发、坏配置 fail-closed、强制干跑零副作用，并把结果与审计 `decision_id` 结构化输出。
+- **实现**：新增 `scripts/harness/adapters/push_signal.py`：只接受 `$INVESTRAG_KB_ROOT/03_memory/signals` 顶层 `.md`（相对路径以 KB 根为基准），拒绝 `_archive`/`_machine`、链接逃逸；frontmatter 可省略 `type` 或写 `signal` / `投资信号`，仅显式拒绝 `readme` / `committee_analysis` 等已知非信号类型；评级是否存在沿用 `build_signal_context` 的 `signal_tier > rating > grade` 解析，三者全缺给 input_error，B/C/D 仍走门禁否决。在 runtime 下建独占 `TemporaryDirectory` 写入 KB 相对路径的 `step5_signal.json`，调用现行 `feishu_signal_pusher`，退出自动回收临时目录。`feishu_signal_pusher.py` 增加显式 `--dry-run` 与配置错误 shadow 保护：坏配置正式运行仍落 `gray` + `price_status_source: fail_closed` 且 rc=1；坏配置 + 强制干跑 rc=1 但只写审计，不改 frontmatter、不写 sidecar/step6、零外发；干跑不取 Signal 锁（不串行化，并发重复审计行可接受），评级准入不变。stdout 输出 `verdict/shadow_verdict/final_verdict/pushed/reason/decision_id/decision_log/manual_verify/dry_run`，区分门禁影子结论、生效动作与真实外发结果；`decision_id` 按本次唯一 `run_id` 从审计日志精确定位；`send_failed:*` 可重跑，飞书受理但写回失败或结果不可解析时 `manual_verify: true` 且不自动重发；业务 veto/defer/skip 默认 rc=0，输入/配置/执行/审计错误与 `--require-push` 未真发非零。fail_closed 产生的 gray 不增加清除开关，文档明确走裁决器或人工核对后修字段。
+- **验证**：新增 `tests/harness/test_manual_push_signal.py` 23 项（路径/类型拒绝、无 type / `投资信号` / `chain_signal` 接受、`readme`/`committee_analysis` 拒绝、缺评级 input_error、真实 Signal 形态隔离 dry-run 字节一致、评级否决、require-push、正常干跑零副作用、坏配置两模式、veto/defer 重跑新 decision_id、成功后不重发、明确未送达可重试、受理未写回人工核验、审计定位、临时目录回收、formal 取锁/干跑不取锁），全程 mock transport；`python -m unittest discover -s tests/harness` 104 项全绿。真实 KB（无 `type`、`rating: B+` 的历史 Signal）用隔离 runtime 执行 `--dry-run`：文件 sha256 前后一致、零飞书外发、结构化 verdict 返回 rc=0。`registry validate` error_count=0、`lock check` diff_count=0、根 `tests/skill_harness` 66 项通过。
+- **限制**：只服务已手建的合规正式信号；正式 workflow 的 `SIGNAL` 命令未配置、FinAgent 显式 `NO` 两处业务缺口未改。强制干跑仍会拉行情只读数据；入口把 pusher 的 `send_failed:*` 视为明确未送达（通道级超时无法与拒收区分），送达不明兜底只看“已受理未写回/结果不可解析”。#201 的 runtime 路径迁移未复制，合并性已在临时 worktree 验证。
+- **交付**：`skills-unified/01-investment/investrag-workflow/scripts/harness/adapters/{push_signal.py,feishu_signal_pusher.py}`、`tests/harness/test_manual_push_signal.py`、`SKILL.md`、`CHANGELOG.md`。
 
 ### fix(investrag-workflow): 统一 runtime root 并验证 Signal 推送链路
 

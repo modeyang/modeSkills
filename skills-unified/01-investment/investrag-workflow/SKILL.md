@@ -168,6 +168,27 @@ python ~/.hermes/skills/investment/investrag-source-ingest/scripts/ingest.py \
 cd ~/.hermes/skills/investment/investrag-workflow && python3 scripts/run_workflow.py run --source-type extracted --source-uri /path/to/extracted.md --rating A
 ```
 
+## 手建正式 Signal 推送入口（push_signal.py）
+
+已手工写好、位于正式 signals 目录顶层的 Signal（`type` 可省略，或为 `signal` / `投资信号`），用这个入口过同一套推送门禁：
+
+```bash
+python3 scripts/harness/adapters/push_signal.py \
+  03_memory/signals/2026-12-02_主题.md --dry-run          # 影子判定，绝不外发
+python3 scripts/harness/adapters/push_signal.py \
+  03_memory/signals/2026-12-02_主题.md --require-push     # 必须真发才 rc=0
+```
+
+- **边界**：只接受 `$INVESTRAG_KB_ROOT/03_memory/signals` 顶层现存 `.md`；相对路径以 KB 根为基准；`_archive` / `_machine` 等子目录、链接逃逸一律拒绝。frontmatter 可以没有 `type`，或写 `type: signal` / `type: 投资信号`；只显式拒绝 `readme` / `committee_analysis` 等已知非信号类型（rc=2）。
+- **评级**：是否存在沿用 pusher 的 `signal_tier > rating > grade` 解析（`build_signal_context`，不复制第二套规则）；三者都缺失直接 input_error（rc=2），B/C/D 仍交给门禁否决（rc=0，`pushed: false`）。
+- **复用**：runtime 解析、评级准入、Signal 锁内重读、frontmatter/sidecar 持久化、审计日志全部走现行 `feishu_signal_pusher`；入口只在 runtime 下建独占临时 run 目录并写 `step5_signal.json`，退出即回收。
+- **幂等**：`pushed: true` 正式模式跳过；历史 `veto`/`defer` 且 `pushed: false` 可重跑并产生新的 `decision_id`；同 Signal 并发/成功后复跑由 Signal 锁重读保证不重复外发。
+- **强制干跑**：`--dry-run` 显式传给 pusher，不读取、不改写配置；坏配置仍 rc=1，但只写审计，不落 frontmatter/sidecar/step6、零外发。干跑**不获取 Signal 锁**，因此不与正式推送串行化；并发干跑出现重复审计行可接受。
+- **输出与退出码**：stdout 单个 JSON，字段含 `verdict`（业务判定：干跑时为影子结论）、`shadow_verdict`（门禁业务结论）、`final_verdict`（本次实际生效动作）、`pushed`（真实外发结果）、`reason`、`decision_id`、`decision_log`、`manual_verify`、`dry_run`。`decision_id` 按本次唯一 `run_id` 从审计日志精确定位，不取最后一行。**干跑时 `final_verdict=allow` 只代表未启用拦截，不代表已外发；以 `pushed` 为准。** 业务 `veto`/`defer`/skip 默认 rc=0；输入/坏配置/执行或审计错误非零；`--require-push` 未真发非零。
+- **fail_closed 后的处理（不增加清除开关）**：坏配置或行情不可得时，正式运行会把 Signal 落为 `price_status: gray` + `price_status_source: fail_closed`。修好配置后交给 `gray_adjudicator.py` 走 T+1 裁决；若确认是字段误写，则人工核对并修正 frontmatter 三态字段，再重跑门禁。入口不提供“清除 fail_closed”开关，也不在干跑时改这些字段。
+- **送达语义**：`send_failed:*` 视为明确未送达，可重跑；飞书已受理但 `pushed` 写回失败、或拿不到 pusher 结构化结果时，输出 `manual_verify: true` 提示人工核验收据，入口不自动重发。
+- **未覆盖**：本入口不补正式 workflow 的 `SIGNAL` 命令缺口，也不改变 FinAgent 显式 `NO` 的跳过决策；它只服务已手建的合规正式信号。
+
 ## 手动补全流程（当自动化脚本提示命令未配置时）
 
 当 harness 脚本运行提示 `verify-command-not-configured` / `knowledge-command-not-configured` 时，手动执行后续步骤：
