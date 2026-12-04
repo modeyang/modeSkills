@@ -24,6 +24,25 @@ If a step command is not configured:
 
 Configured command strings are tokenized with POSIX `shlex` and launched without a shell. Shell operators and variable expansion are not interpreted; invoke an explicit wrapper such as `bash /abs/path/step.sh` when a shell script is needed.
 
+If a step command is not configured:
+- the bridge does passive observation only
+- step status becomes `skipped` (except `ingest`, which is metadata capture)
+
+### Env loading semantics (as implemented in this repo)
+
+The loader reads `INVESTRAG_STEP_CMD_<STEP_NAME_UPPER>` verbatim from the environment.
+It performs **no `${...}` or `$VAR` expansion itself** — do not write unexpanded
+variables in the value. This repo's bridge launches the string with `shlex.split` and **no shell**, so no
+variable would ever be expanded: always write a **literal, quoted absolute path** (this also
+stays compatible with deployments that tokenize with `shlex` and no shell).
+
+```bash
+# Correct (literal path):
+export INVESTRAG_STEP_CMD_LOG="python3 '/abs/path/to/branch/scripts/harness/adapters/log_writer.py'"
+# Wrong (loader does not implement expansion):
+export INVESTRAG_STEP_CMD_LOG="python3 '${BRANCH_ROOT}/log_writer.py'"
+```
+
 ## 2. Input Contract (env from harness)
 
 Harness exports these variables to each configured step command:
@@ -133,3 +152,39 @@ python3 scripts/run_workflow.py run \
   --rating B
 ```
 
+
+## 8. Isolation Validation (pin adapters to the branch under test)
+
+Isolation validation MUST run the adapters of the branch under test, never a
+deployed copy (`~/.agents/skills/...`, `~/.hermes/...`) and never another
+worktree's copy. Set both commands explicitly, with literal branch paths
+(the loader does not expand `${...}`; see §1):
+
+```bash
+BRANCH=/Users/yanggenxing/orca/workspaces/modeSkills/gulper/skills-unified/01-investment/investrag-workflow
+export INVESTRAG_STEP_CMD_LOG="python3 '$BRANCH/scripts/harness/adapters/log_writer.py'"
+export INVESTRAG_STEP_CMD_SIGNAL_PUSH="python3 '/path/to/pusher_probe.py'"   # probe imports $BRANCH adapters and blocks sends
+unset INVESTRAG_RUNTIME_ROOT   # force bundled gate defaults; keep all state inside INVESTRAG_RUN_DIR
+```
+
+Rules:
+- `INVESTRAG_KB_ROOT` must point at the isolated KB (or pass `--kb-root`); a
+  non-manual run without it fails closed and never writes the production
+  knowledge base.
+- The signal-push probe monkeypatches `push_via_available_channel`, so no real
+  Feishu send can happen; it records the imported module's `__file__` as proof.
+- Assertions: `step8_log.json.command` and `step6_signal_push.json.command`
+  equal the literal branch commands above; `push_probe.json.module_file` equals
+  the branch `feishu_signal_pusher.py`; `push_probe.json.calls == 0`.
+
+Reproducible entry (same assertions, automated):
+
+```bash
+cd /Users/yanggenxing/orca/workspaces/modeSkills/gulper/skills-unified/01-investment/investrag-workflow
+python3 -m unittest discover -s tests/harness -p 'test_kb_isolation.py' -v
+# 关键用例：test_step_commands_pin_branch_adapters_for_log_and_signal_push
+```
+
+Restrictions: validation runs write only to their temp KB/runtime; the
+production `~/INVESTRAG` snapshot (HEAD + `git status --porcelain=v1 -uall`)
+must stay byte-identical before and after (asserted in the test).

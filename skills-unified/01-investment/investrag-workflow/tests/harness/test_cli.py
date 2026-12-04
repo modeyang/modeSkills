@@ -140,11 +140,17 @@ class CLITests(unittest.TestCase):
             )
         importlib.reload(models)
 
-    def test_extracted_workflow_honors_isolated_kb_root(self):
+    def test_extracted_workflow_requires_explicit_kb_root(self):
+        # main 的隔离门禁（#200）取代了 #201 的 env 回退：非 manual 运行不再读
+        # INVESTRAG_KB_ROOT，必须由调用方在 context 里显式给 kb_root。
         isolated_kb = Path(self.temp.name) / "kb"
-        with patch.dict(os.environ, {"INVESTRAG_KB_ROOT": str(isolated_kb)}):
-            bridge = WorkflowStepBridge(SkillObserver(HarnessLedger(self.db_path)))
-            self.assertEqual(bridge._resolve_kb_root("extracted", "source.md", Path(self.temp.name), {}), isolated_kb)
+        bridge = WorkflowStepBridge(SkillObserver(HarnessLedger(self.db_path)))
+        self.assertEqual(
+            bridge._resolve_kb_root("extracted", "source.md", Path(self.temp.name), {"kb_root": str(isolated_kb)}),
+            isolated_kb,
+        )
+        with self.assertRaises(ValueError):
+            bridge._resolve_kb_root("extracted", "source.md", Path(self.temp.name), {})
 
     def test_external_step_receives_database_runtime_root(self):
         original = os.environ.get("INVESTRAG_STEP_CMD_VERIFY")

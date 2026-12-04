@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..models import KNOWLEDGE_BASE_ROOT, StepResult
+from ..models import StepResult
 from ..skills.observer import SkillObserver
 
 STEP_SKILL_MAP = {
@@ -325,7 +325,14 @@ class WorkflowStepBridge:
             mock_root = run_dir / "mock_investrag"
             mock_root.mkdir(parents=True, exist_ok=True)
             return mock_root
-        return Path(os.environ.get("INVESTRAG_KB_ROOT") or KNOWLEDGE_BASE_ROOT)
+        # Isolation guard: a non-manual run without an explicit kb_root used to fall
+        # back to the production KNOWLEDGE_BASE_ROOT, letting validation runs with
+        # external step commands (e.g. log_writer.py) write production log.md.
+        # Fail closed instead — callers must state the KB root explicitly.
+        raise ValueError(
+            "kb_root override is required for non-manual runs; refusing to fall back "
+            "to the production knowledge base (isolation guard)"
+        )
 
     def _resolve_source_path(self, source_uri: str) -> Optional[Path]:
         if source_uri.startswith("file://"):

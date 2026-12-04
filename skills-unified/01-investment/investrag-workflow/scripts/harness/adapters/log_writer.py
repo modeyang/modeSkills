@@ -146,8 +146,8 @@ def prepend_to_log(entry: str, log_path: Path) -> None:
     """
 
     # 1. Always keep a backup before touching the file
+    bak_path = log_path.with_suffix(".md.bak")
     if log_path.exists():
-        bak_path = log_path.with_suffix(".md.bak")
         log_path.rename(bak_path)  # atomic-ish rename on same fs
         # Re-create log_path so we can write to it
         log_path.touch()
