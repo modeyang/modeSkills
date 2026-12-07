@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
@@ -25,6 +26,77 @@ from pathlib import Path
 DB = Path(os.environ.get("FINAGENT_DB_PATH", str(Path.home() / ".finagent" / "finagent_monitor_v3.db")))
 REPORT_DIR = Path(os.environ.get("FINAGENT_REPORT_DIR", str(Path.home() / ".finagent" / "reports")))
 EXPIRE_RULE = "backlog_policy_v1_20261203: pending>7d无评估 或 retry>=5次>7d → expired_unassessed"
+ABS_PATH_RE = re.compile(r"(?:/Users/|/home/)\S+")
+
+
+def sanitize(obj):
+    """IQ4 脱敏：递归剥离键名 db 和字符串中的本机绝对路径。"""
+    if isinstance(obj, dict):
+        return {k: sanitize(v) for k, v in obj.items() if k != "db"}
+    if isinstance(obj, list):
+        return [sanitize(v) for v in obj]
+    if isinstance(obj, str):
+        return ABS_PATH_RE.sub("[redacted]", obj)
+    return obj
+
+
+def assert_no_abs_paths(obj, path="$") -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            assert_no_abs_paths(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            assert_no_abs_paths(v, f"{path}[{i}]")
+    elif isinstance(obj, str) and ABS_PATH_RE.search(obj):
+        raise ValueError(f"absolute path leaked at {path}")
+
+
+def load_cleanup_record(receipts_dir: Path | None) -> dict | None:
+    """最近一次真实清理完成记录（backlog_cleanup.applied=true），用于清理前水位。"""
+    if not receipts_dir or not receipts_dir.is_dir():
+        return None
+    best = None
+    for f in sorted(receipts_dir.glob("gate-dashboard-*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except (ValueError, OSError):
+            continue
+        cl = d.get("backlog_cleanup") or {}
+        if cl.get("applied") and (best is None or str(d.get("generated_at")) > str(best[1].get("generated_at"))):
+            best = (f, d)
+    if best is None:
+        return None
+    f, d = best
+    return {"queue": d.get("queue") or [], "recorded_at": d.get("generated_at"),
+            "cleanup": {k: cl.get(k) for k in ("rule", "applied", "changed")}, "source": f.name}
+
+
+def write_snapshot(d: dict, snapshot_path: Path, receipts_dir: Path | None) -> dict:
+    """IQ4 每日闸门快照：只读复采当前队列 + 清理前水位，脱敏后原子写 latest.json。
+    失败不覆盖已有快照（保留上次有效值）。"""
+    conn = connect(write=False)
+    try:
+        current = {r["status"]: r["c"] for r in conn.execute(
+            "SELECT status, count(*) c FROM finagent_research_queue GROUP BY status")}
+    finally:
+        conn.close()
+    snap = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "watermarks": {
+            "pre_cleanup": load_cleanup_record(receipts_dir) or {"queue": [], "note": "无可用清理完成记录"},
+            "post_cleanup_current": {"queue": current, "collected_at": datetime.now(timezone.utc).isoformat()},
+        },
+        "gate_24h": d["gate_24h"], "gate_7d": d["gate_7d"],
+        "checklist_fail_7d": d["checklist_fail_7d"], "retry_reasons_7d": d["retry_reasons_7d"],
+        "verify_health": d["verify_health"], "backlog_age": d["backlog_age"],
+    }
+    snap = sanitize(snap)
+    assert_no_abs_paths(snap)
+    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = snapshot_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(snap, ensure_ascii=False, indent=2))
+    tmp.replace(snapshot_path)
+    return snap
 
 
 def connect(write: bool = False) -> sqlite3.Connection:
@@ -148,6 +220,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--expire-backlog", action="store_true", help="执行积压清理计划（默认干跑）")
     ap.add_argument("--apply", action="store_true", help="与 --expire-backlog 连用才写库")
+    ap.add_argument("--snapshot", metavar="PATH", help="写脱敏每日快照 JSON（IQ4 gate-dashboard-latest）")
+    ap.add_argument("--cleanup-receipts-dir", metavar="DIR", help="清理收据目录（找最近 backlog_cleanup.applied 记录）")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     write = args.expire_backlog and args.apply
@@ -173,6 +247,10 @@ def main() -> int:
             (REPORT_DIR / f"gate-dashboard-{stamp}.json").write_text(json.dumps(d, ensure_ascii=False, indent=2))
             if not args.json:
                 print("ALERT: " + "; ".join(alerts))
+        if args.snapshot:
+            snap = write_snapshot(d, Path(args.snapshot), Path(args.cleanup_receipts_dir) if args.cleanup_receipts_dir else None)
+            pending_cur = snap["watermarks"]["post_cleanup_current"]["queue"].get("pending")
+            print(f"SNAPSHOT_WRITTEN {args.snapshot} pending_current={pending_cur}")
         return 0
     finally:
         conn.close()

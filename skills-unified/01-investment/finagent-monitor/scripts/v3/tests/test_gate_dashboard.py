@@ -78,6 +78,35 @@ class DashboardTests(unittest.TestCase):
         d = gd.dashboard(conn)
         self.assertEqual(d["checklist_fail_7d"]["fails"].get("risk_boundary"), 1)
         self.assertEqual(d["gate_24h"]["dist"].get("accepted"), 1)
+    def test_snapshot_desensitized_and_watermarks(self):
+        rec = Path(self.temp.name) / "receipts"
+        rec.mkdir()
+        (rec / "gate-dashboard-2026-12-01.json").write_text(json.dumps({
+            "generated_at": "2026-12-01T02:00:00+00:00", "db": "/Users/x/fin.db",
+            "queue": [{"status": "pending", "c": 100}],
+            "backlog_cleanup": {"rule": "r", "applied": True, "changed": 90}}))
+        conn = gd.connect()
+        d = gd.dashboard(conn)
+        snap_path = Path(self.temp.name) / "latest.json"
+        snap = gd.write_snapshot(d, snap_path, rec)
+        raw = snap_path.read_text()
+        self.assertNotIn("/Users/", raw)
+        self.assertNotIn('"db"', raw)  # db 键被剥离，无绝对路径残留
+        self.assertEqual(snap["watermarks"]["pre_cleanup"]["cleanup"]["changed"], 90)
+        self.assertEqual(snap["watermarks"]["post_cleanup_current"]["queue"].get("pending"), 3)
+        self.assertIn("collected_at", snap["watermarks"]["post_cleanup_current"])
+        # 原结构键保留
+        for k in ("gate_24h", "gate_7d", "checklist_fail_7d", "retry_reasons_7d", "verify_health", "backlog_age"):
+            self.assertIn(k, snap)
+        # 无清理记录时留空注明
+        snap2 = gd.write_snapshot(d, snap_path, None)
+        self.assertEqual(snap2["watermarks"]["pre_cleanup"].get("queue"), [])
+        self.assertIn("note", snap2["watermarks"]["pre_cleanup"])
+        # 失败保留上次有效快照
+        with patch.object(gd, "DB", Path(self.temp.name) / "missing.sqlite"):
+            with self.assertRaises(Exception):
+                gd.write_snapshot(gd.dashboard(gd.connect()), snap_path, None)
+        self.assertEqual(json.loads(snap_path.read_text())["generated_at"], snap2["generated_at"])
 
 
 if __name__ == "__main__":
