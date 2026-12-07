@@ -137,6 +137,7 @@
 | [union-search-skill](./06-utilities/union-search-skill) | 当用户需要跨多个平台搜索内容时使用此技能，包括 GitHub（仓库、代码、问题）、Reddit（帖子、子版块、用户）、小红书、抖音、Bilibili、YouTube、Twitter、Google、Tavily、秘塔搜索、火山引擎，以及通用搜索引擎（DuckDuckGo、Brave、Yahoo、Bing、Wikipedia、Anna's Archive），或从 18 个图片平台（百度、Bing、Google、Pixabay、Unsplash、火山引擎等）下载图片。提供统一的搜索接口，支持结构化输出格式、结果过滤、排序、自动响应归档和批量图片下载（保留元数据）。 |
 | [web-reader](./06-utilities/web-reader) | Implement web page content extraction capabilities using the z-ai-web-dev-sdk. Use this skill when the user needs to scrape web pages, extract article content, retrieve page metadata, or build applications that process web content. Supports automatic content extraction with title, HTML, and publication time retrieval. |
 | [web-search](./06-utilities/web-search) | Implement web search capabilities using the z-ai-web-dev-sdk. Use this skill when the user needs to search the web, retrieve current information, find relevant content, or build applications with real-time web search functionality. Returns structured search results with URLs, snippets, and metadata. |
+| [wechat-local-export](./06-utilities/wechat-local-export) | macOS 上导出微信本地聊天记录与图片原图；目标 app 为官方签名（hardened runtime、无 get-task-allow）时取钥必败，改用 GUI 采集：CGEvent 像素滚动 scrollpix、逐屏截图、剪贴板取全分辨率原图并按 shasum 去重。触发词：导出微信聊天、微信记录、存微信图片、wechat export。 |
 | [zlibrary-to-notebooklm](./06-utilities/zlibrary-to-notebooklm) | 自动从 Z-Library 下载书籍并上传到 Google NotebookLM。支持 PDF/EPUB 格式，自动转换，一键创建知识库。 |
 
 
