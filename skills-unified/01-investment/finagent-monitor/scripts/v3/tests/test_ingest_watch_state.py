@@ -21,15 +21,15 @@ class IngestWatchStateTest(unittest.TestCase):
         self.assertTrue(notify_once(1000, 900, clock_rollback=True).notify)
 
     def test_recovery_once_per_episode(self) -> None:
-        self.assertEqual(recovery_allowed(attempted=False, running=False, rearm_at=None, now=1), (True, "first_attempt"))
-        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=None, now=2), (False, "already_attempted"))
+        self.assertEqual(recovery_allowed(attempted=False, running=False, rearm_at=None, now=1, status="alert"), (True, "first_attempt"))
+        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=None, now=2, status="alert"), (False, "already_attempted"))
 
     def test_recovery_after_rearm(self) -> None:
-        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=10, now=9), (False, "already_attempted"))
-        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=10, now=10), (True, "rearmed"))
+        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=10, now=9, status="alert"), (False, "already_attempted"))
+        self.assertEqual(recovery_allowed(attempted=True, running=False, rearm_at=10, now=10, status="alert"), (True, "rearmed"))
 
     def test_running_process_never_killed(self) -> None:
-        self.assertEqual(recovery_allowed(attempted=False, running=True, rearm_at=None, now=1), (False, "running"))
+        self.assertEqual(recovery_allowed(attempted=False, running=True, rearm_at=None, now=1, status="alert"), (False, "running"))
 
 
 if __name__ == "__main__":

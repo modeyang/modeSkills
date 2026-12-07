@@ -30,8 +30,11 @@ def recovery_allowed(
     running: bool,
     rearm_at: float | None,
     now: float,
+    status: str = "unknown",
 ) -> tuple[bool, str]:
     """一次不健康 episode 最多尝试一次，且不得杀掉健康运行；重新武装后才允许再次自愈。"""
+    if status != "alert":
+        return False, "unverified_or_not_alert"
     if running:
         return False, "running"
     if rearm_at is not None and now >= rearm_at:
