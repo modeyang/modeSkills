@@ -552,6 +552,33 @@
         "workflow"
       ],
       "risk_level": "medium"
+    },
+    {
+      "id": "mode/wechat-local-export",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "06-utilities",
+        "display_name": "wechat-local-export",
+        "skill_name": "wechat-local-export"
+      },
+      "metadata_hash": "sha256:348f22e74e75d222f07145b4cbd6efd1da60f8d3158464f0f4224490d7176f77",
+      "source": {
+        "path": "skills-unified/06-utilities/wechat-local-export/SKILL.md",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "macOS 上导出微信本地聊天记录与图片原图；官方签名 App 取钥失败时转 GUI 采集（CGEvent 像素滚动、剪贴板取原图）。",
+      "tags": [
+        "wechat",
+        "macos",
+        "gui-automation",
+        "cgevent",
+        "data-export"
+      ],
+      "risk_level": "medium"
     }
   ],
   "schema_version": "1.0.0"

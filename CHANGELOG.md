@@ -1,5 +1,13 @@
 ## Unreleased
 
+### feat(wechat-local-export): 新增微信本地导出技能（签名判定 + GUI 采集）
+
+- **需求**：微信官方发行版（hardened runtime、无 get-task-allow）下 `task_for_pid` 恒失败，取钥不可行；需要把「先判能不能解密、不能就 GUI 采集」沉淀成可调用技能，避免每次重新踩坑。
+- **实现**：新增 `skills-unified/06-utilities/wechat-local-export/`：30 秒前置判断（`codesign -dv` 看 `flags=0x10000(runtime)` + 内核 `macOSTaskPolicy` 日志）、wx-cli 4.x 数据布局与 init/doctor/key extract 差异、GUI 采集流程（`cgx scrollpix` 像素滚动、逐屏截图、剪贴板取全分辨率原图并 `shasum` 去重）、六条坑单；随技能附带 `assets/cgx.c`（CGEvent 点击/拖拽/line 滚动/像素滚动/按键）与 `assets/wxclip-save`（osascript 取剪贴板 PNG）。注册到 `control-plane/registry.json` 与 `skills-unified/README.md`，并补 `skills/` 双轨软链。
+- **验证**：`registry validate` error_count=0；`lock check` 在 `lock update --write` 后 diff=0；根 `tests/skill_harness` 66 项全绿（含双轨软链镜像测试）。
+- **限制**：GUI 采集依赖辅助功能授权与窗口前置，坐标按屏幕分辨率写死需当次确认；技能不含解密路径（不重签官方 app）。
+- **交付**：`skills-unified/06-utilities/wechat-local-export/{SKILL.md,assets/cgx.c,assets/wxclip-save}`、`skills/wechat-local-export`、`control-plane/{registry.json,skills.lock.json}`、`skills-unified/README.md`、`CHANGELOG.md`。
+
 ### feat(investrag-workflow): 手建正式 Signal 门禁入口（push_signal.py）
 
 - **需求**：Orca item 81 要求给已手建的合规正式 Signal 一个受控推送入口：路径/类型严格边界、复用现行 pusher 的评级准入/锁内重读/持久化、正式模式不重发、坏配置 fail-closed、强制干跑零副作用，并把结果与审计 `decision_id` 结构化输出。

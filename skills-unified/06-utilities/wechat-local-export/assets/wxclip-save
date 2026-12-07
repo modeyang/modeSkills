@@ -1,0 +1,20 @@
+#!/bin/bash
+# 从微信图片预览窗口抓取当前图片到指定文件（Cmd+C → 剪贴板 PNG → 落盘），随后关闭预览
+set -u
+out="$1"
+osascript -e 'tell application "System Events" to tell process "WeChat" to keystroke "c" using command down' >/dev/null 2>&1
+sleep 0.6
+osascript <<AS
+try
+  set pngData to the clipboard as «class PNGf»
+  set fh to open for access POSIX file "$out" with write permission
+  set eof fh to 0
+  write pngData to fh
+  close access fh
+on error errm
+  return "ERR:" & errm
+end try
+AS
+osascript -e 'tell application "System Events" to tell process "WeChat" to keystroke "" & (ASCII character 27)' >/dev/null 2>&1
+sleep 0.4
+[ -s "$out" ] && echo "SAVED $(basename "$out") $(stat -f%z "$out")" || echo "FAIL $out"
