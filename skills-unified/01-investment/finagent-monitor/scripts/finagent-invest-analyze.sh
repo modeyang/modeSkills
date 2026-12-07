@@ -119,4 +119,12 @@ print("checked={} {}".format(d["checked"], " ".join(f"{key}={dist[key]}" for key
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] VERIFY_FAILED exit=0 elapsed=${VERIFY_ELAPSED}s ${VERIFY_SUMMARY:-invalid_json_or_distribution}" >> "$LOG_FILE"
     fi
 fi
+
+# IQ4 每日闸门快照：只读复采+脱敏写 INVESTRAG 正式库（~/INVESTRAG）收据目录；失败不阻断主链路。
+INVESTRAG_ROOT="${FINAGENT_INVESTRAG_ROOT:-$HOME/INVESTRAG}"
+SNAPSHOT_PATH="${FINAGENT_GATE_SNAPSHOT_PATH:-$INVESTRAG_ROOT/outputs/receipts/gate-dashboard-latest.json}"
+"$PYTHON_BIN" "${SCRIPT_DIR}/v3/ops/gate_dashboard.py" \
+    --snapshot "$SNAPSHOT_PATH" --cleanup-receipts-dir "$INVESTRAG_ROOT/outputs/receipts" \
+    >>"$LOG_FILE" 2>&1 || echo "[$(date '+%Y-%m-%d %H:%M:%S')] GATE_SNAPSHOT_FAILED" >> "$LOG_FILE"
+
 exit 0
