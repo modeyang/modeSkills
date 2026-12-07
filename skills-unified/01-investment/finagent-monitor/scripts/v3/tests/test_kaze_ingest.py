@@ -47,6 +47,16 @@ class KazeIngestTest(unittest.TestCase):
         with (patch("finagent_monitor_v3.adapters.x_twitter.fetch_list", side_effect=RuntimeError("HTTP 429")),
               self.assertRaisesRegex(CollectorError, "rate_limit")):
             XListAdapter(list_id="123", backend="kaze").fetch(None, 10)
+        with (patch("finagent_monitor_v3.adapters.x_twitter.fetch_list", return_value=[]),
+              patch("finagent_monitor_v3.adapters.x_twitter.backend_health.note_success") as success):
+            batch = XListAdapter(list_id="123", backend="kaze").fetch(None, 10)
+            self.assertEqual(batch.posts, [])
+            success.assert_called_once_with("kaze")
+        with (patch("finagent_monitor_v3.adapters.x_twitter.tc.fetch_list", return_value=[]),
+              patch("finagent_monitor_v3.adapters.x_twitter.backend_health.note_success") as success):
+            batch = XListAdapter(list_id="123", backend="twittercli").fetch(None, 10)
+            self.assertEqual(batch.posts, [])
+            success.assert_called_once_with("twittercli")
 
     def test_launcher_default_and_explicit_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -60,7 +70,7 @@ class KazeIngestTest(unittest.TestCase):
             result = subprocess.run(["bash", str(LAUNCHER)], env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             log = root / ".finagent/logs/finagent-monitor-v3-ingest.log"
-            self.assertIn("backend=kaze", log.read_text())
+            self.assertIn("backend=twittercli", log.read_text())
             result = subprocess.run(["bash", str(LAUNCHER)],
                                     env={**env, "FINAGENT_X_BACKEND": "opencli",
                                          "FINAGENT_FALLBACK_REASON": "kaze_unavailable"},
@@ -68,7 +78,7 @@ class KazeIngestTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("FALLBACK backend=opencli reason=kaze_unavailable", log.read_text())
 
-    def test_cli_duplicate_and_empty_failure(self) -> None:
+    def test_cli_duplicate_and_empty_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             server = root / "fake-mcp"
@@ -106,9 +116,9 @@ class KazeIngestTest(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM raw_events").fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall(), schema_before)
             empty = subprocess.run(cmd, env={**env, "FAKE_EMPTY": "1"}, text=True, capture_output=True, timeout=30)
-            self.assertNotEqual(empty.returncode, 0)
-            self.assertIn("empty_result: fetched=0", empty.stdout)
-            self.assertNotIn("✅ FinAgent v3 run completed", empty.stdout)
+            self.assertEqual(empty.returncode, 0, empty.stderr + empty.stdout)
+            self.assertIn("fetched=0 inserted=0", empty.stdout)
+            self.assertIn("✅ FinAgent v3 run completed", empty.stdout)
             failure = subprocess.run(cmd, env={**env, "FAKE_ERROR": "1"}, text=True, capture_output=True, timeout=30)
             self.assertNotEqual(failure.returncode, 0)
             self.assertIn("rate_limit: kaze collection failed", failure.stdout)

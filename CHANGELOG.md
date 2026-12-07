@@ -1,5 +1,13 @@
 ## Unreleased
 
+### fix(finagent-monitor): 两周期巡检判定与成功空批口径
+
+- **需求**：区分成功查询但没有新帖、采集进程失败和计划未运行，为 900 秒巡检提供可证的两周期判定；不把人工补采或长运行当成正式周期成功。
+- **实现**：X List 后端成功返回空列表时记录后端成功并返回空批；定时 ingest 以成功状态结束，报告 `fetched=0`，通道抛错仍按现有顺序降级并在全部后端失败时非零退出。新增纯函数 `ingest_watch.assess()`：按 1800 秒计划点对齐日志/调度记录，连续两个计划点无启动记为「计划未运行」，连续两次失败或一次漏跑接一次失败记为「连续失败」；成功空批算成功，长运行不误报，非计划点的人工 kickstart/补采拒绝进入判定。新增 `ingest_watch_state.py`：60 分钟去重通知、时钟回退处理、每个 episode 最多一次自愈、恢复后重新武装，并禁止在进程运行中 `kickstart -k`。
+- **验证**：隔离 Kaze MCP 测试覆盖空批成功、重复数据与通道失败，`test_kaze_ingest.py` 5 项通过；`test_ingest_watch.py` 7 项覆盖错过两次、双失败、健康空批、成功后再次失败重新武装、人工补采拒绝和长运行；`test_ingest_watch_state.py` 5 项覆盖重复告警抑制、时钟回退、单次自愈、重新武装和不杀健康进程，共 12 项全绿。
+- **限制**：当前 `~/.finagent/bin/watch-services.py` 的 900 秒 watcher 仍未被接管，仓内没有其追踪源码；launchd 原始 INGEST 日志无法区分正式周期启动与人工 kickstart，采用本判定前需把调度启动记录写入隔离状态并获准替换 watcher。通知、自愈和持久状态需在实际部署契约中单独授权与验收，本变更仅提供判定内核，不触碰生产调度/通知。
+- **交付**：`skills-unified/01-investment/finagent-monitor/{scripts/v3/finagent_monitor_v3/adapters/x_twitter.py,scripts/v3/finagent_monitor_v3/ingest_watch.py,scripts/v3/finagent_monitor_v3/ingest_watch_state.py,scripts/v3/tests/test_kaze_ingest.py,scripts/v3/tests/test_ingest_watch.py,scripts/v3/tests/test_ingest_watch_state.py,README.md}`、`CHANGELOG.md`。
+
 ### feat(wechat-local-export): 新增微信本地导出技能（签名判定 + GUI 采集）
 
 - **需求**：微信官方发行版（hardened runtime、无 get-task-allow）下 `task_for_pid` 恒失败，取钥不可行；需要把「先判能不能解密、不能就 GUI 采集」沉淀成可调用技能，避免每次重新踩坑。
