@@ -73,6 +73,26 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(st[5], "retry")     # 低attempts不动
         self.assertEqual(st[6], "complete")  # complete不动
 
+    def test_snapshot_picks_latest_applied_cleanup_record(self):
+        rec = Path(self.temp.name) / "receipts2"
+        rec.mkdir()
+        (rec / "gate-dashboard-2026-11-30.json").write_text(json.dumps({
+            "generated_at": "2026-11-30T02:00:00+00:00",
+            "queue": [{"status": "pending", "c": 500}],
+            "backlog_cleanup": {"rule": "old_rule", "applied": True, "changed": 500}}))
+        (rec / "gate-dashboard-2026-12-01.json").write_text(json.dumps({
+            "generated_at": "2026-12-01T02:00:00+00:00",
+            "queue": [{"status": "pending", "c": 100}],
+            "backlog_cleanup": {"rule": "new_rule", "applied": True, "changed": 90}}))
+        (rec / "gate-dashboard-2026-12-02.json").write_text(json.dumps({
+            "generated_at": "2026-12-02T02:00:00+00:00",
+            "queue": [{"status": "pending", "c": 80}],
+            "backlog_cleanup": {"rule": "dry_rule", "applied": False, "changed": 0}}))
+        r = gd.load_cleanup_record(rec)
+        self.assertEqual(r["cleanup"]["rule"], "new_rule")
+        self.assertEqual(r["cleanup"]["changed"], 90)
+        self.assertEqual(r["queue"], [{"status": "pending", "c": 100}])
+
     def test_dashboard_checklist_fails_and_files(self):
         conn = gd.connect()
         d = gd.dashboard(conn)
@@ -102,6 +122,10 @@ class DashboardTests(unittest.TestCase):
         snap2 = gd.write_snapshot(d, snap_path, None)
         self.assertEqual(snap2["watermarks"]["pre_cleanup"].get("queue"), [])
         self.assertIn("note", snap2["watermarks"]["pre_cleanup"])
+        # backlog_age 统计范围标注：孤儿行差额成因
+        scope = snap["backlog_age_scope"]
+        self.assertIn("INNER JOIN", scope["note"])
+        self.assertEqual(scope["coverage"]["pending"]["counted"], scope["coverage"]["pending"]["queue"] - scope["coverage"]["pending"]["orphan"])
         # 失败保留上次有效快照
         with patch.object(gd, "DB", Path(self.temp.name) / "missing.sqlite"):
             with self.assertRaises(Exception):

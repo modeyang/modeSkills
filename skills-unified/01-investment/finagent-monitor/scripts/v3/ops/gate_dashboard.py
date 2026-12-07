@@ -67,6 +67,7 @@ def load_cleanup_record(receipts_dir: Path | None) -> dict | None:
     if best is None:
         return None
     f, d = best
+    cl = d.get("backlog_cleanup") or {}
     return {"queue": d.get("queue") or [], "recorded_at": d.get("generated_at"),
             "cleanup": {k: cl.get(k) for k in ("rule", "applied", "changed")}, "source": f.name}
 
@@ -78,13 +79,29 @@ def write_snapshot(d: dict, snapshot_path: Path, receipts_dir: Path | None) -> d
     try:
         current = {r["status"]: r["c"] for r in conn.execute(
             "SELECT status, count(*) c FROM finagent_research_queue GROUP BY status")}
+        # backlog_age 仅含 raw_event 关联行；孤儿行（无 raw_event）被内联 JOIN 丢弃，需标注差额
+        backlog_age_sum = sum(r["c"] for r in conn.execute(
+            "SELECT count(*) c FROM finagent_research_queue q JOIN raw_events e ON e.id=q.raw_event_id "
+            "WHERE q.status IN ('pending','retry')"))
+        orphan = conn.execute(
+            "SELECT status, count(*) c FROM finagent_research_queue q "
+            "WHERE q.status IN ('pending','retry') AND NOT EXISTS "
+            "(SELECT 1 FROM raw_events e WHERE e.id=q.raw_event_id) GROUP BY status").fetchall()
     finally:
         conn.close()
+    orphan_map = {r["status"]: r["c"] for r in orphan}
     snap = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "watermarks": {
             "pre_cleanup": load_cleanup_record(receipts_dir) or {"queue": [], "note": "无可用清理完成记录"},
             "post_cleanup_current": {"queue": current, "collected_at": datetime.now(timezone.utc).isoformat()},
+        },
+        "backlog_age_scope": {
+            "note": "backlog_age 仅统计 raw_event 可关联的 pending/retry 行（INNER JOIN）；无 raw_event 的孤儿行不计入",
+            "backlog_age_sum": backlog_age_sum,
+            "orphan_rows": orphan_map,
+            "coverage": {k: {"queue": current.get(k, 0), "orphan": orphan_map.get(k, 0),
+                             "counted": current.get(k, 0) - orphan_map.get(k, 0)} for k in ("pending", "retry")},
         },
         "gate_24h": d["gate_24h"], "gate_7d": d["gate_7d"],
         "checklist_fail_7d": d["checklist_fail_7d"], "retry_reasons_7d": d["retry_reasons_7d"],
