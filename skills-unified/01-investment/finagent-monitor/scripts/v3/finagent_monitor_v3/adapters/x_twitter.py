@@ -43,10 +43,6 @@ def _collect(
             errors.append(f"{name}:{exc}")
             backend_health.note_failure(name, exc)
             continue
-        if not posts:
-            errors.append(f"{name}:empty_result")
-            backend_health.note_failure(name, "empty_result")
-            continue
         backend_health.note_success(name)
         for post in posts:
             post.setdefault("via", name)
@@ -74,8 +70,6 @@ class XListAdapter:
                     posts = [self._normalize_kaze(row) for row in fetch_list(self.list_id, limit)]
                 else:
                     posts = self._fetch_opencli(limit)
-                if not posts:
-                    raise CollectorError("empty_result: fetched=0")
                 for post in posts:
                     post["via"] = backend
                     self._validate_post(post)
