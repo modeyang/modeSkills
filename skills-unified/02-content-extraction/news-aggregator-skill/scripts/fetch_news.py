@@ -331,24 +331,32 @@ def fetch_tencent(limit=5, keyword=None):
         return filter_items(items, keyword)[:limit]
     except: return []
 
+class FetchError(Exception):
+    def __init__(self, source, error):
+        self.source = source
+        super().__init__(f"{source}: {type(error).__name__}: {error}")
+
+
 def fetch_wallstreetcn(limit=5, keyword=None):
+    url = "https://api-one.wallstcn.com/apiv1/content/information-flow?channel=global-channel&accept=article&limit=30"
     try:
-        url = "https://api-one.wallstcn.com/apiv1/content/information-flow?channel=global-channel&accept=article&limit=30"
-        data = requests.get(url, timeout=10).json()
-        items = []
-        for item in data['data']['items']:
-            res = item.get('resource')
-            if res and (res.get('title') or res.get('content_short')):
-                 ts = res.get('display_time', 0)
-                 time_str = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M') if ts else ""
-                 items.append({
-                     "source": "Wall Street CN", 
-                     "title": res.get('title') or res.get('content_short'), 
-                     "url": res.get('uri'),
-                     "time": time_str
-                 })
-        return filter_items(items, keyword)[:limit]
-    except: return []
+        response = requests.get(url, timeout=10)
+    except requests.exceptions.RequestException as error:
+        raise FetchError("wallstreetcn", error) from error
+    data = response.json()
+    items = []
+    for item in data['data']['items']:
+        res = item.get('resource')
+        if res and (res.get('title') or res.get('content_short')):
+             ts = res.get('display_time', 0)
+             time_str = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M') if ts else ""
+             items.append({
+                 "source": "Wall Street CN",
+                 "title": res.get('title') or res.get('content_short'),
+                 "url": res.get('uri'),
+                 "time": time_str
+             })
+    return filter_items(items, keyword)[:limit]
 
 def fetch_producthunt(limit=5, keyword=None):
     try:
@@ -680,6 +688,8 @@ def main():
         for func in fetchers:
             try:
                 res.extend(func(limit, kw))
+            except FetchError:
+                raise
             except: pass
         return res
 
