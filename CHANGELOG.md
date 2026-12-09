@@ -3,9 +3,9 @@
 ### fix(news-aggregator): 区分华尔街见闻网络失败和空结果
 
 - **需求**：网络失败不可伪装为正常空源，避免误判资讯缺失及跳过告警或回退。
-- **实现**：将 requests 请求异常包装为带来源和异常链的 FetchError；CLI 放行该异常，正常空列表保持不变。
-- **验证**：离线 mock 覆盖连接、DNS、超时、空结果和两个调用入口；3 项测试通过，registry 与 lock 检查通过。
-- **限制**：并发简报沿用现有记录失败后继续的行为；其他来源吞错未改，未访问真实服务。
+- **实现**：将 requests、HTTP 状态及响应解析异常包装为带来源和异常链的 FetchError；CLI 继续抓取其他源，stdout 保留新闻数组，stderr 在失败时输出各源状态 JSON 并以退出码 1 表示部分或全部失败，不保存不完整报告。
+- **验证**：离线 mock 覆盖连接、DNS、超时、HTTP 错误、非法响应、正常空结果、单源及多源 CLI；6 项测试通过，registry 与 lock 检查通过。
+- **限制**：并发简报沿用现有记录失败后继续的行为；CLI 仅在 FetchError 时汇报状态，其他来源既有吞错未改，未访问真实服务。
 - **交付**：`skills-unified/02-content-extraction/news-aggregator-skill/scripts/fetch_news.py`、`skills-unified/02-content-extraction/news-aggregator-skill/tests/test_wallstreetcn.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
 
 ### fix(finagent-monitor): 两周期巡检判定与成功空批口径
