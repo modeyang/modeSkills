@@ -331,24 +331,36 @@ def fetch_tencent(limit=5, keyword=None):
         return filter_items(items, keyword)[:limit]
     except: return []
 
+class FetchError(Exception):
+    def __init__(self, source, error):
+        self.source = source
+        super().__init__(f"{source}: {type(error).__name__}: {error}")
+
+
 def fetch_wallstreetcn(limit=5, keyword=None):
+    url = "https://api-one.wallstcn.com/apiv1/content/information-flow?channel=global-channel&accept=article&limit=30"
     try:
-        url = "https://api-one.wallstcn.com/apiv1/content/information-flow?channel=global-channel&accept=article&limit=30"
-        data = requests.get(url, timeout=10).json()
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        entries = data['data']['items']
+        if not isinstance(entries, list):
+            raise TypeError("data.items must be a list")
         items = []
-        for item in data['data']['items']:
+        for item in entries:
             res = item.get('resource')
             if res and (res.get('title') or res.get('content_short')):
                  ts = res.get('display_time', 0)
                  time_str = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M') if ts else ""
                  items.append({
-                     "source": "Wall Street CN", 
-                     "title": res.get('title') or res.get('content_short'), 
+                     "source": "Wall Street CN",
+                     "title": res.get('title') or res.get('content_short'),
                      "url": res.get('uri'),
                      "time": time_str
                  })
         return filter_items(items, keyword)[:limit]
-    except: return []
+    except (requests.exceptions.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise FetchError("wallstreetcn", error) from error
 
 def fetch_producthunt(limit=5, keyword=None):
     try:
@@ -667,19 +679,24 @@ def main():
     
     to_run = []
     if args.source == 'all':
-        to_run = list(sources_map.values())
+        to_run = list(sources_map.items())
     else:
         requested_sources = [s.strip() for s in args.source.split(',')]
         for s in requested_sources:
-            if s in sources_map: to_run.append(sources_map[s])
-            
+            if s in sources_map: to_run.append((s, sources_map[s]))
+
     results = []
+    source_status = []
     
     def run_fetchers(fetchers, limit, kw):
         res = []
-        for func in fetchers:
+        for name, func in fetchers:
             try:
-                res.extend(func(limit, kw))
+                items = func(limit, kw)
+                res.extend(items)
+                source_status.append({"source": name, "status": "ok" if items else "empty", "count": len(items)})
+            except FetchError as error:
+                source_status.append({"source": name, "status": "failed", "error": str(error)})
             except: pass
         return res
 
@@ -724,6 +741,9 @@ def main():
         results = enrich_items_with_content(results)
         
     print(json.dumps(results, indent=2, ensure_ascii=False))
+    if any(status['status'] == 'failed' for status in source_status):
+        print(json.dumps({"sources": source_status}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(1)
     
     # Save Report if requested or if running a single source (implicit convenience)
     # Skip saving when --no-save is set (agent reads from stdout)
