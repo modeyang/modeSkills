@@ -325,7 +325,53 @@ Verified 2026-06-08 pattern:
 - **Saver 路径迁移（2026-06-16）**：`references/saver-path-migration-20260616.md`（旧路径 `01_sources/daily/每日盘前纪要/` → 新路径 `01_sources/research/daily/{日期}/report.md+snapshot.json`；双 saver.py 模式说明）
 - **手动 web_search Fallback（2026-06-15 验证）**：`references/manual-websearch-fallback.md`（脚本整体崩溃时用 web_search 手动采集美股/A股/商品/新闻数据，配合持仓文件手动生成报告；飞书发送用 temp file 避免 shell 转义）
 - **已知陷阱总表（2026-06-04 更新）**：`../daily-market-briefing-gotchas/SKILL.md`（cron 空壳模板 / 持仓漂移 / 韭研公社登录墙 / 4 大证券报头版头条 / dated 副本管理 / 飞书 lark-cli 验证）
-- **已知陷阱总表（2026-06-04 更新）**：`../daily-market-briefing-gotchas/SKILL.md`（cron 空壳模板 / 持仓漂移 / 韭研公社登录墙 / 4 大证券报头版头条 / dated 副本管理 / 飞书 lark-cli 验证）
+
+## Pre-Market HTML Renderer（双轨单文件可视化渲染器，2026-12-21 新增）
+
+在每日落盘 `pre_market.md` 后，统一调用技能内置零依赖 Python 渲染器生成自包含 `pre_market.html`（禁止再在 automation 中临场拼凑极简 Markdown 转 HTML 脚本）：
+
+- **实现位置**：`scripts/pre_market_renderer.py`（依赖同目录 `scripts/schema.py` 与 `scripts/md_parser.py`，纯 Python 3 标准库，零外部依赖）
+- **双轨模式**：
+  1. **Sidecar JSON 优先（推荐）**：同目录落盘 `pre_market_data.json`（Schema 见设计规格 5.1 节：`meta`、`executive_summary`、`ashare_structure`、`overseas`、`domestic_policy`、`hotspots`、`portfolio`、`watchlist_calendar`、`audit_gaps`），校验通过后渲染完整视觉终端页（首屏 30 秒决策区、Executive Strip 5 KPI、市场宽度堆叠条、行业/概念/重点追踪 Tab 柱图、跨资产芯片墙、内联 SVG 情绪对比柱图、连板天梯、可筛选公司事件、持仓权重与首列冻结表、第 7 节观察条件卡片与日程时间轴、原生 `<details>` 审计抽屉）。
+  2. **纯 Markdown 兜底降级**：若未提供或不存在 `pre_market_data.json`（或 `--mode markdown`），直接解析 `pre_market.md` 渲染同等视觉与交互能力（暖纸浅色 + 暗色模式一键切换、三态阅读视图 `全量/30秒速览/仅看研判与观察`、持仓脱敏开关、事实 vs 研判视觉分色、5 档来源可信度徽章、修复嵌套方括号 Markdown 链接、第 7 节观察条件卡片化、审计区默认折叠抽屉）。
+
+### CLI 用法
+
+```bash
+# 1. 自动双轨（存在合法同目录 pre_market_data.json 走 JSON，否则自动降级 Markdown）+ 硬红灯自检
+python3 skills-unified/01-investment/daily-market-briefing/scripts/pre_market_renderer.py \
+  --md /Users/yanggenxing/INVESTRAG/01_sources/research/daily/YYYY-MM-DD/pre_market.md \
+  --out /Users/yanggenxing/INVESTRAG/01_sources/research/daily/YYYY-MM-DD/pre_market.html \
+  --self-check
+
+# 2. 显式指定 Sidecar JSON 并强制严格校验
+python3 skills-unified/01-investment/daily-market-briefing/scripts/pre_market_renderer.py \
+  --md /path/to/pre_market.md \
+  --data /path/to/pre_market_data.json \
+  --mode json \
+  --out /path/to/pre_market.html \
+  --self-check
+
+# 3. 仅校验 pre_market_data.json Schema（exit 0/1）
+python3 skills-unified/01-investment/daily-market-briefing/scripts/pre_market_renderer.py \
+  --data /path/to/pre_market_data.json \
+  --validate-only
+
+# 4. 强制纯 Markdown 兜底模式
+python3 skills-unified/01-investment/daily-market-briefing/scripts/pre_market_renderer.py \
+  --md /path/to/pre_market.md \
+  --mode markdown \
+  --out /path/to/pre_market.html \
+  --self-check
+```
+
+### 自检与单元测试
+
+- `--self-check` 硬红灯：检查零外部 CSS/JS/字体/图片外链、零残留未解析 Markdown 链接（含嵌套方括号）、浅/暗双主题及交互属性完整。
+- 运行技能自包含单元测试（无需外网/数据库）：
+  ```bash
+  python3 -m unittest discover -s skills-unified/01-investment/daily-market-briefing/tests -p 'test_*.py' -v
+  ```
 
 ## Notes
 
