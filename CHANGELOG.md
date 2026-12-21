@@ -1,5 +1,16 @@
 ## Unreleased
 
+### feat(daily-market-briefing): 落地每日早盘财经汇总双轨单文件 HTML 渲染器（Item 225）
+
+- **需求**：按定稿设计规格改版每日早盘财经汇总 `pre_market.html`，采用「Sidecar JSON (`pre_market_data.json`) 优先 + 纯 Markdown 兜底降级」双轨单文件模板渲染器，解决文字密密麻麻、嵌套方括号 Markdown 链接失效、第 7 节观察条件被压成单段等缺陷，内置暖纸浅色 / 深石板暗色一键切换与持仓脱敏开关。
+- **实现**：在 `skills-unified/01-investment/daily-market-briefing/scripts/` 新增零外部依赖纯 Python 3 标准库实现（`schema.py`、`md_parser.py`、`pre_market_renderer.py`）：
+  - `schema.py`：实现规格 5.1 节 `pre_market_data.json` Schema 校验与分类归一化，兼容非交易日/隐私脱敏持仓/部分数据源缺省时的安全降级。
+  - `md_parser.py`：实现支持任意层级嵌套方括号与 URL 平衡括号的链接解析器（修复 `[公开市场业务交易公告[2026]第243号](...)` 裸露缺陷）、拦截不安全协议、保留 `*ST` 股票代码不误判斜体、拆分第 7 节有序列表及表格为独立观察条件卡片、分离事实/研判块与 5 档可信度徽章并折叠审计抽屉。
+  - `pre_market_renderer.py`：实现单文件自包含 HTML 渲染器与 CLI（`--md`/`--data`/`--mode auto|json|markdown`/`--out`/`--validate-only`/`--self-check`），内联暖纸浅色 + 暗色（`data-theme="dark"` + `localStorage`）CSS 变量、内联 SVG 柱状图（全量消费 CSS 变量且避免非法 `height="auto"` 属性）、三态阅读视图、持仓脱敏开关、第 2 节板块 Tab、第 5 节公司事件筛选、375px 移动端零横向溢出与持仓表首列粘性冻结。
+- **验证**：新增自包含单元测试 `tests/test_pre_market_renderer.py`（9 项全绿，覆盖嵌套方括号链接、第 7 节有序列表与表格卡片化、Sidecar JSON 校验与零外链渲染、纯 Markdown 兜底、非交易日与缺失字段安全降级、非法 JSON 自动回退、CLI `--validate-only`/`--self-check` 及浅/暗主题 WCAG AA ≥ 4.5:1 对比度）。基于 `2026-12-21` 与 `2026-12-16` 真实 `pre_market.md` 实测双轨输出，经无头 Chrome CDP 在 `1440x900`（浅色/暗色切换、SVG 暗色变量、三态阅读、脱敏模糊、Tab/事件筛选、抽屉展开）与 `375x812`（零页面级横向溢出、`sticky-first` 粘性列）验证通过且零 runtime errors；仓库 `registry validate`、`lock check` 与 `tests/skill_harness` 通过。
+- **限制**：本次不直接覆写线上 `~/INVESTRAG/01_sources/research/daily/2026-12-21/pre_market.html`，也不修改线上 Orca automation (`9125aa9b-2a78-4e3a-b821-652f16341838`) 配置；已安装副本（`~/.agents/skills/daily-market-briefing`）待合并部署后生效，定时任务需按接入建议补充 Sidecar JSON 落盘与渲染调用段落。
+- **交付**：`skills-unified/01-investment/daily-market-briefing/scripts/{__init__.py,schema.py,md_parser.py,pre_market_renderer.py}`、`skills-unified/01-investment/daily-market-briefing/tests/test_pre_market_renderer.py`、`skills-unified/01-investment/daily-market-briefing/SKILL.md`、`CHANGELOG.md`。
+
 ### fix(news-aggregator): 区分华尔街见闻网络失败和空结果
 
 - **需求**：网络失败不可伪装为正常空源，避免误判资讯缺失及跳过告警或回退。
