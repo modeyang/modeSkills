@@ -1,5 +1,13 @@
 ## Unreleased
 
+### feat(handoff-compact): 将 Pi handoff-compact 扩展沉淀为跨 agent 通用技能（Item 236）
+
+- **需求**：把 `~/.pi/agent/extensions/handoff-compact.ts`（110 行，Pi 专属扩展）做成任何 agent 都能照着做的通用 skill，覆盖上下文压缩前固定五段交接落盘、`HANDOFF_READY <path>` 回执、`focus` 保留重点与宿主压缩触发，并为 Pi 用户保留扩展说明与源码副本。
+- **实现**：新增 `skills-unified/03-agent-framework/handoff-compact/SKILL.md`（通用 4 步流程 + `handoffDir()` 解析优先级 + 固定五段模板 + Pi 扩展命令/事件钩子/迁移说明 + 与 mattpocock `handoff` 的区别对比表），附原样拷贝的 `references/handoff-compact.ts`（SHA-256 与原文件一致）；补 `skills/handoff-compact` 相对路径双轨软链与 `~/.agents/skills/handoff-compact` 宿主软链（不动 `global.json` profile）；注册到 `control-plane/registry.json`（`mode/handoff-compact`）、`control-plane/skills.lock.json` 与 `skills-unified/README.md`（03-agent-framework 表格）。
+- **验证**：`registry validate` 返回 `error_count=0`、`ok=true`（3 条既有无关 warning）；`lock update --write` 后 `lock check` 返回 `diff_count=0`、`ok=true`；`tests/skill_harness` 66 项全绿（174.704s）；原扩展源码 SHA-256 与 `references/handoff-compact.ts` 一致且未修改原文件；未改 `~/.agents/skills/handoff` 与 `global.json`。
+- **限制**：本次仅产出 skill 文档、扩展参考副本、控制面登记与软链；未实际触发上下文压缩，未运行 `deploy_skills.py`，未修改 `control-plane/profiles/agents/global.json`。
+- **交付**：`skills-unified/03-agent-framework/handoff-compact/{SKILL.md,references/handoff-compact.ts}`、`skills/handoff-compact`、`~/.agents/skills/handoff-compact`、`control-plane/{registry.json,skills.lock.json}`、`skills-unified/README.md`、`CHANGELOG.md`。
+
 ### feat(daily-market-briefing): 落地每日早盘财经汇总双轨单文件 HTML 渲染器（Item 225）
 
 - **需求**：按定稿设计规格改版每日早盘财经汇总 `pre_market.html`，采用「Sidecar JSON (`pre_market_data.json`) 优先 + 纯 Markdown 兜底降级」双轨单文件模板渲染器，解决文字密密麻麻、嵌套方括号 Markdown 链接失效、第 7 节观察条件被压成单段等缺陷，内置暖纸浅色 / 深石板暗色一键切换与持仓脱敏开关。

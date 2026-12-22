@@ -579,6 +579,34 @@
         "data-export"
       ],
       "risk_level": "medium"
+    },
+    {
+      "id": "mode/handoff-compact",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "handoff-compact",
+        "skill_name": "handoff-compact"
+      },
+      "metadata_hash": "sha256:7ebed0b3d37d3e6585461837175db0665bc2fadde6b0c2d33c9515621a11e431",
+      "source": {
+        "path": "skills-unified/03-agent-framework/handoff-compact",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "上下文压缩前先落盘固定五段交接文件到 ~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md 并回复 HANDOFF_READY <path>，再触发上下文压缩（通用 4 步流程，附 Pi 自动压缩扩展副本）。",
+      "license": "MIT",
+      "tags": [
+        "handoff",
+        "compact",
+        "context-management",
+        "memory",
+        "pi-extension"
+      ],
+      "risk_level": "low"
     }
   ],
   "schema_version": "1.0.0"
