@@ -525,6 +525,174 @@ trade_date: 2026-12-21
                 ratio, 4.5, f"WCAG AA contrast failed for {label}: {fg} on {bg} = {ratio:.2f}:1"
             )
 
+    def test_public_safe_sidecar_json_physically_strips_portfolio_and_passes_gate(self) -> None:
+        enriched = json.loads(json.dumps(SYNTHETIC_FULL_JSON, ensure_ascii=False))
+        enriched["holdings"] = [{"code": "309999", "name": "顶层残留持仓"}]
+        enriched["executive_summary"]["facts"].append(
+            {
+                "source_tier": "ledger",
+                "title": "私密持仓摘要",
+                "text": "portfolio-sync run 102 持仓明细",
+            }
+        )
+        enriched["audit_gaps"].append("缺口 3：portfolio-sync 同步延迟。")
+
+        out = render_from_json(enriched, public_safe=True)
+        self.assertEqual(audit_rendered_html(out, public_safe=True), [])
+
+        for forbidden in (
+            "#sec-6",
+            'id="sec-6"',
+            "privacyBtn",
+            "data-privacy",
+            "b-ledger",
+            "portfolio-sync",
+            'class="sensitive"',
+            'class="r sensitive"',
+            "样本持仓A",
+            "样本持仓B",
+            "样本清仓C",
+            "顶层残留持仓",
+            "168,791.30",
+            "58,320.00",
+        ):
+            self.assertNotIn(forbidden, out, f"Forbidden token leaked in public-safe JSON HTML: {forbidden}")
+
+        self.assertEqual(out.count('<div class="kpi">'), 4)
+        self.assertIn('class="kpi-strip kpi-strip-4 chart-only"', out)
+        for kept_sec in ("sec-1", "sec-2", "sec-3", "sec-4", "sec-5", "sec-7", "sec-audit"):
+            self.assertIn(f'id="{kept_sec}"', out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            json_path = tdir / "pre_market_data.json"
+            out_path = tdir / "public.html"
+            json_path.write_text(json.dumps(enriched, ensure_ascii=False), encoding="utf-8")
+
+            render_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "pre_market_renderer.py"),
+                    "--data",
+                    str(json_path),
+                    "--mode",
+                    "json",
+                    "--out",
+                    str(out_path),
+                    "--public-safe",
+                    "--self-check",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(render_res.returncode, 0, render_res.stdout + render_res.stderr)
+
+            gate_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "public_privacy_gate.py"),
+                    str(out_path),
+                    "--no-dynamic",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gate_res.returncode, 0, gate_res.stdout + gate_res.stderr)
+            self.assertTrue(json.loads(gate_res.stdout)["ok"])
+
+    def test_public_safe_markdown_fallback_skips_sec6_and_sensitive_blocks(self) -> None:
+        md_with_extra_private = (
+            SYNTHETIC_FALLBACK_MD
+            + """
+## 六、个人账户与持仓备忘
+
+- 不应出现在公网输出中的账户备注。
+
+## sec-6 补充持仓
+
+- 不应出现在公网输出中的 sec-6 补充。
+"""
+        ).replace(
+            "- 涨停41、跌停42、炸板28。",
+            '- 涨停41、跌停42、炸板28。\n<div class="sensitive">\n私密敏感区块内容 999888\n</div>',
+        )
+
+        out = render_from_markdown(md_with_extra_private, public_safe=True)
+        self.assertEqual(audit_rendered_html(out, public_safe=True), [])
+
+        for forbidden in (
+            "#sec-6",
+            'id="sec-6"',
+            "privacyBtn",
+            "data-privacy",
+            "b-ledger",
+            "portfolio-sync",
+            "样本A",
+            "58,320.00",
+            "不应出现在公网输出中的账户备注",
+            "不应出现在公网输出中的 sec-6 补充",
+            "私密敏感区块内容 999888",
+        ):
+            self.assertNotIn(forbidden, out, f"Forbidden token leaked in public-safe MD HTML: {forbidden}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            md_path = tdir / "pre_market.md"
+            out_path = tdir / "public_md.html"
+            md_path.write_text(md_with_extra_private, encoding="utf-8")
+
+            render_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "pre_market_renderer.py"),
+                    "--md",
+                    str(md_path),
+                    "--mode",
+                    "markdown",
+                    "--out",
+                    str(out_path),
+                    "--public-safe",
+                    "--self-check",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(render_res.returncode, 0, render_res.stdout + render_res.stderr)
+
+            gate_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "public_privacy_gate.py"),
+                    str(out_path),
+                    "--no-dynamic",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gate_res.returncode, 0, gate_res.stdout + gate_res.stderr)
+
+    def test_public_safe_audit_redline_rejects_private_html(self) -> None:
+        private_html = render_from_json(SYNTHETIC_FULL_JSON, public_safe=False)
+        issues = audit_rendered_html(private_html, public_safe=True)
+        self.assertTrue(issues, "Private HTML must fail public_safe audit")
+        self.assertTrue(any("公网隐私闸门命中" in msg for msg in issues))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "private.html"
+            p.write_text(private_html, encoding="utf-8")
+            gate_res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "public_privacy_gate.py"), str(p), "--no-dynamic"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(gate_res.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,19 +24,21 @@ V3_DIR = ROOT_DIR / "v3"
 if str(V3_DIR) not in sys.path:
     sys.path.insert(0, str(V3_DIR))
 
+from finagent_monitor_v3.adapters import twittercli as tc  # type: ignore[import-not-found]  # noqa: E402
 from finagent_monitor_v3.adapters import x_runtime as xr  # type: ignore[import-not-found]  # noqa: E402
 from finagent_monitor_v3.adapters.x_twitter import (  # type: ignore[import-not-found]  # noqa: E402
     XAuthorAdapter,
     XListAdapter,
     XSearchAdapter,
     XTimelineAdapter,
+    _capability_order,
 )
 from finagent_monitor_v3.config import PipelineConfig  # type: ignore[import-not-found]  # noqa: E402
 from finagent_monitor_v3.pipeline import FinAgentPipeline  # type: ignore[import-not-found]  # noqa: E402
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="FinAgent X ad-hoc fetch (bird/opencli)")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="FinAgent X ad-hoc fetch (twittercli/bird/opencli)")
     p.add_argument(
         "--mode",
         required=True,
@@ -48,15 +50,79 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--tweet-id", default="")
     p.add_argument("--timeline-type", default="following", choices=["following", "for-you"])
     p.add_argument("--limit", type=int, default=30)
-    p.add_argument("--backend", default="auto", choices=["auto", "bird", "opencli"])
+    p.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "twittercli", "bird", "opencli"],
+    )
     p.add_argument("--output", type=Path, default=None, help="Write bird-compatible JSON")
     p.add_argument("--ingest", action="store_true", help="Ingest results via json-file pipeline")
     p.add_argument("--mode-report", default="intraday", choices=["all", "intraday", "eod", "premarket"])
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def _fetch_thread_twittercli(tweet_id: str, limit: int) -> list[dict]:
+    payload = tc.run(["tweet", tweet_id, "-n", str(limit)], timeout=60.0)
+    data = payload.get("data")
+    rows: list[dict] = []
+    if isinstance(data, list):
+        rows = [row for row in data if isinstance(row, dict)]
+    elif isinstance(data, dict):
+        if data.get("id") or data.get("text"):
+            rows.append(data)
+        for key in ("replies", "tweets", "thread", "items"):
+            nested = data.get(key)
+            if isinstance(nested, list):
+                rows.extend(row for row in nested if isinstance(row, dict))
+    else:
+        raise tc.TwitterCliError("bad_payload", "tweet: unexpected data payload")
+    return [tc.normalize_post(row) for row in rows]
+
+
+def _fetch_thread(tweet_id: str, *, limit: int, backend: str) -> tuple[list[dict], str]:
+    order = _capability_order(backend, "thread")
+    errors: list[str] = []
+    for name in order:
+        try:
+            if name == "twittercli":
+                return _fetch_thread_twittercli(tweet_id, limit), "twittercli"
+            if name == "bird":
+                cmd = [xr.resolve_bird_binary(prefer_real=True), "thread", tweet_id, "--json"]
+                return xr.run_subprocess_json(cmd, timeout=60.0, label="bird thread"), "bird"
+            if name == "opencli":
+                return (
+                    xr.run_opencli_json(
+                        ["twitter", "thread", tweet_id, "--limit", str(limit), "-f", "json"],
+                        timeout=90.0,
+                    ),
+                    "opencli",
+                )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{name}:{exc}")
+            print(f"[WARN] {name} thread failed: {exc}", file=sys.stderr)
+    raise RuntimeError(f"thread {tweet_id}: all backends failed ({'; '.join(errors)})")
+
+
+def _fetch_article(tweet_id: str, *, backend: str) -> tuple[dict, str]:
+    mode = (backend or "auto").strip().lower()
+    if mode in {"auto", "twittercli"}:
+        chain = ("twittercli", "opencli")
+    else:
+        chain = ("opencli",)
+    errors: list[str] = []
+    for name in chain:
+        try:
+            if name == "twittercli":
+                return tc.fetch_article(tweet_id, timeout=90.0), "twittercli-article"
+            return xr.run_opencli_article(tweet_id, timeout=90.0), "opencli-article"
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{name}:{exc}")
+            print(f"[WARN] {name} article failed: {exc}", file=sys.stderr)
+    raise RuntimeError(f"article {tweet_id}: all backends failed ({'; '.join(errors)})")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     # honor backend for this process
     import os
 
@@ -93,22 +159,15 @@ def main() -> int:
         if not args.tweet_id:
             print("thread mode requires --tweet-id", file=sys.stderr)
             return 2
-        try:
-            cmd = [xr.resolve_bird_binary(prefer_real=True), "thread", args.tweet_id, "--json"]
-            posts = xr.run_subprocess_json(cmd, timeout=60.0, label="bird thread")
-            meta["backend_used"] = "bird"
-        except Exception as exc:  # noqa: BLE001
-            print(f"[WARN] bird thread failed: {exc}", file=sys.stderr)
-            posts = xr.run_opencli_json(
-                ["twitter", "thread", args.tweet_id, "--limit", str(args.limit), "-f", "json"],
-                timeout=90.0,
-            )
-            meta["backend_used"] = "opencli"
+        posts, backend_used = _fetch_thread(
+            args.tweet_id, limit=args.limit, backend=args.backend
+        )
+        meta["backend_used"] = backend_used
     elif args.mode == "article":
         if not args.tweet_id:
             print("article mode requires --tweet-id", file=sys.stderr)
             return 2
-        article = xr.run_opencli_article(args.tweet_id, timeout=90.0)
+        article, backend_used = _fetch_article(args.tweet_id, backend=args.backend)
         # wrap as single pseudo-post for ingest compatibility
         posts = [
             {
@@ -120,7 +179,7 @@ def main() -> int:
                 "_article": article,
             }
         ]
-        meta["backend_used"] = "opencli-article"
+        meta["backend_used"] = backend_used
         meta["article"] = {
             "title": article.get("title"),
             "url": article.get("url"),

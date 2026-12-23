@@ -39,6 +39,7 @@ from md_parser import (  # noqa: E402
     render_inline,
     render_section_markdown_blocks,
 )
+from public_privacy_gate import scan_text_static  # noqa: E402
 from schema import normalize_category, validate_pre_market_data  # noqa: E402
 
 
@@ -61,8 +62,15 @@ def _esc(val: Any) -> str:
     return html.escape("" if val is None else str(val))
 
 
-def _tier_badge(tier: str | None, custom_label: str | None = None) -> str:
+def _tier_badge(
+    tier: str | None,
+    custom_label: str | None = None,
+    *,
+    public_safe: bool = False,
+) -> str:
     if not tier:
+        return ""
+    if public_safe and tier == "ledger":
         return ""
     css, default_lbl = TIER_BADGE_MAP.get(tier, ("b-flat", tier))
     return f'<span class="badge {css}">{_esc(custom_label or default_lbl)}</span>'
@@ -1134,6 +1142,31 @@ INTERACTIVE_JS = r"""
 """
 
 
+def _get_css(*, public_safe: bool = False) -> str:
+    if not public_safe:
+        return BASE_CSS
+    lines = []
+    for ln in BASE_CSS.splitlines():
+        if ".b-ledger" in ln or "data-privacy" in ln or "/* 隐私脱敏模式 */" in ln:
+            continue
+        lines.append(ln)
+    lines.append(
+        "@media (min-width: 1024px) { .kpi-strip.kpi-strip-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _get_js(*, public_safe: bool = False) -> str:
+    if not public_safe:
+        return INTERACTIVE_JS
+    return re.sub(
+        r"\n\s*/\* ---- 持仓脱敏开关 ---- \*/.*?(?=\n\s*/\* ---- 浅色 / 暗色模式切换 ---- \*/)",
+        "\n",
+        INTERACTIVE_JS,
+        flags=re.S,
+    )
+
+
 # ==============================================================================
 # Shared Shell Builder (Masthead + Nav + Notice Bar)
 # ==============================================================================
@@ -1146,6 +1179,7 @@ def _build_topbar(
     is_trading_day: bool,
     market_status: str,
     nav_items: list[tuple[str, str]],
+    public_safe: bool = False,
 ) -> str:
     status_pill = (
         f'<span class="pill pill-live">{_esc(trade_date)} 交易日</span>'
@@ -1161,6 +1195,15 @@ def _build_topbar(
     for idx, (href, label) in enumerate(nav_items):
         active = " active" if idx == 0 else ""
         nav_links.append(f'<a class="nav-link{active}" href="{_esc(href)}">{_esc(label)}</a>')
+
+    privacy_btn_html = (
+        ""
+        if public_safe
+        else """        <button type="button" class="btn-ghost" id="privacyBtn" aria-pressed="false" title="隐藏持仓具体金额与股数，仅保留占比">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>持仓脱敏</span>
+        </button>\n"""
+    )
 
     return f"""<header class="topbar">
   <div class="topbar-inner">
@@ -1179,11 +1222,7 @@ def _build_topbar(
           <button type="button" aria-pressed="false" data-set-view="brief">30秒速览</button>
           <button type="button" aria-pressed="false" data-set-view="judgment">仅看研判与观察</button>
         </div>
-        <button type="button" class="btn-ghost" id="privacyBtn" aria-pressed="false" title="隐藏持仓具体金额与股数，仅保留占比">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span>持仓脱敏</span>
-        </button>
-        <button type="button" class="btn-ghost" id="themeBtn" aria-pressed="false" title="切换浅色 / 暗色模式">
+{privacy_btn_html}        <button type="button" class="btn-ghost" id="themeBtn" aria-pressed="false" title="切换浅色 / 暗色模式">
           <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
           <svg id="themeIconMoon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <span>暗色</span>
@@ -1197,38 +1236,53 @@ def _build_topbar(
 </header>"""
 
 
-def _build_notice_bar(notice_html: str) -> str:
+def _build_notice_bar(notice_html: str, *, public_safe: bool = False) -> str:
+    ledger_legend = (
+        "" if public_safe else '    <span class="badge b-ledger">账本快照</span>\n'
+    )
     return f"""<div class="notice-bar">
   <span>{notice_html}</span>
   <div class="legend-row">
     <span class="badge b-verified">已核原文</span>
     <span class="badge b-hithink">同花顺快照</span>
-    <span class="badge b-ledger">账本快照</span>
-    <span class="badge b-media">媒体转述(未核)</span>
+{ledger_legend}    <span class="badge b-media">媒体转述(未核)</span>
     <span class="badge b-unverified">待证线索</span>
   </div>
 </div>"""
 
 
-def _wrap_document(*, page_title: str, topbar_html: str, body_html: str, render_track: str) -> str:
+def _wrap_document(
+    *,
+    page_title: str,
+    topbar_html: str,
+    body_html: str,
+    render_track: str,
+    public_safe: bool = False,
+) -> str:
+    body_attrs = 'data-view="full"' if public_safe else 'data-view="full" data-privacy="off"'
+    public_meta = (
+        '\n<meta name="x-premarket-public-safe" content="true">' if public_safe else ""
+    )
+    css_text = _get_css(public_safe=public_safe)
+    js_text = _get_js(public_safe=public_safe)
     return f"""<!doctype html>
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="x-premarket-track" content="{_esc(render_track)}">
+<meta name="x-premarket-track" content="{_esc(render_track)}">{public_meta}
 <title>{_esc(page_title)}</title>
 <style>
-{BASE_CSS}
+{css_text}
 </style>
 </head>
-<body data-view="full" data-privacy="off">
+<body {body_attrs}>
 {topbar_html}
 <main class="container">
 {body_html}
 </main>
 <script>
-{INTERACTIVE_JS}
+{js_text}
 </script>
 </body>
 </html>
@@ -1411,18 +1465,35 @@ def _render_sentiment_svg(compare: dict[str, Any]) -> str:
     )
 
 
-def _derive_kpi_cards(data: dict[str, Any]) -> str:
-    """Render Executive Strip 5 KPI cards (explicit or auto-derived from sections)."""
+_PORTFOLIO_KPI_RE = re.compile(r"(持仓|账本|账户|组合暴露|portfolio)", re.IGNORECASE)
+
+
+def _derive_kpi_cards(data: dict[str, Any], *, public_safe: bool = False) -> str:
+    """Render Executive Strip KPI cards (5 in private mode, 4 in public-safe mode)."""
     es = data.get("executive_summary") or {}
     explicit = es.get("kpis")
     if isinstance(explicit, list) and explicit:
+        filtered = [
+            k
+            for k in explicit
+            if not (
+                public_safe
+                and (
+                    k.get("badge_tier") == "ledger"
+                    or bool(k.get("sensitive"))
+                    or bool(_PORTFOLIO_KPI_RE.search(str(k.get("name") or "")))
+                )
+            )
+        ]
         cards = []
-        for idx, k in enumerate(explicit):
-            wide = " kpi-wide" if idx == len(explicit) - 1 and len(explicit) % 2 == 1 else ""
-            badge = _tier_badge(k.get("badge_tier"), k.get("badge_label"))
+        for idx, k in enumerate(filtered):
+            wide = " kpi-wide" if idx == len(filtered) - 1 and len(filtered) % 2 == 1 else ""
+            badge = _tier_badge(
+                k.get("badge_tier"), k.get("badge_label"), public_safe=public_safe
+            )
             if not badge and k.get("badge_label"):
                 badge = f'<span class="badge b-flat">{_esc(k["badge_label"])}</span>'
-            sens = " sensitive" if k.get("sensitive") else ""
+            sens = " sensitive" if (k.get("sensitive") and not public_safe) else ""
             cards.append(
                 f'<div class="kpi{wide}">'
                 f'<div class="kpi-head"><span class="kpi-name">{_esc(k.get("name") or "")}</span>{badge}</div>'
@@ -1430,7 +1501,8 @@ def _derive_kpi_cards(data: dict[str, Any]) -> str:
                 f'<div class="kpi-sub num">{render_inline(str(k.get("sub") or ""))}</div>'
                 f"</div>"
             )
-        return f'<div class="kpi-strip chart-only">{"".join(cards)}</div>'
+        strip_cls = "kpi-strip kpi-strip-4 chart-only" if (public_safe and len(cards) == 4) else "kpi-strip chart-only"
+        return f'<div class="{strip_cls}">{"".join(cards)}</div>'
 
     meta = data.get("meta") or {}
     prev_dt = str(meta.get("prev_trade_date") or "")[-5:] or "前日"
@@ -1553,6 +1625,9 @@ def _derive_kpi_cards(data: dict[str, Any]) -> str:
             '<div class="kpi-main num">—</div><div class="kpi-sub">暂无外围指数更新</div></div>'
         )
 
+    if public_safe:
+        return f'<div class="kpi-strip kpi-strip-4 chart-only">{"".join(cards)}</div>'
+
     # KPI 5: Portfolio Snapshot
     holdings = portfolio.get("holdings") or []
     run_id = portfolio.get("run_id")
@@ -1599,12 +1674,21 @@ def _derive_kpi_cards(data: dict[str, Any]) -> str:
     return f'<div class="kpi-strip chart-only">{"".join(cards)}</div>'
 
 
-def _render_sec1_json(data: dict[str, Any]) -> str:
+def _render_sec1_json(data: dict[str, Any], *, public_safe: bool = False) -> str:
     meta = data.get("meta") or {}
     es = data.get("executive_summary") or {}
     verdicts = es.get("verdict_tags") or []
     judgment = es.get("judgment") or ""
     facts = es.get("facts") or []
+    if public_safe:
+        facts = [
+            f
+            for f in facts
+            if f.get("source_tier") != "ledger"
+            and not scan_text_static(
+                f"{f.get('title') or ''}\n{f.get('text') or ''}\n{f.get('caveat') or ''}"
+            )
+        ]
 
     verdict_html = ""
     if verdicts:
@@ -1634,13 +1718,13 @@ def _render_sec1_json(data: dict[str, Any]) -> str:
             f"{verdict_html}{judge_p}</div>"
         )
 
-    kpi_html = _derive_kpi_cards(data)
+    kpi_html = _derive_kpi_cards(data, public_safe=public_safe)
 
     facts_html = ""
     if facts:
         lis = []
         for f in facts:
-            tb = _tier_badge(f.get("source_tier"), f.get("source_label"))
+            tb = _tier_badge(f.get("source_tier"), f.get("source_label"), public_safe=public_safe)
             ftitle = f'<span class="fact-title">{_esc(f.get("title"))}</span>' if f.get("title") else ""
             head = f'<div class="fact-head">{tb}{ftitle}</div>' if (tb or ftitle) else ""
             cav = (
@@ -2644,10 +2728,12 @@ def _render_sec7_json(data: dict[str, Any]) -> str:
 </section>"""
 
 
-def _render_audit_drawers_json(data: dict[str, Any]) -> str:
+def _render_audit_drawers_json(data: dict[str, Any], *, public_safe: bool = False) -> str:
     meta = data.get("meta") or {}
     cc = meta.get("chatgpt_consistency") or {}
     gaps = data.get("audit_gaps") or []
+    if public_safe:
+        gaps = [g for g in gaps if not scan_text_static(str(g))]
 
     status = str(cc.get("status") or "unavailable")
     status_badge_map = {
@@ -2658,10 +2744,12 @@ def _render_audit_drawers_json(data: dict[str, Any]) -> str:
     }
     b_cls, b_lbl = status_badge_map.get(status, ("b-media", cc.get("badge_label") or status))
     cc_summary = cc.get("summary") or "未提供 ChatGPT 简报一致性比对记录。"
+    if public_safe and scan_text_static(str(cc_summary)):
+        cc_summary = "公网脱敏版本已隐藏私有账本审计说明。"
 
     gap_lis = "".join(f"<li>{render_inline(str(g))}</li>" for g in gaps)
     gap_body = f"<ul>{gap_lis}</ul>" if gap_lis else "<p>无执行缺口记录。</p>"
-    gap_count = meta.get("audit_gap_count")
+    gap_count = len(gaps) if public_safe else meta.get("audit_gap_count")
     if gap_count is None:
         gap_count = len(gaps)
 
@@ -2692,8 +2780,11 @@ def render_from_json(
     data: dict[str, Any],
     *,
     md_doc: ParsedDocument | None = None,
+    public_safe: bool = False,
 ) -> str:
     """Render full structured single-file HTML from validated Sidecar JSON."""
+    if public_safe:
+        data = {k: v for k, v in data.items() if k not in ("portfolio", "holdings")}
     meta = data.get("meta") or {}
     trade_date = str(meta.get("trade_date") or (md_doc.frontmatter.get("trade_date") if md_doc else "") or "未知日期")
     as_of = meta.get("as_of") or (md_doc.frontmatter.get("as_of") if md_doc else "")
@@ -2704,7 +2795,11 @@ def render_from_json(
     page_title = f"{title}｜{trade_date}"
 
     gaps = data.get("audit_gaps") or []
-    gap_count = meta.get("audit_gap_count") if meta.get("audit_gap_count") is not None else len(gaps)
+    if public_safe:
+        gaps = [g for g in gaps if not scan_text_static(str(g))]
+        gap_count = len(gaps)
+    else:
+        gap_count = meta.get("audit_gap_count") if meta.get("audit_gap_count") is not None else len(gaps)
 
     nav_items = [
         ("#sec-1", "1. 盘前结论"),
@@ -2712,10 +2807,15 @@ def render_from_json(
         ("#sec-3", "3. 隔夜外围"),
         ("#sec-4", "4. 政策宏观"),
         ("#sec-5", "5. 热点梯队"),
-        ("#sec-6", "6. 持仓暴露"),
-        ("#sec-7", "7. 今日观察"),
-        ("#sec-audit", f"审计与缺口 ({gap_count})"),
     ]
+    if not public_safe:
+        nav_items.append(("#sec-6", "6. 持仓暴露"))
+    nav_items.extend(
+        [
+            ("#sec-7", "7. 今日观察"),
+            ("#sec-audit", f"审计与缺口 ({gap_count})"),
+        ]
+    )
     topbar = _build_topbar(
         title=title,
         trade_date=trade_date,
@@ -2723,6 +2823,7 @@ def render_from_json(
         is_trading_day=is_trading_day,
         market_status=market_status,
         nav_items=nav_items,
+        public_safe=public_safe,
     )
 
     notice_txt = meta.get("notice")
@@ -2734,26 +2835,34 @@ def render_from_json(
             + ("A股尚未开盘。" if is_trading_day else "今日A股休市。")
             + "事实与研判分开，阈值仅作观察条件，不构成投资建议。"
         )
-    notice_html = _build_notice_bar(render_inline(str(notice_txt), colorize_moves=False))
+    notice_html = _build_notice_bar(
+        render_inline(str(notice_txt), colorize_moves=False),
+        public_safe=public_safe,
+    )
 
-    sections_html = "\n".join(
+    section_parts = [
+        notice_html,
+        _render_sec1_json(data, public_safe=public_safe),
+        _render_sec2_json(data),
+        _render_sec3_json(data),
+        _render_sec4_json(data),
+        _render_sec5_json(data),
+    ]
+    if not public_safe:
+        section_parts.append(_render_sec6_json(data))
+    section_parts.extend(
         [
-            notice_html,
-            _render_sec1_json(data),
-            _render_sec2_json(data),
-            _render_sec3_json(data),
-            _render_sec4_json(data),
-            _render_sec5_json(data),
-            _render_sec6_json(data),
             _render_sec7_json(data),
-            _render_audit_drawers_json(data),
+            _render_audit_drawers_json(data, public_safe=public_safe),
         ]
     )
+    sections_html = "\n".join(section_parts)
     return _wrap_document(
         page_title=page_title,
         topbar_html=topbar,
         body_html=sections_html,
         render_track="sidecar-json",
+        public_safe=public_safe,
     )
 
 
@@ -2783,7 +2892,63 @@ def _count_gap_bullets(section: ParsedSection) -> int:
     return sum(1 for ln in section.raw_lines if ln.strip())
 
 
-def render_from_markdown(md_text: str) -> str:
+_PUBLIC_UNSAFE_SECTION_HEADING_RE = re.compile(
+    r"(?:^|\s)(?:6|六)[\.、\s:：\-].*(?:持仓|账本|账户|组合|暴露|portfolio)"
+    r"|\bsec-6\b|\bportfolio-sync\b|\bsensitive\b",
+    re.IGNORECASE,
+)
+_SENSITIVE_BLOCK_START_RE = re.compile(
+    r"""<\s*(div|section|aside|table|tr|p|span)\b[^>]*class\s*=\s*["'][^"']*\bsensitive\b""",
+    re.IGNORECASE,
+)
+_SENSITIVE_LINE_MARKER_RE = re.compile(
+    r"""\bsensitive\b\s*(?:block|section|区块|标记)|<!--\s*sensitive\b""",
+    re.IGNORECASE,
+)
+
+
+def _is_public_unsafe_section(sec: ParsedSection) -> bool:
+    if sec.section_num == 6:
+        return True
+    return bool(_PUBLIC_UNSAFE_SECTION_HEADING_RE.search(sec.heading or ""))
+
+
+def _sanitize_section_lines_for_public(sec: ParsedSection) -> ParsedSection:
+    cleaned: list[str] = []
+    skip_until_tag: str | None = None
+    skip_until_blank = False
+    for line in sec.raw_lines:
+        stripped = line.strip()
+        if skip_until_tag:
+            if re.search(rf"</\s*{re.escape(skip_until_tag)}\s*>", line, re.IGNORECASE):
+                skip_until_tag = None
+            continue
+        if skip_until_blank:
+            if not stripped:
+                skip_until_blank = False
+            continue
+        m_block = _SENSITIVE_BLOCK_START_RE.search(line)
+        if m_block:
+            tag = m_block.group(1)
+            if not re.search(rf"</\s*{re.escape(tag)}\s*>", line, re.IGNORECASE):
+                skip_until_tag = tag
+            continue
+        if _SENSITIVE_LINE_MARKER_RE.search(line):
+            skip_until_blank = True
+            continue
+        if scan_text_static(line):
+            continue
+        cleaned.append(line)
+    return ParsedSection(
+        heading=sec.heading,
+        level=sec.level,
+        section_num=sec.section_num,
+        kind=sec.kind,
+        raw_lines=cleaned,
+    )
+
+
+def render_from_markdown(md_text: str, *, public_safe: bool = False) -> str:
     """Render self-contained HTML directly from pre_market.md (fallback track)."""
     doc = parse_document(md_text)
     fm = doc.frontmatter
@@ -2797,6 +2962,8 @@ def render_from_markdown(md_text: str) -> str:
         as_of_short = f"{m_t.group(1)} CST" if m_t else ""
 
     lead_joined = " ".join(doc.lead_quotes)
+    if public_safe and scan_text_static(lead_joined):
+        lead_joined = ""
     if "is_trading_day" in fm:
         is_trading_day = bool(fm["is_trading_day"])
     else:
@@ -2809,10 +2976,13 @@ def render_from_markdown(md_text: str) -> str:
     main_sections: list[ParsedSection] = []
     audit_sections: list[ParsedSection] = []
     for sec in doc.sections:
-        if sec.kind in ("consistency", "gaps"):
-            audit_sections.append(sec)
+        if public_safe and _is_public_unsafe_section(sec):
+            continue
+        effective_sec = _sanitize_section_lines_for_public(sec) if public_safe else sec
+        if effective_sec.kind in ("consistency", "gaps"):
+            audit_sections.append(effective_sec)
         else:
-            main_sections.append(sec)
+            main_sections.append(effective_sec)
 
     nav_items: list[tuple[str, str]] = []
     for idx, sec in enumerate(main_sections, start=1):
@@ -2831,6 +3001,7 @@ def render_from_markdown(md_text: str) -> str:
         is_trading_day=is_trading_day,
         market_status=market_status,
         nav_items=nav_items,
+        public_safe=public_safe,
     )
 
     notice_content = (
@@ -2838,16 +3009,20 @@ def render_from_markdown(md_text: str) -> str:
         if lead_joined
         else f"Markdown 兜底渲染模式 · 数据日期 {_esc(trade_date)} · 事实与研判分离，仅供参考。"
     )
-    body_blocks: list[str] = [_build_notice_bar(notice_content)]
+    body_blocks: list[str] = [_build_notice_bar(notice_content, public_safe=public_safe)]
 
     for idx, sec in enumerate(main_sections, start=1):
         sec_id = f"sec-{sec.section_num}" if sec.section_num else f"sec-extra-{idx}"
         joined_sec = "\n".join(sec.raw_lines)
         badges = detect_source_badges(joined_sec)
+        if public_safe:
+            badges = [(c, l) for c, l in badges if c != "b-ledger"]
         badge_html = "".join(f'<span class="badge {c}">{l}</span>' for c, l in badges)
         if sec.section_num == 1 and not badge_html:
             badge_html = '<span class="badge b-hithink">30秒决策区</span>'
         inner_html = render_section_markdown_blocks(sec)
+        if public_safe:
+            inner_html = re.sub(r'<span class="badge b-ledger">[^<]*</span>', "", inner_html)
         if not inner_html.strip():
             inner_html = '<div class="empty-state">本节暂无内容</div>'
         body_blocks.append(
@@ -2909,6 +3084,7 @@ def render_from_markdown(md_text: str) -> str:
         topbar_html=topbar,
         body_html="\n".join(body_blocks),
         render_track="markdown-fallback",
+        public_safe=public_safe,
     )
 
 
@@ -2927,7 +3103,7 @@ EXTERNAL_ASSET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 UNPARSED_MD_LINK_RE = re.compile(r"\[[^\]]*(?:\[[^\]]*\][^\]]*)*\]\(https?://[^)\s]+\)")
 
 
-def audit_rendered_html(html_text: str) -> list[str]:
+def audit_rendered_html(html_text: str, *, public_safe: bool = False) -> list[str]:
     """Run hard sanity checks on generated HTML; return list of violations."""
     issues: list[str] = []
     for name, pat in EXTERNAL_ASSET_PATTERNS:
@@ -2938,9 +3114,19 @@ def audit_rendered_html(html_text: str) -> list[str]:
     m_link = UNPARSED_MD_LINK_RE.search(no_script)
     if m_link:
         issues.append(f"存在未解析的 Markdown 链接: {m_link.group(0)[:80]}")
-    for required_token in (':root[data-theme="dark"]', "pre_market_theme", 'data-privacy="off"', 'data-view="full"'):
+    required_tokens = (
+        (':root[data-theme="dark"]', "pre_market_theme", 'data-view="full"')
+        if public_safe
+        else (':root[data-theme="dark"]', "pre_market_theme", 'data-privacy="off"', 'data-view="full"')
+    )
+    for required_token in required_tokens:
         if required_token not in html_text:
             issues.append(f"缺失必要主题/交互标记: {required_token}")
+    if public_safe:
+        for finding in scan_text_static(html_text):
+            issues.append(
+                f"公网隐私闸门命中: [{finding.layer}] rule={finding.rule} (L{finding.line})"
+            )
     return issues
 
 
@@ -2949,6 +3135,7 @@ def render_pre_market(
     md_path: Path | None = None,
     data_path: Path | None = None,
     mode: str = "auto",
+    public_safe: bool = False,
 ) -> tuple[str, str, list[str]]:
     """Orchestrate dual-track rendering.
 
@@ -2958,6 +3145,8 @@ def render_pre_market(
             omitted and `md_path` is provided, automatically checks sibling
             `pre_market_data.json`.
         mode: `"auto"` | `"json"` | `"markdown"`.
+        public_safe: When True, physically strip all private portfolio/ledger
+            content, section 6, privacy toggles, and sensitive markers.
 
     Returns:
         (html_output, track_used, warnings)
@@ -2976,7 +3165,11 @@ def render_pre_market(
         raw_obj = json.loads(effective_data_path.read_text(encoding="utf-8"))
         ok, errs = validate_pre_market_data(raw_obj)
         if ok:
-            return render_from_json(raw_obj, md_doc=md_doc), "sidecar-json", warnings
+            return (
+                render_from_json(raw_obj, md_doc=md_doc, public_safe=public_safe),
+                "sidecar-json",
+                warnings,
+            )
         if mode == "json":
             raise ValueError("Sidecar JSON 校验失败:\n- " + "\n- ".join(errs))
         warnings.append("Sidecar JSON 校验未通过，自动降级为纯 Markdown 渲染: " + "; ".join(errs))
@@ -2986,7 +3179,7 @@ def render_pre_market(
     if md_text is None:
         raise FileNotFoundError(f"未找到可用的 Markdown 底稿: {md_path}")
 
-    return render_from_markdown(md_text), "markdown-fallback", warnings
+    return render_from_markdown(md_text, public_safe=public_safe), "markdown-fallback", warnings
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -3010,7 +3203,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="渲染后执行零外链、无残留链接、双主题与交互标记硬红灯检查",
+        help="渲染后执行零外链、无残留链接、双主题与交互标记（及 --public-safe 隐私闸门）硬红灯检查",
+    )
+    parser.add_argument(
+        "--public-safe",
+        action="store_true",
+        help="源码级物理脱敏：移除持仓 KPI、第 6 节、#sec-6 导航、privacyBtn 及敏感标记；发布到 share.orca.dev 公网分享页时必须开启",
     )
     return parser
 
@@ -3032,6 +3230,7 @@ def main(argv: list[str] | None = None) -> int:
             md_path=args.md,
             data_path=args.data,
             mode=args.mode,
+            public_safe=args.public_safe,
         )
     except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
         print(f"❌ 渲染失败: {exc}", file=sys.stderr)
@@ -3041,7 +3240,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"⚠️ {w}", file=sys.stderr)
 
     if args.self_check:
-        issues = audit_rendered_html(rendered)
+        issues = audit_rendered_html(rendered, public_safe=args.public_safe)
         if issues:
             print("❌ 自检红灯未通过:\n- " + "\n- ".join(issues), file=sys.stderr)
             return 2
@@ -3052,7 +3251,10 @@ def main(argv: list[str] | None = None) -> int:
         out_path = base_dir / "pre_market.html"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
-    print(f"✅ 已生成 {out_path} (track={track}, bytes={len(rendered.encode('utf-8'))})")
+    print(
+        f"✅ 已生成 {out_path} (track={track}, public_safe={args.public_safe}, "
+        f"bytes={len(rendered.encode('utf-8'))})"
+    )
     return 0
 
 

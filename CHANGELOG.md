@@ -1,5 +1,16 @@
 ## Unreleased
 
+### feat(daily-market-briefing,finagent-monitor): 全公网 HTML 隐私闸门、早盘渲染器双轨物理脱敏与 finagent-x-fetch 接 twittercli（Item 249）
+
+- **需求**：为所有发布到公网分享页（`share.orca.dev`）的 `07:30 / 15:00 / 20:00` 自包含 HTML/JSON 建立强制发布前隐私闸门；为 `pre_market_renderer.py` 增加源码级物理脱敏模式 `--public-safe`（覆盖 Sidecar JSON 与 Markdown 兜底双轨）；修补 `finagent-x-fetch.py` 使 `--backend` 支持 `twittercli` 并在 `thread` / `article` 模式下对齐 `twittercli` 优先路由。
+- **实现**：
+  - `skills-unified/01-investment/daily-market-briefing/scripts/public_privacy_gate.py`：新增零外部依赖公网隐私闸门 CLI（支持 `--portfolio-db` / `--no-dynamic` / `--json`），提供静态结构与禁词层（拦截 `#sec-6`、`id="sec-6"`、`b-ledger`、`portfolio-sync`、`class="...sensitive..."`、`data-privacy`、`privacyBtn`、`rzrqFundKey`、`fund_key`、`account_id`，避免误伤研报英文 `cost`/`quantity`）和只读 SQLite 动态指纹层（读取 `observed_snapshots` 最新快照的 `account_id` 及持仓代码/名称与精确 `quantity`/`cost`/`value` 或中文持仓敏感词 ±120 字符共现；DB 缺失或关闭时显式标记 `dynamic_checked: false` 与 `reason`）；命中即非零退出码（`2`）且严禁在 stdout/stderr/JSON 中回显原文或指纹值。
+  - `skills-unified/01-investment/daily-market-briefing/scripts/pre_market_renderer.py`：新增 `--public-safe` 参数，开启时在 Sidecar JSON 轨移除持仓 KPI 5、跳过第 6 节渲染、剔除 `#sec-6` 导航与 `privacyBtn`/`data-privacy`/`b-ledger`/`.sensitive` 样式脚本并剥离顶层 `portfolio`/`holdings`；在 Markdown 兜底轨物理跳过第 6 节（含 `6.`/`六、`+持仓/账本/账户及 `sec-6`）与带 `sensitive` 标记区块；`audit_rendered_html(..., public_safe=True)` 适配无 `data-privacy="off"` 并直接复用 `public_privacy_gate` 静态规则校验；未传 `--public-safe` 保持既有行为 100% 兼容。
+  - `skills-unified/01-investment/finagent-monitor/scripts/finagent-x-fetch.py`：`--backend` 新增 `"twittercli"` 选项；`thread` 分支按 `_capability_order` 路由 `twittercli` → `bird` → `opencli`（保留显式 backend 固定与兜底）；`article` 分支在 `auto`/`twittercli` 下优先走 `twittercli.fetch_article` 并保留 `opencli` 兜底。
+- **验证**：在 Python 3.11 下新增并运行 `tests/test_public_privacy_gate.py`（7 项，含正向英文 `unit cost`/`quantity growth`、公开股价分析、静态 12 类硬红灯与动态合成 SQLite 账户/持仓指标/中文暴露词拦截及零回显断言）、扩展 `tests/test_pre_market_renderer.py`（12 项全绿，含既有 9 项兼容回归 + 双轨 `--public-safe` + `--self-check` + `public_privacy_gate.py --no-dynamic` + 私有 HTML 反向红灯）、新增 `finagent-monitor/tests/test_finagent_x_fetch_cli.py`（6 项全绿，离线 mock 验证 `twittercli` 参数解析与全分支路由/兜底/红灯报错）；`finagent-monitor` 既有 `test_content_cli.py` 与 `test_twittercli_adapter.py`、仓库 `registry validate`、`lock check`、`profile resolve` 与 `tests/skill_harness` 全绿。
+- **限制**：本次仅按协调器决策刷新 `control-plane/skills.lock.json` 中因 `mode/finagent-monitor` 目录哈希更新产生的单行 `registry_hash`（`control-plane/registry.json` 保持零改动）；测试均使用合成数据与离线 mock，不访问真实账户数据或外部网络。
+- **交付**：`skills-unified/01-investment/daily-market-briefing/scripts/{public_privacy_gate.py,pre_market_renderer.py}`、`skills-unified/01-investment/daily-market-briefing/tests/{test_public_privacy_gate.py,test_pre_market_renderer.py}`、`skills-unified/01-investment/finagent-monitor/scripts/finagent-x-fetch.py`、`skills-unified/01-investment/finagent-monitor/tests/test_finagent_x_fetch_cli.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### feat(daily-market-briefing): 落地每日早盘财经汇总双轨单文件 HTML 渲染器（Item 225）
 
 - **需求**：按定稿设计规格改版每日早盘财经汇总 `pre_market.html`，采用「Sidecar JSON (`pre_market_data.json`) 优先 + 纯 Markdown 兜底降级」双轨单文件模板渲染器，解决文字密密麻麻、嵌套方括号 Markdown 链接失效、第 7 节观察条件被压成单段等缺陷，内置暖纸浅色 / 深石板暗色一键切换与持仓脱敏开关。
