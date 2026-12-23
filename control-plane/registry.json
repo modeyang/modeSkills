@@ -27,7 +27,7 @@
         "display_name": "a-share-auction-analysis",
         "skill_name": "a-share-auction-analysis"
       },
-      "metadata_hash": "sha256:a28337310feea26c34eef9c0a3fbbb728e6d82f5dc9c5f6be09d390a4282574f",
+      "metadata_hash": "sha256:de7087235ba6a7a997b786d3398ce8d72d20ea0b9083f6ac155f3309b8f4073d",
       "source": {
         "path": "skills-unified/01-investment/a-share-auction-analysis/SKILL.md",
         "type": "local"
@@ -53,7 +53,7 @@
         "display_name": "a-share-intraday-analysis",
         "skill_name": "a-share-intraday-analysis"
       },
-      "metadata_hash": "sha256:254162065d37fbf1746858f3afb5056f463151e1a2286c7a03fbbdfb269d4184",
+      "metadata_hash": "sha256:4ee5cc8d3c1998ffeba73545c3f2ba2ab4ecc1331a9e887836d754365ac0205a",
       "source": {
         "path": "skills-unified/01-investment/a-share-intraday-analysis/SKILL.md",
         "type": "local"
@@ -188,7 +188,7 @@
         "display_name": "portfolio-sync",
         "skill_name": "portfolio-sync"
       },
-      "metadata_hash": "sha256:5a534850ebe19d4a0946930e67927ecd4ce7ef6f931b6efd51f074989ba6547d",
+      "metadata_hash": "sha256:b94d56ca5078842817955f3829b0fd2cbde48dd55179177239beb1d95efb7ad9",
       "source": {
         "path": "skills-unified/01-investment/portfolio-sync",
         "type": "local"

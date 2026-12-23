@@ -1,5 +1,19 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis,portfolio-sync,a-share-auction-analysis): 收敛盘中运行底座、飞书幂等投递与 T-1 持仓视图（Item 250 / PR-2）
+
+- **需求**：不新建第 3 个盘中技能，将盘中日历预检、公共盘面并发采集、防污染状态链、飞书幂等投递、本地 T-1 持仓视图与双节奏飞轮审计统一收敛至 `a-share-intraday-analysis/scripts/runtime_*.py`；同步收敛 `a-share-auction-analysis` 回执目录并修复 `portfolio-sync/scripts/get_latest_holdings.py` 质量门与脱敏缺陷，同时保持既有 4 个离线分析脚本与单测契约 100% 不变。
+- **实现**：
+  - `a-share-intraday-analysis/scripts/runtime_calendar.py`：年度交易日历本地缓存与零网络 `--check-today` 预检（`0` 交易日 / `1` 非交易日 / `2` 日历不可用），默认落 `~/.local/share/modebot-intraday/`（拒绝 Git 仓库内、`0700/0600` 原子写）。
+  - `a-share-intraday-analysis/scripts/runtime_public_market.py`：物理隔离 `portfolio.sqlite` 的纯公共盘面并发采集器（宽度三腿 failover 过滤 `None`/停牌后再算 `flat`/`median_pct`/`ge_plus_5`/`le_minus_5`/`down_ratio`、主源 `offset` 翻页校验、腾讯第三腿代码去重、6 指数统一 Schema 含北证50、涨跌停/炸板池翻页聚齐与 `break_rate`/连板高度、本机 `sector-heatmap` 4s 优先降级 `hithink` 板块目录、客观红灯布尔位且不伪造绿灯或晋级率）。
+  - `a-share-intraday-analysis/scripts/runtime_state_chain.py`：`fcntl.flock` + 原子写 `YYYY-MM-DD.jsonl`、严格 allowlist 禁私域、跨午休同源同模式且样本飘移 ≤5% 才算 Δ、降级记录不污染并自动回溯正常基线、3 日绿灯直读近 3 日 `.jsonl`（不双写 `rolling_close_3d.json`）。
+  - `a-share-intraday-analysis/scripts/runtime_feishu_deliver.py` 与 `a-share-auction-analysis/scripts/deliver.py`：新增公共卡片隐私门禁（`PRIVATE_FIELDS` + 静态禁词 + 可选只读动态指纹且不回显原文）、`intraday-YYYYMMDD-HHMM` 幂等投递与 `--dry-run`；将 `a-share-auction-analysis` 默认 `RECEIPT_DIR` 迁移至 `~/.local/share/modebot-intraday/auction-delivery` 并支持 `INTRADAY_RECEIPT_DIR` 覆盖。
+  - `portfolio-sync/scripts/get_latest_holdings.py` 与 `a-share-intraday-analysis/scripts/runtime_private_holdings.py`：补齐与 `portfolio_collector.py::latest` 一致的质量门（未通过返回 `unverified`，支持 `--allow-last-complete` 显式回溯并标 `stale_newer_unverified`）、`Decimal` 安全解析、`infer_exchange`（`92/4/8->BJ`、`6/9->SH`、`0/2/3->SZ`）、默认剥离 `account_id`、取消静默 CWD 旧文件回落；新建仅限本地 Orca Chat 的 T-1 持仓视图（含集中度/换手分轨/高点回撤/涨跌幅告警、持仓前复权 MA 缓存、强制 `previous_known`/`cash_unavailable: true`/无 VWAP 边界）。
+  - `a-share-intraday-analysis/scripts/runtime_flywheel.py`：实现 `record-decision`、`weekly-audit`（缺档率/降级率/隐私拦截硬红灯/可选只读同票双向成交事实次数/人工介入预留/≤2 条候选不自动建工单）与 `monthly-backtest`（`N < 10` 拒出胜率与超额收益）。
+- **验证**：在 `/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis`、`a-share-auction-analysis`、`portfolio-sync` 及 `tests/skill_harness` 全套离线单元测试（含反常识红灯测试，纯合成数据）；`registry validate`、`lock check`、`profile resolve project/modeskills` 与 `agent/global`（token 预算 ≤ 8000）全绿。
+- **限制**：未接入真实飞书群发送或真实持仓库；`a-share-intraday-analysis` 原有 4 个离线分析脚本与 `snapshot_store.py` 契约未改动。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_*.py,tests/test_runtime_*.py,SKILL.md,README.md}`、`skills-unified/01-investment/a-share-auction-analysis/{scripts/deliver.py,tests/test_delivery.py}`、`skills-unified/01-investment/portfolio-sync/{scripts/get_latest_holdings.py,tests/test_get_latest_holdings.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(daily-market-briefing,finagent-monitor): 全公网 HTML 隐私闸门、早盘渲染器双轨物理脱敏与 finagent-x-fetch 接 twittercli（Item 249）
 
 - **需求**：为所有发布到公网分享页（`share.orca.dev`）的 `07:30 / 15:00 / 20:00` 自包含 HTML/JSON 建立强制发布前隐私闸门；为 `pre_market_renderer.py` 增加源码级物理脱敏模式 `--public-safe`（覆盖 Sidecar JSON 与 Markdown 兜底双轨）；修补 `finagent-x-fetch.py` 使 `--backend` 支持 `twittercli` 并在 `thread` / `article` 模式下对齐 `twittercli` 优先路由。

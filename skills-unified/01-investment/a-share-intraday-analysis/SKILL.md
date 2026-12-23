@@ -52,7 +52,8 @@ description: A 股盘中盘面、行业概念强弱、日内动量变化与个�
 | `theme_analysis.py` | 点名主题的板块参与、个股强弱与业务映射 | `references/theme-analysis.md` |
 | `snapshot_store.py` | 同日可比观察点变化、反例、失效条件 | `references/snapshot-store.md` |
 | `holdings_analysis.py` | 独立附加的持仓与组合观察 | `references/holdings-analysis.md` |
+| `runtime_*.py` | 盘中运行底座（日历/公共盘面/状态链/飞书幂等/T-1私有视图/飞轮） | `README.md` |
 
-全部脚本离线运行，只读标准输入 JSON、输出标准输出 JSON；本技能不联网、不读库、不写 INVESTRAG、不启动定时任务。实时来源、行情时间与降级实测见 `references/live-smoke-20261113.md`，登记与部署验收见 `README.md`。
+上述四离线脚本只读 stdin、输出 stdout，不联网、不读库、不写 INVESTRAG、不启动定时任务；`runtime_*.py` 默认状态目录 `~/.local/share/modebot-intraday/`，详见 `README.md`。实时来源与降级实测见 `references/live-smoke-20261113.md`。
 
 仅供理论学习和理论练习使用，不构成投资建议。不生成自动委托或持续执行的交易指令，不把事后最高/最低价写成可实现收益或当时可捕捉机会。

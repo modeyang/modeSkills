@@ -24,7 +24,20 @@ Agent 先调用现有工具 `get_trading_phase(CN)` 和 `get_market_review(A)` �
 | `python3 scripts/snapshot_store.py < observation.json`（`references/snapshot-store.md`） | `as_of`、`quote_time`、`trading_day`、`phase`、`source`、`caliber`、`sample_scope`（`universe_id`、`coverage`、`members` 或 `constituent_codes`，内部保存 SHA-256 成员指纹）、可选 `market` / `themes` | `available`、`baseline`、`changes`、`counterexamples`、`invalidation`、`next_check`、`gaps`、`cross_day`、`store`；账户与持仓字段被 allowlist 丢弃 |
 | `python3 scripts/holdings_analysis.py < holdings.json`（`references/holdings-analysis.md`） | `holdings`、`account_snapshot`、`market`、`themes`、`momentum`、`news`、`account_fields`、`trading_fields` | `snapshot_status`、有效的 `account_snapshot_as_of` / `market_as_of`、`positions`（主题匹配、强弱、动量变化、安全投影证据、条件性观察、失效点、三档 `attention_order`、权重与 gaps）、`portfolio`（分母 `supplied_holdings_market_value`、主题重叠、集中度、风险贡献代理、`news_unavailable` gap）、`gaps`、`limitations` |
 
-离线测试：`python3 -m unittest discover -s tests`。全部输入为 Agent 采集后的标准化数据；脚本不验证日历、不采集实时行情、不读取 `portfolio-sync` 私有数据库。私有账户字段不会进入公开服务、共享日志、快照存储或测试。
+离线测试：`python3 -m unittest discover -s tests`。上述四个离线脚本全部只读标准输入 JSON、不验证日历、不采集实时行情、不读取 `portfolio-sync` 私有数据库。私有账户字段不会进入公开服务、共享日志、快照存储或测试。
+
+## 盘中运行时底座（`scripts/runtime_*.py`）
+
+为避免另起新技能造成割裂，盘中调度运行时底座收敛于本技能 `scripts/runtime_*.py`（默认运行目录 `~/.local/share/modebot-intraday/`，支持 `MODEBOT_INTRADAY_DIR` / `INTRADAY_RECEIPT_DIR` 覆盖，拒绝落入 Git 仓库，`0700/0600` 权限与原子写）：
+
+| 模块 | 命令示例 | 核心契约 |
+| --- | --- | --- |
+| `runtime_calendar.py` | `python3.11 scripts/runtime_calendar.py --check-today` / `--refresh` | 年度交易日历缓存与零网络预检（退出码 `0` 交易日、`1` 非交易日、`2` 日历不可用） |
+| `runtime_public_market.py` | `python3.11 scripts/runtime_public_market.py --mode breadth --slot 10:30` | 纯公共盘面并发采集（宽度三腿 failover、6 指数统一 Schema、三池翻页与 `break_rate`、本机 `sector-heatmap` 4s 优先降级 `hithink`）；物理隔离 `portfolio.sqlite`，不自动标绿灯 |
+| `runtime_state_chain.py` | `python3.11 scripts/runtime_state_chain.py append` / `green-light` | `fcntl.flock` + 原子写 `YYYY-MM-DD.jsonl`、allowlist 禁私域、同源同模式且样本飘移 ≤5% 才算 Δ、自动回溯正常基线、3 日绿灯直读近 3 日 `.jsonl` |
+| `runtime_feishu_deliver.py` | `python3.11 scripts/runtime_feishu_deliver.py --dry-run` | 飞书 Card 2.0 隐私门禁（`PRIVATE_FIELDS` + 静态禁词 + 可选只读动态指纹）与 `intraday-YYYYMMDD-HHMM` 本地/服务端双查重幂等投递 |
+| `runtime_private_holdings.py` | `python3.11 scripts/runtime_private_holdings.py [--refresh-ma-cache]` | 仅限本地 Orca Chat 的 T-1 只读持仓视图（经 `portfolio-sync` 质量门取数 + 腾讯实时价），强制输出 `previous_known`、`cash_unavailable: true` 与局限声明，严禁输出 VWAP 或接飞书 |
+| `runtime_flywheel.py` | `python3.11 scripts/runtime_flywheel.py record-decision \| weekly-audit \| monthly-backtest` | 决策记录强校验 `bench_code`/`falsification_rule`、周度工程与纪律事实审计（隐私拦截 >0 亮硬红灯、最多 2 条待拍板候选、不自动建工单）、月度 T+5 回测（`N < 10` 返回 `insufficient_sample`） |
 
 ## 三级能力降级
 

@@ -22,8 +22,9 @@ The delivery is deliberately boring and single-shot:
   around them), and the delivery key is printed in the card footer so the same
   server-side lookup still finds it.
 
-Receipts live under ``user-data/auction-delivery/`` (git-ignored): they hold the
-message id and the key, never account data, and are never printed.
+Receipts live under ``~/.local/share/modebot-intraday/auction-delivery/`` by default
+(overridable via ``INTRADAY_RECEIPT_DIR``): they hold the message id and the key,
+never account data, and are never printed.
 """
 import datetime as dt
 import fcntl
@@ -41,8 +42,19 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 # The only copy of the target group id in this skill; everything else references this.
 GROUP_ID = 'oc_2dacf1e9a6b5e7d0263847d25123e27a'
 CLI = 'lark-cli'
-RECEIPT_DIR = SKILL_DIR / 'user-data' / 'auction-delivery'
+ENV_RECEIPT_DIR = 'INTRADAY_RECEIPT_DIR'
+RECEIPT_DIR = Path.home() / '.local' / 'share' / 'modebot-intraday' / 'auction-delivery'
 RECEIPT_FILE = 'receipts.jsonl'
+
+
+def resolve_receipt_dir(directory=None):
+    """Resolve receipt directory: explicit arg > INTRADAY_RECEIPT_DIR > default user runtime dir."""
+    if directory is not None:
+        return Path(directory)
+    env_dir = os.environ.get(ENV_RECEIPT_DIR)
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return RECEIPT_DIR
 # Feishu caps message content at 30 KB; measure the UTF-8 body, refuse above it.
 MAX_TEXT_BYTES = 30 * 1024
 # shortcut: only the latest page of the chat is inspected server-side; an older
@@ -184,7 +196,7 @@ def prepare_card(result, key=None):
 # ---------------------------------------------------------------------- receipts
 
 def receipt_status(key, directory=None, target_date=None):
-    path = Path(directory or RECEIPT_DIR) / RECEIPT_FILE
+    path = resolve_receipt_dir(directory) / RECEIPT_FILE
     try:
         lines = path.read_text(encoding='utf-8').splitlines()
     except FileNotFoundError:
@@ -206,7 +218,7 @@ def receipt_status(key, directory=None, target_date=None):
 
 
 def append_receipt(key, digest, result, message_id, directory=None):
-    directory = Path(directory or RECEIPT_DIR)
+    directory = resolve_receipt_dir(directory)
     record = {
         'idempotency_key': key,
         'artifact_digest': digest,
@@ -294,7 +306,7 @@ def _find_key(value, wanted):
 
 @contextmanager
 def _delivery_lock(directory):
-    directory = Path(directory or RECEIPT_DIR)
+    directory = resolve_receipt_dir(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with open(directory / '.delivery.lock', 'a', encoding='utf-8') as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -368,7 +380,7 @@ def deliver(result, receipt_dir=None, runner=None, now=None, gap_message=None):
                 return {**record, 'status': 'skipped', 'reason': 'past-deadline',
                         'detail': detail}
             # Persist an uncertain attempt before sending; a crash must never permit a blind retry.
-            directory = Path(receipt_dir or RECEIPT_DIR)
+            directory = resolve_receipt_dir(receipt_dir)
             try:
                 with open(directory / RECEIPT_FILE, 'a', encoding='utf-8') as handle:
                     handle.write(json.dumps({'idempotency_key': key, 'target_date': result['target_date'],

@@ -167,8 +167,13 @@ class GroupIdTest(unittest.TestCase):
         self.assertEqual(hits, ['scripts/deliver.py'])
 
     def test_receipts_go_to_an_ignored_private_runtime_path(self):
-        self.assertEqual(deliver.RECEIPT_DIR, SKILL / 'user-data' / 'auction-delivery')
+        expected = Path.home() / '.local' / 'share' / 'modebot-intraday' / 'auction-delivery'
+        self.assertEqual(deliver.RECEIPT_DIR, expected)
         self.assertNotIn('outputs', deliver.RECEIPT_DIR.parts)
+        self.assertNotIn(SKILL, deliver.RECEIPT_DIR.parents)
+
+        with patch.dict(os.environ, {'INTRADAY_RECEIPT_DIR': '/tmp/custom-intraday-receipts'}):
+            self.assertEqual(deliver.resolve_receipt_dir(), Path('/tmp/custom-intraday-receipts'))
 
 
 class DeliveryTest(unittest.TestCase):
