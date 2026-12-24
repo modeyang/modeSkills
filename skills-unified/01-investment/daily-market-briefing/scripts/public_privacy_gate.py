@@ -106,6 +106,14 @@ HOLDING_EXPOSURE_KEYWORD_RE = re.compile(
     r"浮盈|浮亏|持仓盈亏|账面盈亏|仓位占比|持仓占比|组合占比)"
 )
 
+SHORT_INT_CONTEXT_WINDOW = 12
+SHORT_INT_CONTEXT_RE = re.compile(
+    r"(?:持仓|持有|持股|股数|仓位|加仓|减仓|重仓|轻仓|底仓|建仓|实仓|清仓|"
+    r"买|卖|增持|减持|成本|市值|盈亏)"
+)
+SHORT_INT_UNIT_AFTER_RE = re.compile(r"^\s*(?:股(?![价市指票权份东本])|手|份)")
+SHORT_INT_TOKEN_RE = re.compile(r"^\d{1,3}$")
+
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -296,12 +304,48 @@ def _compile_holding_anchor_pattern(holding: HoldingFingerprint) -> re.Pattern[s
     return re.compile("|".join(parts))
 
 
-def _compile_metric_pattern(variants: frozenset[str]) -> re.Pattern[str] | None:
+def _compile_metric_patterns(
+    variants: frozenset[str],
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """Split holding numeric fingerprints into strong tokens vs short 1-3 digit integers.
+
+    Strong tokens (>=4 digits or decimals) trigger anywhere within ±WINDOW_CHARS
+    of a holding anchor. Short 1-3 digit plain integers (e.g. 200/300/600) require
+    a portfolio-context word within ±SHORT_INT_CONTEXT_WINDOW chars to avoid false
+    positives on public market prose such as `沪深300`, `200亿`, or `300只`.
+    """
     if not variants:
-        return None
-    ordered = sorted(variants, key=len, reverse=True)
-    body = "|".join(re.escape(v) for v in ordered)
-    return re.compile(rf"(?<![0-9.,])(?:{body})(?![0-9])")
+        return None, None
+    strong: list[str] = []
+    short_ints: list[str] = []
+    for token in sorted(variants, key=len, reverse=True):
+        if SHORT_INT_TOKEN_RE.fullmatch(token):
+            short_ints.append(token)
+        else:
+            strong.append(token)
+    strong_re = (
+        re.compile(rf"(?<![0-9.,])(?:{'|'.join(re.escape(v) for v in strong)})(?![0-9])")
+        if strong
+        else None
+    )
+    short_re = (
+        re.compile(rf"(?<![0-9.,])(?:{'|'.join(re.escape(v) for v in short_ints)})(?![0-9])")
+        if short_ints
+        else None
+    )
+    return strong_re, short_re
+
+
+def _has_contextual_short_int(window: str, short_re: re.Pattern[str]) -> bool:
+    wlen = len(window)
+    for m in short_re.finditer(window):
+        if SHORT_INT_UNIT_AFTER_RE.match(window[m.end() : min(wlen, m.end() + 4)]):
+            return True
+        c_start = max(0, m.start() - SHORT_INT_CONTEXT_WINDOW)
+        c_end = min(wlen, m.end() + SHORT_INT_CONTEXT_WINDOW)
+        if SHORT_INT_CONTEXT_RE.search(window[c_start:c_end]):
+            return True
+    return False
 
 
 def scan_text_dynamic(
@@ -340,7 +384,7 @@ def scan_text_dynamic(
         anchor_re = _compile_holding_anchor_pattern(holding)
         if anchor_re is None:
             continue
-        metric_re = _compile_metric_pattern(holding.metric_variants)
+        strong_metric_re, short_int_re = _compile_metric_patterns(holding.metric_variants)
 
         for view in views:
             vlen = len(view)
@@ -350,7 +394,9 @@ def scan_text_dynamic(
                 window = view[w_start:w_end]
                 line = _line_number_at(view, anchor_match.start())
 
-                if metric_re is not None and metric_re.search(window):
+                if strong_metric_re is not None and strong_metric_re.search(window):
+                    _add("dynamic_holding_metric_cooccurrence", line)
+                elif short_int_re is not None and _has_contextual_short_int(window, short_int_re):
                     _add("dynamic_holding_metric_cooccurrence", line)
                 if HOLDING_EXPOSURE_KEYWORD_RE.search(window):
                     _add("dynamic_holding_keyword_cooccurrence", line)

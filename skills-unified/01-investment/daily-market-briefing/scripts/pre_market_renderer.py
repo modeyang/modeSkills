@@ -1147,7 +1147,12 @@ def _get_css(*, public_safe: bool = False) -> str:
         return BASE_CSS
     lines = []
     for ln in BASE_CSS.splitlines():
-        if ".b-ledger" in ln or "data-privacy" in ln or "/* 隐私脱敏模式 */" in ln:
+        if (
+            ".b-ledger" in ln
+            or "--ledger" in ln
+            or "data-privacy" in ln
+            or "/* 隐私脱敏模式 */" in ln
+        ):
             continue
         lines.append(ln)
     lines.append(
@@ -1549,6 +1554,12 @@ def _derive_kpi_cards(data: dict[str, Any], *, public_safe: bool = False) -> str
         up_p = (b_up / b_total) * 100.0
         down_p = (b_down / b_total) * 100.0
         flat_p = max(0.0, 100.0 - up_p - down_p)
+        med = breadth.get("median_pct")
+        med_txt = (
+            f' · 中位数 <span class="{_move_cls(med)}">{_fmt_pct(med)}</span>'
+            if isinstance(med, (int, float)) and not isinstance(med, bool)
+            else ""
+        )
         amt_txt = f" · 成交 {_fmt_num(breadth.get('amount_yi'), 0)}亿" if breadth.get("amount_yi") else ""
         main_cls = "up" if up_p >= 50 else "down"
         cards.append(
@@ -1561,7 +1572,7 @@ def _derive_kpi_cards(data: dict[str, Any], *, public_safe: bool = False) -> str
             f'<div class="stack-seg" style="width:{up_p:.2f}%;background:var(--up-bar)"></div>'
             f'<div class="stack-seg" style="width:{flat_p:.2f}%;background:var(--svg-flat-seg)"></div>'
             f'<div class="stack-seg" style="width:{down_p:.2f}%;background:var(--down-bar)"></div></div>'
-            f'<div class="kpi-sub num">涨 {_fmt_int(b_up)} · 跌 {_fmt_int(b_down)}{amt_txt}</div></div>'
+            f'<div class="kpi-sub num">涨 {_fmt_int(b_up)} · 跌 {_fmt_int(b_down)}{med_txt}{amt_txt}</div></div>'
         )
     else:
         cards.append(
@@ -1825,19 +1836,27 @@ def _render_sec2_json(data: dict[str, Any]) -> str:
             f'<div class="bstat-v num">{_fmt_int(b_total)}</div>'
             f'<div class="bstat-p">同花顺快照</div></div>'
         )
+        med = breadth.get("median_pct")
+        has_med = isinstance(med, (int, float)) and not isinstance(med, bool)
         amt_block = ""
-        if breadth.get("amount_yi") is not None or breadth.get("media_note"):
-            amt_left = (
-                f'<div><b>样本成交额：</b><span class="num" style="font-weight:700">{_fmt_num(breadth.get("amount_yi"))} 亿元</span>'
-                + (
-                    f' <span class="panel-meta">（{_esc(breadth.get("amount_caveat"))}）</span>'
-                    if breadth.get("amount_caveat")
-                    else ""
+        if has_med or breadth.get("amount_yi") is not None or breadth.get("media_note"):
+            left_parts = []
+            if has_med:
+                m_cls = _move_cls(med)
+                left_parts.append(
+                    f'<div><b>涨跌幅中位数：</b><span class="num {m_cls}" style="font-weight:700">中位数 {_fmt_pct(med)}</span></div>'
                 )
-                + "</div>"
-                if breadth.get("amount_yi") is not None
-                else ""
-            )
+            if breadth.get("amount_yi") is not None:
+                left_parts.append(
+                    f'<div><b>样本成交额：</b><span class="num" style="font-weight:700">{_fmt_num(breadth.get("amount_yi"))} 亿元</span>'
+                    + (
+                        f' <span class="panel-meta">（{_esc(breadth.get("amount_caveat"))}）</span>'
+                        if breadth.get("amount_caveat")
+                        else ""
+                    )
+                    + "</div>"
+                )
+            amt_left = "".join(left_parts)
             amt_right = (
                 f'<div><span class="badge b-media">媒体口径</span> {render_inline(str(breadth["media_note"]))}</div>'
                 if breadth.get("media_note")
@@ -2050,7 +2069,7 @@ def _render_sec3_json(data: dict[str, Any]) -> str:
             lis = []
             for x in macro_events:
                 if isinstance(x, dict):
-                    tb = _tier_badge(x.get("source_tier") or "verified", x.get("source_label"))
+                    tb = _tier_badge(x.get("source_tier") or "media", x.get("source_label"))
                     lis.append(
                         f'<li class="fact-item"><div class="fact-head">{tb}'
                         f'<span class="fact-title">{_esc(x.get("title") or "")}</span></div>'
@@ -2138,10 +2157,12 @@ def _render_sec4_json(data: dict[str, Any]) -> str:
                 + "</div>"
             )
         links_html = _render_links_list(pol.get("nbs_links"))
+        nbs_tier = pol.get("nbs_tier") or "verified"
+        nbs_badge_label = pol.get("nbs_badge_label")
         nbs_html = (
             '<div class="sub-panel chart-only">'
             f'<div class="sub-title"><span>{_esc(pol.get("nbs_title") or "宏观与官方统计核心指标")}</span>'
-            f'<div style="display:flex;gap:8px;align-items:center">{_tier_badge("verified")}{links_html}</div></div>'
+            f'<div style="display:flex;gap:8px;align-items:center">{_tier_badge(nbs_tier, nbs_badge_label)}{links_html}</div></div>'
             f'<div class="grid-4">{"".join(cards)}</div></div>'
         )
 
@@ -2159,9 +2180,13 @@ def _render_sec4_json(data: dict[str, Any]) -> str:
             if pol.get("pboc_divergence_note")
             else ""
         )
+        pboc_tier = pol.get("pboc_tier") or "verified"
+        pboc_badge_label = pol.get("pboc_badge_label") or (
+            "已核公告原文" if pboc_tier == "verified" else None
+        )
         pboc_html = (
             '<div class="sub-panel"><div class="sub-title"><span>央行公开市场操作</span>'
-            f'{_tier_badge("verified", "已核公告原文")}</div>'
+            f'{_tier_badge(pboc_tier, pboc_badge_label)}</div>'
             '<div class="table-wrap"><table class="data-table">'
             '<thead><tr><th>操作工具</th><th class="r">规模</th><th>要点与原文</th></tr></thead>'
             f"<tbody>{trs}</tbody></table></div>{div_note}</div>"
@@ -2730,22 +2755,32 @@ def _render_sec7_json(data: dict[str, Any]) -> str:
 
 def _render_audit_drawers_json(data: dict[str, Any], *, public_safe: bool = False) -> str:
     meta = data.get("meta") or {}
-    cc = meta.get("chatgpt_consistency") or {}
+    cc = meta.get("chatgpt_consistency")
     gaps = data.get("audit_gaps") or []
     if public_safe:
         gaps = [g for g in gaps if not scan_text_static(str(g))]
 
-    status = str(cc.get("status") or "unavailable")
-    status_badge_map = {
-        "matched": ("b-verified", "已比对一致"),
-        "partial": ("b-media", "部分差异 · 详见正文"),
-        "unavailable": ("b-media", "未提取正文 · 无法比对"),
-        "stale": ("b-media", "会话非当日 · 不可核"),
-    }
-    b_cls, b_lbl = status_badge_map.get(status, ("b-media", cc.get("badge_label") or status))
-    cc_summary = cc.get("summary") or "未提供 ChatGPT 简报一致性比对记录。"
-    if public_safe and scan_text_static(str(cc_summary)):
-        cc_summary = "公网脱敏版本已隐藏私有账本审计说明。"
+    cc_drawer_html = ""
+    if isinstance(cc, dict) and cc:
+        status = str(cc.get("status") or "unavailable")
+        status_badge_map = {
+            "matched": ("b-verified", "已比对一致"),
+            "partial": ("b-media", "部分差异 · 详见正文"),
+            "unavailable": ("b-media", "未提取正文 · 无法比对"),
+            "stale": ("b-media", "会话非当日 · 不可核"),
+            "converged": ("b-verified", "已收敛至早盘"),
+        }
+        b_cls, b_lbl = status_badge_map.get(status, ("b-media", cc.get("badge_label") or status))
+        cc_summary = cc.get("summary") or "未提供 ChatGPT 简报一致性比对记录。"
+        if public_safe and scan_text_static(str(cc_summary)):
+            cc_summary = "公网脱敏版本已隐藏私有账本审计说明。"
+        cc_drawer_html = f"""  <details class="drawer">
+    <summary>
+      <span>ChatGPT 简报与本地底稿一致性检查 <span class="badge {b_cls}" style="margin-left:6px">{_esc(cc.get("badge_label") or b_lbl)}</span></span>
+    </summary>
+    <div class="drawer-body">{render_inline(str(cc_summary))}</div>
+  </details>
+"""
 
     gap_lis = "".join(f"<li>{render_inline(str(g))}</li>" for g in gaps)
     gap_body = f"<ul>{gap_lis}</ul>" if gap_lis else "<p>无执行缺口记录。</p>"
@@ -2760,13 +2795,7 @@ def _render_audit_drawers_json(data: dict[str, Any], *, public_safe: bool = Fals
     )
 
     return f"""<section id="sec-audit" style="display:flex;flex-direction:column;gap:10px">
-  <details class="drawer">
-    <summary>
-      <span>ChatGPT 简报与本地底稿一致性检查 <span class="badge {b_cls}" style="margin-left:6px">{_esc(cc.get("badge_label") or b_lbl)}</span></span>
-    </summary>
-    <div class="drawer-body">{render_inline(str(cc_summary))}</div>
-  </details>
-  <details class="drawer">
+{cc_drawer_html}  <details class="drawer">
     <summary>
       <span>来源与执行缺口 <span class="badge b-flat" style="margin-left:6px">{gap_count} 项审计记录</span></span>
     </summary>
@@ -3101,6 +3130,16 @@ EXTERNAL_ASSET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 UNPARSED_MD_LINK_RE = re.compile(r"\[[^\]]*(?:\[[^\]]*\][^\]]*)*\]\(https?://[^)\s]+\)")
+EMPTY_FACT_TEXT_RE = re.compile(r'<div class="fact-text[^"]*">\s*</div>')
+EMPTY_KPI_NAME_RE = re.compile(r'<span class="kpi-name">\s*</span>')
+EMPTY_CAVEAT_ALERT_RE = re.compile(r"<strong>口径警示：</strong>\s*</div>")
+INDEX_TABLE_TBODY_RE = re.compile(
+    r"主要指数收盘表现.*?<tbody>(.*?)</tbody>",
+    flags=re.S,
+)
+TR_RE = re.compile(r"<tr>(.*?)</tr>", flags=re.S)
+TD_RE = re.compile(r"<td\b[^>]*>(.*?)</td>", flags=re.S)
+TAG_STRIP_RE = re.compile(r"<[^>]+>")
 
 
 def audit_rendered_html(html_text: str, *, public_safe: bool = False) -> list[str]:
@@ -3114,6 +3153,29 @@ def audit_rendered_html(html_text: str, *, public_safe: bool = False) -> list[st
     m_link = UNPARSED_MD_LINK_RE.search(no_script)
     if m_link:
         issues.append(f"存在未解析的 Markdown 链接: {m_link.group(0)[:80]}")
+    if EMPTY_FACT_TEXT_RE.search(no_script):
+        issues.append("检测到空 .fact-text 区块（疑似 Sidecar JSON 字段键漂移）")
+    if EMPTY_KPI_NAME_RE.search(no_script):
+        issues.append("检测到空 .kpi-name 标签（疑似 KPI 使用了 label 而非 name）")
+    if EMPTY_CAVEAT_ALERT_RE.search(no_script):
+        issues.append("检测到空 `口径警示：` 提示框（疑似 anomalies 缺少 stock/note）")
+    if 'content="sidecar-json"' in html_text and 'class="pill pill-closed"' not in html_text:
+        m_idx = INDEX_TABLE_TBODY_RE.search(no_script)
+        if m_idx:
+            trs = TR_RE.findall(m_idx.group(1))
+            if trs:
+                all_dash = True
+                for tr in trs:
+                    tds = [
+                        TAG_STRIP_RE.sub("", td).strip()
+                        for td in TD_RE.findall(tr)
+                    ]
+                    # cols: [name, close, pct, (optional amount_yi)]
+                    if len(tds) >= 3 and (tds[1] != "—" or tds[2] != "—"):
+                        all_dash = False
+                        break
+                if all_dash:
+                    issues.append("主要指数表所有行的点位与涨跌均为 `—`（疑似使用 last/change_pct 漂移键）")
     required_tokens = (
         (':root[data-theme="dark"]', "pre_market_theme", 'data-view="full"')
         if public_safe
