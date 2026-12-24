@@ -240,6 +240,81 @@ class PublicPrivacyGateTests(unittest.TestCase):
                 self.assertNotIn(SYNTHETIC_COMPANY, combined)
                 self.assertNotIn(SYNTHETIC_CODE, combined)
 
+    def test_short_int_quantity_avoids_public_prose_false_positives_and_blocks_real_leaks(self) -> None:
+        # Build synthetic DB with 3-digit holdings (200 / 300 / 600)
+        short_db = self.tdir / "short_int_portfolio.sqlite"
+        with sqlite3.connect(short_db) as conn:
+            conn.execute(
+                "CREATE TABLE observed_snapshots ("
+                "run_id INTEGER PRIMARY KEY, account TEXT NOT NULL, date TEXT NOT NULL, "
+                "source_time TEXT NOT NULL, payload TEXT NOT NULL)"
+            )
+            payload = {
+                "account_id": "9988776655",
+                "date": "2026-12-23",
+                "source_time": "2026-12-23T15:36:00+08:00",
+                "positions": [
+                    {
+                        "code": "002432",
+                        "name": "示例医疗",
+                        "quantity": "600",
+                        "price": "69.85",
+                        "cost": "62.415",
+                        "value": "41910.00",
+                    },
+                    {
+                        "code": "300260",
+                        "name": "示例应材",
+                        "quantity": "200",
+                        "price": "40.28",
+                        "cost": "41.125",
+                        "value": "8056.00",
+                    },
+                    {
+                        "code": "301047",
+                        "name": "示例生物",
+                        "quantity": "300",
+                        "price": "103.67",
+                        "cost": "98.510",
+                        "value": "31101.00",
+                    },
+                ],
+            }
+            conn.execute(
+                "INSERT INTO observed_snapshots VALUES (1, '9988776655', '2026-12-23', '2026-12-23T15:36:00+08:00', ?)",
+                (json.dumps(payload, ensure_ascii=False),),
+            )
+            conn.commit()
+
+        # Public market prose mentioning 沪深300 / 200亿 / 300只 / 600家 near company names must pass
+        public_html = self.tdir / "public_market_prose.html"
+        public_html.write_text(
+            "<html><body>"
+            "<p>示例生物与示例应材所属板块相对沪深300偏弱，板块成交200亿元，上涨300只，全市场跌停与弱势股超600家。</p>"
+            "</body></html>",
+            encoding="utf-8",
+        )
+        res_clean = self._run_cli(str(public_html), "--portfolio-db", str(short_db), "--json")
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+        self.assertTrue(json.loads(res_clean.stdout)["ok"])
+
+        # True short-int holding leaks with portfolio context words must be 100% blocked
+        leak_cases = [
+            ("shares_suffix", "<p>示例医疗 600股 收盘观察</p>", "600"),
+            ("holding_prefix", "<p>示例生物 持仓300 跟踪</p>", "300"),
+            ("reduce_context", "<p>示例应材 昨日减持 200 笔录</p>", "200"),
+            ("table_with_context", "<tr><td>示例医疗</td><td>持有</td><td>600</td></tr>", "600"),
+        ]
+        for label, snippet, secret_num in leak_cases:
+            with self.subTest(case=label):
+                target = self.tdir / f"short_leak_{label}.html"
+                target.write_text(f"<html><body>\n{snippet}\n</body></html>", encoding="utf-8")
+                res = self._run_cli(str(target), "--portfolio-db", str(short_db), "--json")
+                self.assertNotEqual(res.returncode, 0, f"Expected block for {label}")
+                combined = res.stdout + res.stderr
+                self.assertIn("dynamic_holding_metric_cooccurrence", combined)
+                self.assertNotIn(secret_num, combined)
+
     def test_numeric_variants_helper_handles_zero_and_decimals(self) -> None:
         self.assertEqual(gate._numeric_variants("0"), set())
         self.assertEqual(gate._numeric_variants("0.00"), set())

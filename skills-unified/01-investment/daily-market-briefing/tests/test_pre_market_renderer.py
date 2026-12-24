@@ -693,6 +693,163 @@ trade_date: 2026-12-21
             )
             self.assertNotEqual(gate_res.returncode, 0)
 
+    def test_strict_schema_rejects_drifted_keys_and_accepts_valid_variants(self) -> None:
+        # Valid: omitted kpis/verdict_tags/chatgpt_consistency, string ladder tier, change_text asset
+        valid_variant = {
+            "meta": {"trade_date": "2026-12-22", "is_trading_day": True},
+            "executive_summary": {"judgment": "观察为主", "facts": []},
+            "ashare_structure": {
+                "indices": [{"name": "上证指数", "close": 3624.26, "pct": 0.12}],
+                "breadth": {
+                    "total": 5587,
+                    "up": 4714,
+                    "down": 777,
+                    "flat": 96,
+                    "amount_yi": 13684.63,
+                    "median_pct": 1.25,
+                    "amount_caveat": "同花顺样本口径",
+                },
+                "industries_top_up": [],
+                "watched_sectors": [{"name": "软件", "pct": 6.56, "note": "扩散"}],
+                "media_reviews": [{"source": "同花顺", "text": "早报摘要"}],
+            },
+            "overseas": {
+                "commodities_fx": [{"name": "美债10Y", "value": "5.01%", "change_text": "+3.8bp"}],
+                "macro_events": [{"title": "日央行", "text": "维持观察"}],
+                "verified_items": [{"title": "原文", "text": "已核公告"}],
+            },
+            "domestic_policy": {
+                "nbs_metrics": [{"name": "规上工业", "value": "+4.6%"}],
+                "pboc_ops": [{"tool": "7天逆回购", "amount": "1,000亿"}],
+                "policy_items": [{"title": "通知", "summary": "政策要点"}],
+                "kb_check": {"summary": "近7日无新增信号"},
+            },
+            "hotspots": {
+                "ladder": {"2": "共 8 只"},
+                "reason_tags": [{"tag": "机器人", "count": 5}],
+                "anomalies": [{"stock": "样本X", "note": "口径说明"}],
+                "sector_directions": [{"direction": "机器人", "fact": "分歧", "judgment": "观察"}],
+                "company_events": [{"company": "样本A", "summary": "回购"}],
+            },
+            "portfolio": {"holdings": []},
+            "watchlist_calendar": {
+                "conditions": [{"title": "宽度", "trigger": "上涨>50%", "boundary": "不预判"}]
+            },
+        }
+        ok, errs = validate_pre_market_data(valid_variant)
+        self.assertTrue(ok, f"Valid variant rejected: {errs}")
+
+        # Drifted JSON resembling 2026-12-24 schema drift
+        drifted = {
+            "meta": {
+                "trade_date": "2026-12-24",
+                "chatgpt_consistency": {"status": "旧稿日期不同"},
+            },
+            "executive_summary": {
+                "kpis": [{"label": "全A下跌", "value": "86.2%"}],
+            },
+            "ashare_structure": {
+                "turnover_yuan": 1319017926271.3,
+                "turnover_note": "样本口径",
+                "breadth": {"total": 5589, "up": 717, "down": 4815, "flat": 57, "note": "旧note"},
+                "indices": [{"name": "上证指数", "last": 3578.63, "change_pct": -0.68}],
+                "industries_top_up": [{"sector": "银行", "change_pct": 1.2}],
+                "watched_sectors": [{"sector": "机器人", "trend": "分歧"}],
+                "media_reviews": [{"title": "仅标题", "verified": "媒体转述"}],
+            },
+            "overseas": {
+                "us_indices": [{"name": "纳指", "last": 25028.96, "change_pct": 1.14}],
+                "commodities_fx": [{"item": "黄金 3642"}],
+                "macro_events": [{"time": "2026-12-24", "item": "休市"}],
+                "verified_items": [{"item": "原文"}],
+                "unverified_items": [{"item": "线索"}],
+            },
+            "domestic_policy": {
+                "policy_items": [{"title": "通知", "key_points": ["要点1"]}],
+                "kb_check": {"note": "旧note"},
+            },
+            "hotspots": {
+                "reason_tags": [{"tag": "机器人", "tier": "标签"}],
+                "anomalies": [{"sector": "机器人", "fact": "5板", "judgement": "分歧"}],
+                "sector_directions": [{"direction": "机器人", "condition": "观察"}],
+                "company_events": [{"name": "样本A", "event": "转让股权"}],
+            },
+            "watchlist_calendar": {
+                "conditions": [{"name": "宽度", "trigger": "上涨>50%", "failure": "继续跌"}]
+            },
+        }
+        ok2, errs2 = validate_pre_market_data(drifted)
+        self.assertFalse(ok2)
+        joined = "\n".join(errs2)
+        for marker in (
+            "chatgpt_consistency",
+            "kpis[0]",
+            "turnover_yuan",
+            "breadth.note",
+            "indices[0]",
+            "industries_top_up[0]",
+            "watched_sectors[0]",
+            "media_reviews[0]",
+            "us_indices[0]",
+            "commodities_fx[0]",
+            "macro_events[0]",
+            "verified_items[0]",
+            "unverified_items[0]",
+            "policy_items[0]",
+            "kb_check",
+            "reason_tags[0]",
+            "anomalies[0]",
+            "sector_directions[0]",
+            "company_events[0]",
+            "conditions[0]",
+        ):
+            self.assertIn(marker, joined, f"Missing drift error for {marker}: {errs2}")
+
+    def test_renderer_median_pct_tier_defaults_audit_drawer_and_css_cleanup(self) -> None:
+        sample = json.loads(json.dumps(SYNTHETIC_FULL_JSON, ensure_ascii=False))
+        sample["meta"].pop("chatgpt_consistency", None)
+        sample["ashare_structure"]["breadth"]["median_pct"] = -1.35
+        sample["overseas"]["macro_events"] = [{"title": "海外线索", "text": "默认媒体转述"}]
+        sample["domestic_policy"]["nbs_tier"] = "media"
+        sample["domestic_policy"]["pboc_tier"] = "media"
+
+        out = render_from_json(sample, public_safe=True)
+        self.assertEqual(audit_rendered_html(out, public_safe=True), [])
+        # median_pct rendered in both KPI sub and Section 2 breadth panel with green down styling
+        self.assertIn("中位数 <span class=\"down\">-1.35%</span>", out)
+        self.assertIn("中位数 -1.35%", out)
+        # macro_events list defaults to media badge (not verified)
+        self.assertIn('<span class="badge b-media">媒体转述(未核)</span><span class="fact-title">海外线索</span>', out)
+        # nbs/pboc respect nbs_tier/pboc_tier override
+        self.assertIn('央行公开市场操作</span><span class="badge b-media">媒体转述(未核)</span>', out)
+        # omitted chatgpt_consistency renders NO empty ChatGPT drawer
+        self.assertNotIn("ChatGPT 简报与本地底稿一致性检查", out)
+        # public_safe CSS strips --ledger variables
+        self.assertNotIn("--ledger", out)
+
+    def test_self_check_structural_redlines_block_empty_shells(self) -> None:
+        base = render_from_json(SYNTHETIC_FULL_JSON, public_safe=True)
+        self.assertEqual(audit_rendered_html(base, public_safe=True), [])
+
+        bad_fact = base.replace("</ul>", '<li class="fact-item"><div class="fact-text num">  </div></li></ul>', 1)
+        self.assertTrue(any(".fact-text" in x for x in audit_rendered_html(bad_fact, public_safe=True)))
+
+        bad_kpi = base.replace('<span class="kpi-name">上证指数</span>', '<span class="kpi-name"></span>', 1)
+        self.assertTrue(any(".kpi-name" in x for x in audit_rendered_html(bad_kpi, public_safe=True)))
+
+        bad_caveat = base.replace("</main>", '<div class="alert-box"><strong>口径警示：</strong></div></main>', 1)
+        self.assertTrue(any("口径警示" in x for x in audit_rendered_html(bad_caveat, public_safe=True)))
+
+        # Simulate all-dash index rows on non-holiday sidecar-json HTML
+        bad_idx = re.sub(
+            r"(主要指数收盘表现.*?<tbody>).*?(</tbody>)",
+            r'\1<tr><td>上证指数</td><td class="r">—</td><td class="r"><span class="badge b-flat num">—</span></td></tr>\2',
+            base,
+            count=1,
+            flags=re.S,
+        )
+        self.assertTrue(any("主要指数表" in x for x in audit_rendered_html(bad_idx, public_safe=True)))
+
 
 if __name__ == "__main__":
     unittest.main()
