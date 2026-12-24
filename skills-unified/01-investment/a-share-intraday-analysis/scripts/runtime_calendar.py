@@ -176,14 +176,15 @@ def refresh_calendar(
     all_iso = fetch_calendar_from_hithink(runner=runner, timeout=timeout)
     year_prefix = f"{target_year:04d}-"
     year_iso = sorted(d for d in all_iso if d.startswith(year_prefix))
-    if not year_iso:
-        raise RuntimeError(f"fetched calendar contains no trading dates for year {target_year}")
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "year": target_year,
         "fetched_at": current.isoformat(timespec="seconds"),
         "source": "hithink-finance",
+        "rolling_dates_iso": all_iso,
+        "rolling_dates_compact": [d.replace("-", "") for d in all_iso],
+        "rolling_count": len(all_iso),
         "dates_iso": year_iso,
         "dates_compact": [d.replace("-", "") for d in year_iso],
         "count": len(year_iso),
@@ -194,13 +195,31 @@ def refresh_calendar(
         "status": "refreshed",
         "year": target_year,
         "count": len(year_iso),
+        "rolling_count": len(all_iso),
         "fetched_at": payload["fetched_at"],
         "cache_path": str(path),
     }
 
 
+def _extract_valid_iso_dates(values: Any) -> set[str]:
+    if not isinstance(values, list):
+        return set()
+    valid: set[str] = set()
+    for entry in values:
+        normalized = normalize_date_str(entry)
+        if normalized:
+            valid.add(normalized[0])
+    return valid
+
+
+def _has_rolling_dates(meta: dict[str, Any] | None) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    return bool(_extract_valid_iso_dates(meta.get("rolling_dates_iso")))
+
+
 def load_cached_calendar(year: int, *, runtime_dir: str | Path | None = None) -> tuple[set[str] | None, dict[str, Any] | None]:
-    """Load local calendar_YYYY.json and validate it contains dates for that year."""
+    """Load local calendar_YYYY.json, returning the full rolling date set when available."""
     path = calendar_cache_path(year, runtime_dir=runtime_dir)
     if not path.is_file():
         return None, None
@@ -211,22 +230,29 @@ def load_cached_calendar(year: int, *, runtime_dir: str | Path | None = None) ->
     if not isinstance(data, dict):
         return None, None
 
-    raw_dates: list[Any] = []
-    for field in ("dates_iso", "dates_compact", "dates"):
-        values = data.get(field)
-        if isinstance(values, list):
-            raw_dates.extend(values)
-
-    year_prefix = f"{year:04d}-"
     valid_iso: set[str] = set()
-    for entry in raw_dates:
-        normalized = normalize_date_str(entry)
-        if normalized and normalized[0].startswith(year_prefix):
-            valid_iso.add(normalized[0])
+    for field in ("rolling_dates_iso", "rolling_dates_compact", "dates_iso", "dates_compact", "dates"):
+        valid_iso.update(_extract_valid_iso_dates(data.get(field)))
 
     if not valid_iso:
         return None, None
     return valid_iso, data
+
+
+def _needs_cache_refresh(
+    day_iso: str,
+    dates_set: set[str] | None,
+    meta: dict[str, Any] | None,
+) -> bool:
+    if not dates_set:
+        return True
+    if not _has_rolling_dates(meta):
+        return True
+    max_date = max(dates_set)
+    fetched_day = str((meta or {}).get("fetched_at") or "")[:10]
+    if day_iso > max_date and fetched_day < day_iso:
+        return True
+    return False
 
 
 def check_trading_day(
@@ -262,29 +288,31 @@ def check_trading_day(
     dates_set, meta = load_cached_calendar(year, runtime_dir=runtime_dir)
     refreshed = False
 
-    if dates_set is None:
+    if _needs_cache_refresh(day_iso, dates_set, meta):
         if not allow_refresh:
-            return 2, {
-                "date": day_iso,
-                "is_trading_day": None,
-                "status": "calendar_unavailable",
-                "reason": "cache_missing_or_invalid_and_refresh_disabled",
-                "cache_path": str(cache_path),
-                "refreshed": False,
-            }
-        try:
-            refresh_calendar(year, runtime_dir=runtime_dir, runner=runner, timeout=timeout, now=current)
-            refreshed = True
-            dates_set, meta = load_cached_calendar(year, runtime_dir=runtime_dir)
-        except Exception as exc:
-            return 2, {
-                "date": day_iso,
-                "is_trading_day": None,
-                "status": "calendar_unavailable",
-                "reason": str(exc)[:200],
-                "cache_path": str(cache_path),
-                "refreshed": False,
-            }
+            if dates_set is None:
+                return 2, {
+                    "date": day_iso,
+                    "is_trading_day": None,
+                    "status": "calendar_unavailable",
+                    "reason": "cache_missing_or_invalid_and_refresh_disabled",
+                    "cache_path": str(cache_path),
+                    "refreshed": False,
+                }
+        else:
+            try:
+                refresh_calendar(year, runtime_dir=runtime_dir, runner=runner, timeout=timeout, now=current)
+                refreshed = True
+                dates_set, meta = load_cached_calendar(year, runtime_dir=runtime_dir)
+            except Exception as exc:
+                return 2, {
+                    "date": day_iso,
+                    "is_trading_day": None,
+                    "status": "calendar_unavailable",
+                    "reason": str(exc)[:200],
+                    "cache_path": str(cache_path),
+                    "refreshed": False,
+                }
 
     if dates_set is None:
         return 2, {
@@ -296,11 +324,18 @@ def check_trading_day(
             "refreshed": refreshed,
         }
 
+    ordered_dates = sorted(dates_set)
+    prior_dates = [d for d in ordered_dates if d < day_iso]
+    prev_trade_date = prior_dates[-1] if len(prior_dates) >= 1 else None
+    prev2_trade_date = prior_dates[-2] if len(prior_dates) >= 2 else None
+
     is_trading = day_iso in dates_set
     return (0 if is_trading else 1), {
         "date": day_iso,
         "is_trading_day": is_trading,
         "status": "trading_day" if is_trading else "non_trading_day",
+        "prev_trade_date": prev_trade_date,
+        "prev2_trade_date": prev2_trade_date,
         "cache_path": str(cache_path),
         "fetched_at": (meta or {}).get("fetched_at"),
         "refreshed": refreshed,
