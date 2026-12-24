@@ -53,7 +53,7 @@
         "display_name": "a-share-intraday-analysis",
         "skill_name": "a-share-intraday-analysis"
       },
-      "metadata_hash": "sha256:4ee5cc8d3c1998ffeba73545c3f2ba2ab4ecc1331a9e887836d754365ac0205a",
+      "metadata_hash": "sha256:5c074fcbe91f11aa4a3cffb31fa20d21a6cea444324c6251830fda26e93a1408",
       "source": {
         "path": "skills-unified/01-investment/a-share-intraday-analysis/SKILL.md",
         "type": "local"
@@ -116,7 +116,7 @@
         "display_name": "finagent-monitor",
         "skill_name": "finagent-monitor"
       },
-      "metadata_hash": "sha256:275590fef064b4ddf0a7211a89958b56c88d2b38da2d6cfb13f7ebd88ad9a918",
+      "metadata_hash": "sha256:00b6b3089ed2999fd36252d35b28e1ece117f912c9f19997ba727e54255249b1",
       "source": {
         "path": "skills-unified/01-investment/finagent-monitor/SKILL.md",
         "type": "local"

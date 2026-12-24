@@ -12,6 +12,29 @@
 - **限制**：未修改 `~/.pi/agent/state/scheduler/tasks.json`；部分 B 仅落盘设计文档未实施；未提交推送/建 PR。
 - **交付**：`skills-unified/03-agent-framework/agent-archive/{scripts/agent_archive/orca_adapter.py,scripts/agent_archive/native_adapter.py,scripts/agent_archive/cli.py,scripts/agent_archive/writer.py,tests/test_orca.py,docs/NON_CONVERSATION_ACTIVITY_LAYER_DESIGN.md,SKILL.md,README.md}`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
 
+### feat(daily-market-briefing): 早盘严格 Schema、确定性采集器与 ChatGPT 调研任务收敛（PR-B）
+
+- **需求**：根治早盘 Sidecar JSON 字段漂移导致的空壳/大面积 `—` 渲染缺陷，补齐 07:30 确定性盘前数据采集器，避免公网隐私门禁对 2–3 位持股数量误杀公开盘面数字，并将自 12-20 停更的原 ChatGPT 固定会话高价值调研维度收敛进早盘单一主流程。
+- **实现**：
+  - `scripts/schema.py`：保留空数组及历史合法变体兼容，对非空数组实施元素级必填键校验并显式拦截已知漂移错键（`label`/`value`、`last`/`change_pct`、`turnover_yuan`/`breadth.note`、`sector`/`trend`、`item`、`key_points`、`kb_check.note`、`anomalies` 的 `sector`/`fact`/`judgement`、`sector_directions.condition`、`company_events` 的 `name`/`event`、`conditions` 的 `name`/`failure` 等），约束 `meta.chatgpt_consistency.status` 枚举与必填 `summary`。
+  - `scripts/pre_market_renderer.py`：在 KPI 市场宽度副行与第 2 节宽度面板补充渲染红涨绿跌 `breadth.median_pct`；将列表形态 `overseas.macro_events` 默认 `source_tier` 改为 `media`；`nbs_metrics`/`pboc_ops` 支持 `nbs_tier`/`pboc_tier` 覆盖；省略 `meta.chatgpt_consistency` 时不再渲染空抽屉；`--self-check` 新增空 `.fact-text`/`.kpi-name`/`口径警示：` 及非休市指数表全行 `—` 结构性红灯；`_get_css(public_safe=True)` 同步剔除 `--ledger` 变量。
+  - `scripts/public_privacy_gate.py`：对 1–3 位纯整数持仓数量（如 `200`/`300`/`600`）增加 ±12 字符持仓语境词/后缀单位门控，保留 `>=4` 位与小数精确指标全窗口拦截，消除对 `沪深300`/`200亿`/`300只` 的误杀。
+  - `scripts/pre_market_collector.py`（新增，纯 Python 3 标准库）：物理隔离 `portfolio.sqlite`，不输出 `executive_summary.kpis`；四腿采集涵盖 `runtime_calendar.py` 子进程（含 `calendar_<year>.json` 回退与 `>=09:15 CST` 防混口径门禁）、严格串行 `hithink-finance`（6 大核心指数+腾讯降级、全 A 宽度与中位数、全量行业/概念 Top 10、两日同口径三池与零重叠断言及交集 2+ 板晋级率）、隔夜外围三源（腾讯美股陈旧/滞后过滤、Yahoo Chart 串行防 429 + `^TNX` 基点 bp + 周一防电子盘污染、东财全球/A50/离岸人民币）与 `finagent_overnight_export.py` 优雅降级。
+  - `SKILL.md` & `references/pre-market-schema-contract.md`（新增）：清理已废弃的 2026-05/06 韭研公社旧流程，固化 4 步确定性早盘流水线与唯一 Schema 契约，收敛原 ChatGPT 硬科技/AI 生物医学/估值容忍度/利率流动性/海外财报日历分析框架并移除外部抓取停更会话步骤。
+- **验证**：`/opt/homebrew/bin/python3.11` 运行 `daily-market-briefing` 31 项全离线单测全绿（`test_pre_market_renderer.py` 15 项、`test_public_privacy_gate.py` 8 项、`test_pre_market_collector.py` 8 项）；历史 `--validate-only` 回放 `2026-12-21`/`2026-12-22` 为 `ok: true`、`2026-12-24` 旧漂移稿拦截为 `ok: false`；`2026-12-24` 实机演练端到端采集耗时 `23.45s`，公网渲染 `--self-check` 0 红灯且 `public_privacy_gate.py`（含动态指纹）零违规通过；与 PR #211 的 `runtime_calendar.py`、`finagent_overnight_export.py` 只读联合冒烟通过；仓库 `registry validate`、`lock check`、`profile resolve project/modeskills` 与 `tests/skill_harness` 全绿。
+- **限制**：`daily-market-briefing` 未注册于 `control-plane/registry.json`，本次未改动 `control-plane/` 文件以与 PR-A 保持零冲突；`2026-12-24` 实机验收为盘中演练模式（`--allow-intraday-rehearsal`），不覆写生产 `INVESTRAG` 归档，也不直接修改线上自动化配置。
+- **交付**：`skills-unified/01-investment/daily-market-briefing/{scripts/{schema,pre_market_renderer,public_privacy_gate,pre_market_collector}.py,tests/{test_pre_market_renderer,test_public_privacy_gate,test_pre_market_collector}.py,references/pre-market-schema-contract.md,SKILL.md}`、`CHANGELOG.md`。
+
+### fix(a-share-intraday-analysis,finagent-monitor): 根治日历缓存滞后与跨年截断并新增 FinAgent 隔夜脱敏薄导出
+
+- **需求**：修复 `runtime_calendar.py` 因滚动日历缓存滞后导致次日误判非交易日、及按年份截断导致元旦首周抛错且无法推算前两交易日的线上 Bug；新增零第三方依赖、纯只读且硬隔离持仓隐私的 FinAgent 隔夜信号薄导出 CLI。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_calendar.py`：`refresh_calendar()` 保留 `hithink-finance` 返回的完整跨年有序 `rolling_dates_iso`（同时保留当年 `dates_iso`/`dates_compact`/`count` 向后兼容，当年无交易日时允许空列表不抛错）；`load_cached_calendar()` 兼容读取 `rolling_dates_iso` 与旧字段；`check_trading_day()` 在缓存缺失、缺少 `rolling_dates_iso` 或 `day_iso > max(all_dates)` 且 `fetched_at[:10] < day_iso` 时自动刷新（保留 `--no-refresh` 行为），并新增返回严格 `< day_iso` 的 `prev_trade_date` 与 `prev2_trade_date`。
+  - `skills-unified/01-investment/finagent-monitor/scripts/finagent_overnight_export.py`：新增纯标准库只读 CLI（SQLite `?mode=ro` + `PRAGMA query_only = ON`），支持 `--db`/`--trade-date`/`--prev-trade-date`/`--start-cst`/`--end-cst`/`--limit`；SQL 粗筛结合 Python 精确 UTC→CST 边界过滤（含 `created_at IS NULL` 回退 `fetched_at`），`fact_signals` 按 `MAX(id)` 去重，探测 `sqlite_master` 后可选 `LEFT JOIN content_assessments` 取 `$.summary`；SQL 物理不查询 `evidence_json` 且输出前执行递归键名反泄漏校验（剔除含 `portfolio`/`matched_positions`/`exposure_score`/`account_id`/`rzrq` 键），DB 缺失或异常时优雅返回 `ok: false` 与退出码 `0`。
+- **验证**：在 `/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests`（74 项，含滞后缓存刷新、跨年首周、`--no-refresh`、旧版缓存升级）与 `finagent-monitor/scripts/tests/test_finagent_overnight_export.py`（6 项，含 `evidence_json` 反泄漏红灯、1:N `MAX(id)` 去重、UTC→CST 边界与 `NULL` 回退、缺表兼容、缺失 DB 优雅降级、排序与限流）；本机只读冒烟与 `registry validate`、`lock check`、`profile resolve project/modeskills` 及 `tests/skill_harness` 全绿。
+- **限制**：`finagent_overnight_export.py` 默认读取 `~/.finagent/finagent_monitor_v3.db`，仅输出脱敏公开字段且全部标记 `source_tier: "unverified"`，不接入持仓匹配。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_calendar.py,tests/test_runtime_calendar.py}`、`skills-unified/01-investment/finagent-monitor/scripts/{finagent_overnight_export.py,tests/test_finagent_overnight_export.py}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis,portfolio-sync,a-share-auction-analysis): 收敛盘中运行底座、飞书幂等投递与 T-1 持仓视图（Item 250 / PR-2）
 
 - **需求**：不新建第 3 个盘中技能，将盘中日历预检、公共盘面并发采集、防污染状态链、飞书幂等投递、本地 T-1 持仓视图与双节奏飞轮审计统一收敛至 `a-share-intraday-analysis/scripts/runtime_*.py`；同步收敛 `a-share-auction-analysis` 回执目录并修复 `portfolio-sync/scripts/get_latest_holdings.py` 质量门与脱敏缺陷，同时保持既有 4 个离线分析脚本与单测契约 100% 不变。
