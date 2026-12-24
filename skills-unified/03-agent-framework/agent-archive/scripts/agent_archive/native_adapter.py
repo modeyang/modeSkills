@@ -19,7 +19,7 @@ DEFAULT_NATIVE_ROOTS = {
 DEFAULT_MAGPIE_MEMORY_ROOT = '~/.config/magpie/memory'
 
 # Sources read by their own adapter rather than the JSONL walker.
-APPROVED_NATIVE_SOURCES = set(DEFAULT_NATIVE_ROOTS) | {'grokbot', 'magpie-memory'} | set(DEFAULT_GEMINI_ROOTS)
+APPROVED_NATIVE_SOURCES = set(DEFAULT_NATIVE_ROOTS) | {'grokbot', 'magpie-memory', 'orca'} | set(DEFAULT_GEMINI_ROOTS)
 
 
 def parse_native_root(value):
