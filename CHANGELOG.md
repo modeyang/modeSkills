@@ -60,6 +60,30 @@
 - **限制**：本次仅按协调器决策刷新 `control-plane/skills.lock.json` 中因 `mode/finagent-monitor` 目录哈希更新产生的单行 `registry_hash`（`control-plane/registry.json` 保持零改动）；测试均使用合成数据与离线 mock，不访问真实账户数据或外部网络。
 - **交付**：`skills-unified/01-investment/daily-market-briefing/scripts/{public_privacy_gate.py,pre_market_renderer.py}`、`skills-unified/01-investment/daily-market-briefing/tests/{test_public_privacy_gate.py,test_pre_market_renderer.py}`、`skills-unified/01-investment/finagent-monitor/scripts/finagent-x-fetch.py`、`skills-unified/01-investment/finagent-monitor/tests/test_finagent_x_fetch_cli.py`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
 
+### feat(handoff-compact): 将 Pi handoff-compact 扩展沉淀为跨 agent 通用技能（Item 236）
+
+- **需求**：把 `~/.pi/agent/extensions/handoff-compact.ts`（110 行，Pi 专属扩展）做成任何 agent 都能照着做的通用 skill，覆盖上下文压缩前固定五段交接落盘、`HANDOFF_READY <path>` 回执、`focus` 保留重点与宿主压缩触发，并为 Pi 用户保留扩展说明与源码副本。
+- **实现**：新增 `skills-unified/03-agent-framework/handoff-compact/SKILL.md`（通用 4 步流程 + `handoffDir()` 解析优先级 + 固定五段模板 + Pi 扩展命令/事件钩子/迁移说明 + 与 mattpocock `handoff` 的区别对比表），附原样拷贝的 `references/handoff-compact.ts`（SHA-256 与原文件一致）；补 `skills/handoff-compact` 相对路径双轨软链与 `~/.agents/skills/handoff-compact` 宿主软链（不动 `global.json` profile）；注册到 `control-plane/registry.json`（`mode/handoff-compact`）、`control-plane/skills.lock.json` 与 `skills-unified/README.md`（03-agent-framework 表格）。
+- **验证**：`registry validate` 返回 `error_count=0`、`ok=true`（3 条既有无关 warning）；`lock update --write` 后 `lock check` 返回 `diff_count=0`、`ok=true`；`tests/skill_harness` 66 项全绿（174.704s）；原扩展源码 SHA-256 与 `references/handoff-compact.ts` 一致且未修改原文件；未改 `~/.agents/skills/handoff` 与 `global.json`。
+- **限制**：本次仅产出 skill 文档、扩展参考副本、控制面登记与软链；未实际触发上下文压缩，未运行 `deploy_skills.py`，未修改 `control-plane/profiles/agents/global.json`。
+- **交付**：`skills-unified/03-agent-framework/handoff-compact/{SKILL.md,references/handoff-compact.ts}`、`skills/handoff-compact`、`~/.agents/skills/handoff-compact`、`control-plane/{registry.json,skills.lock.json}`、`skills-unified/README.md`、`CHANGELOG.md`。
+
+### feat(oss-eval): 新增开源项目验证、8 步评估与测试案例生成技能（Item 230）
+
+- **需求**：把三篇已沉淀方法论（`verify-open-source-claims`、`open-source-project-evaluation-8step`、`local-capability-evaluation`）串成可执行 skill：输入 GitHub 仓库 → 宣称验证 → 8 步评估 → 自动生成测试案例 →（授权后）隔离试装 → 四维评分报告，默认只出方案不自动安装。
+- **实现**：新增 `skills-unified/03-agent-framework/oss-eval/SKILL.md`（不复制三篇 playbook 全文，以表格引用并提炼 5 阶段输入/动作/输出/停止条件、硬边界与最终报告模板），内置 CLI/库/MCP/Skill/桌面工具 5 套分类测试案例模板（每类 ≥3 案例：官方宣称复现/边界失败/本机真实场景，含目标/前置/命令或操作/预期输出/通过标准/失败信号 6 字段）；补 `skills/oss-eval` 相对路径双轨软链，并注册到 `control-plane/registry.json`、`control-plane/skills.lock.json` 与 `skills-unified/README.md`（03-agent-framework 表格）。
+- **验证**：`registry validate` 返回 `error_count=0`、`ok=true`（3 条既有 warning 与本次无关）；`lock update --write` 后 `lock check` 返回 `diff_count=0`、`ok=true`；`tests/skill_harness` 66 项全绿；软链可解析、YAML frontmatter 与 3 个 playbook 引用路径均已核验；未运行 `deploy_skills.py`。
+- **限制**：本次仅产出 skill 文档与控制面登记，未实际安装或试装任何开源项目，未运行测试案例，未部署到 `~/.agents/skills/oss-eval`。
+- **交付**：`skills-unified/03-agent-framework/oss-eval/SKILL.md`、`skills/oss-eval`、`control-plane/{registry.json,skills.lock.json}`、`skills-unified/README.md`、`CHANGELOG.md`。
+
+### feat(flow-agent-video): 从 ~/.agents/skills 迁入 Flow 多镜头成片技能
+
+- **需求**：把已固化的 Google Flow 网页流程技能纳入 modeSkills 单一源头管理，`~/.agents/skills/flow-agent-video` 改为指向仓库的软链。
+- **实现**：新增 `skills-unified/04-content-creation/flow-agent-video/SKILL.md`（内容与原技能一致），补 `skills/flow-agent-video` 双轨软链，注册到 `control-plane/registry.json` 与 `skills-unified/README.md`。
+- **验证**：`registry validate` error_count=0；`lock check` 在 `lock update --write` 后 diff=0；根 `tests/skill_harness` 相关测试通过；宿主软链可解析且内容一致。
+- **限制**：仅迁移技能声明，未触发 Flow、未使用 credits、未改 SKILL.md 内容。
+- **交付**：`skills-unified/04-content-creation/flow-agent-video/SKILL.md`、`skills/flow-agent-video`、`control-plane/{registry.json,skills.lock.json}`、`skills-unified/README.md`、`CHANGELOG.md`。
+
 ### feat(daily-market-briefing): 落地每日早盘财经汇总双轨单文件 HTML 渲染器（Item 225）
 
 - **需求**：按定稿设计规格改版每日早盘财经汇总 `pre_market.html`，采用「Sidecar JSON (`pre_market_data.json`) 优先 + 纯 Markdown 兜底降级」双轨单文件模板渲染器，解决文字密密麻麻、嵌套方括号 Markdown 链接失效、第 7 节观察条件被压成单段等缺陷，内置暖纸浅色 / 深石板暗色一键切换与持仓脱敏开关。

@@ -554,6 +554,33 @@
       "risk_level": "medium"
     },
     {
+      "id": "mode/flow-agent-video",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "04-content-creation",
+        "display_name": "flow-agent-video",
+        "skill_name": "flow-agent-video"
+      },
+      "metadata_hash": "sha256:43bf78fc995cde4846a31f32bbce114896e66a8f690841c3a94f4ae66805f933",
+      "source": {
+        "path": "skills-unified/04-content-creation/flow-agent-video",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "用 ego-browser 在 Google Flow（flow.google.com）把分镜做成多镜头成片；标准模式只列分镜或单镜头，完整成片须用户当次明确同意。",
+      "tags": [
+        "flow",
+        "google-flow",
+        "ego-browser",
+        "video-generation",
+        "web-automation"
+      ],
+      "risk_level": "medium"
+    },
+    {
       "id": "mode/wechat-local-export",
       "kind": "skill",
       "load_policy": "on_demand",
@@ -579,6 +606,62 @@
         "data-export"
       ],
       "risk_level": "medium"
+    },
+    {
+      "id": "mode/oss-eval",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "oss-eval",
+        "skill_name": "oss-eval"
+      },
+      "metadata_hash": "sha256:e8e3b1dca2108cfcc3fa84f6a062aeaa97359e69e7063419693d1e1e2f248190",
+      "source": {
+        "path": "skills-unified/03-agent-framework/oss-eval",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "评估开源项目并生成可执行测试案例的 5 阶段工作流：宣称验证 → 8 步评估 → 按类型生成测试案例 → 授权后隔离试装 → 四维评分报告；默认只出方案不自动安装。",
+      "license": "MIT",
+      "tags": [
+        "open-source",
+        "evaluation",
+        "verification",
+        "testing",
+        "sandbox"
+      ],
+      "risk_level": "low"
+    },
+    {
+      "id": "mode/handoff-compact",
+      "kind": "skill",
+      "load_policy": "on_demand",
+      "metadata": {
+        "category": "03-agent-framework",
+        "display_name": "handoff-compact",
+        "skill_name": "handoff-compact"
+      },
+      "metadata_hash": "sha256:70cf5814a5690b9db8e9c8d477fd7feef371c52b0c2ff4c36f71cbc68ac45772",
+      "source": {
+        "path": "skills-unified/03-agent-framework/handoff-compact",
+        "type": "local"
+      },
+      "status": "active",
+      "trust": "first_party",
+      "version": "1.0.0",
+      "description": "上下文压缩前先落盘固定五段交接文件到 ~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md 并回复 HANDOFF_READY <path>，再触发上下文压缩（通用 4 步流程，附 Pi 自动压缩扩展副本）。",
+      "license": "MIT",
+      "tags": [
+        "handoff",
+        "compact",
+        "context-management",
+        "memory",
+        "pi-extension"
+      ],
+      "risk_level": "low"
     }
   ],
   "schema_version": "1.0.0"
