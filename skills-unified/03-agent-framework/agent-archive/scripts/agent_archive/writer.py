@@ -167,7 +167,7 @@ def exchange_directories(staging, target):
         raise OSError(errno, os.strerror(errno))
 
 
-def session_markdown(source_id, conversation_id, project, records, day, layer):
+def session_markdown(source_id, conversation_id, project, records, day, layer, session_header=None):
     truthy = json.dumps  # YAML scalar quoting
     timed = [record['timestamp'] for record in records if not record.get('bounded_local_date')]
     time_range = f'{min(timed).isoformat()} ~ {max(timed).isoformat()}' if timed else 'unknown'
@@ -178,6 +178,17 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
         f'source: {truthy(source_id)}',
         f'conversation_id: {truthy(redact_secrets(str(conversation_id)), ensure_ascii=False)}',
         f'project: {truthy(redact_secrets(str(project or "")), ensure_ascii=False)}',
+    ]
+    header_items = []
+    if isinstance(session_header, dict):
+        for key in ('session_title', 'bot', 'bot_id', 'agent_name', 'parent_conversation_id', 'orca_session_id'):
+            if key not in session_header:
+                continue
+            val = session_header[key]
+            clean_val = redact_secrets(str(val)) if val is not None else None
+            lines.append(f'{key}: {truthy(clean_val, ensure_ascii=False)}')
+            header_items.append((key, clean_val))
+    lines += [
         f'record_count: {len(records)}',
         f'layer: {truthy(layer)}',
         'redacted_derivative: true',
@@ -190,6 +201,12 @@ def session_markdown(source_id, conversation_id, project, records, day, layer):
         f'- Source: `{source_id}` ({layer})',
         f'- Conversation: `{redact_secrets(str(conversation_id))}`',
         f'- Project: `{redact_secrets(str(project or "unknown"))}`',
+    ]
+    for key, clean_val in header_items:
+        label = key.replace('_', ' ').capitalize()
+        rendered = f'`{clean_val}`' if clean_val is not None else 'null'
+        lines.append(f'- {label}: {rendered}')
+    lines += [
         f'- Records: {len(records)}',
         f'- Range (UTC): `{time_range}`',
         '',
@@ -267,6 +284,7 @@ def index_markdown(day, timezone_name, records, files, coverage):
                           ('partial_tails_reported', 'files_grew_during_read',
                            'unparseable_blobs', 'unknown_entries',
                            'unrecognized_steps', 'unreadable_conversations',
+                           'truncated_fields_restored', 'truncated_fields_unrecovered',
                            'unreadable_stores', 'messages_in_window',
                            'encrypted_message_bodies',
                            'unassignable_timestamp_count') if info.get(key))
@@ -333,10 +351,12 @@ class ArchiveWriter:
             rel = f'{safe_dirname(folder)}/{safe_filename(conversation_id)}'
             clean_rows: list = [redact_value(row) for row in rows]
             clean_source = redact_secrets(str(source_id))
+            session_header = clean_rows[0].get('session_header')
             text = session_markdown(clean_source, redact_secrets(str(conversation_id)),
-                                    clean_rows[0].get('project'), clean_rows, day, layer)
+                                    clean_rows[0].get('project'), clean_rows, day, layer,
+                                    session_header=session_header)
             pending.append((rel, text))
-            files.append({
+            file_entry = {
                 'path': rel,
                 'source': clean_source,
                 'layer': layer,
@@ -344,7 +364,12 @@ class ArchiveWriter:
                 'project': redact_secrets(str(rows[0].get('project') or '')),
                 'record_count': len(rows),
                 'checksum': 'sha256:' + hashlib.sha256(text.encode()).hexdigest(),
-            })
+            }
+            if isinstance(session_header, dict):
+                file_entry['session_title'] = session_header.get('session_title')
+                file_entry['bot'] = session_header.get('bot')
+                file_entry['bot_id'] = session_header.get('bot_id')
+            files.append(file_entry)
 
         # Obsidian resolves wiki links from the vault root, not from this file.
         for entry in files:

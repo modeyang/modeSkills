@@ -1,5 +1,17 @@
 ## Unreleased
 
+### feat(agent-archive): 新增 `orca` 原生来源适配器并落盘非对话活动层设计文档
+
+- **需求**：Orca 管理的 Antigravity（agy）会话位于 `~/Library/Application Support/orca/agy-sessions/<hash>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`，不在 `~/.gemini/antigravity-cli` 中，既有每日归档未覆盖；另需针对 git 提交、改动文件、Orca Item 与自动化运行记录产出非对话活动层设计文档（不实施）。
+- **实现**：
+  - `skills-unified/03-agent-framework/agent-archive/scripts/agent_archive/orca_adapter.py`：新增 `OrcaAgyAdapter`，默认根 `~/Library/Application Support/orca/agy-sessions`，支持 `--native-root orca=PATH`；仅沿固定路径层级定位 `transcript.jsonl`（跳过无关 `skills/`、`scratch/` 运行时软链，路径上任何逃逸 symlink 仍 fail-closed）；按 `Asia/Shanghai` 半开窗口过滤并跳过无/无效时间戳记录计入 gap；对窗口内带 `truncated_fields` 的记录按行号核验 `step_index` 与 `created_at` 后从 `transcript_full.jsonl` 补齐（未恢复则保留紧凑版并报 gap）；排除 `media` 中的 `data:` URI；只读增强元数据（`<hash>/conversation_summaries.db`、`agent-session-domain.db` 的 `agent_session_records`、`bot-items.sqlite` 的 `items`、`~/.orca/bots/*/bot.json` 仅在默认根下读取 `id`/`name`，不读 `journal_items`、歧义不猜、缺失写 `null`）。
+  - `scripts/agent_archive/{native_adapter.py,cli.py,writer.py}`：注册 `orca` 到 `APPROVED_NATIVE_SOURCES` 与默认 roots（不加入 JSONL walker）；`session_markdown` 支持可选会话头字段（`session_title`、`bot`、`bot_id`、`agent_name`、`parent_conversation_id`、`orca_session_id`），全部走既有脱敏规则。
+  - `docs/NON_CONVERSATION_ACTIVITY_LAYER_DESIGN.md`：落盘部分 B 四类非对话活动层设计文档（含已核实/未核实数据源清单、候选仓库体量、推荐 `activity` layer、隐私边界与 qmd 体量估算）。
+  - 精简 `SKILL.md` 以维持 `agent/global` profile metadata token 预算 ≤ 8000；同步更新 `README.md`。
+- **验证**：新增纯合成测试 `tests/test_orca.py`，与现有测试合共 52 项全绿；对 `2026-12-23` 真实 `agy-sessions` 目录在临时目录实测 `--dry-run --json`（15 会话 / 2,291 记录，与独立扫描一致，770 个 truncated 字段全部恢复、0 未恢复、10 会话含标题、4 会话含 bot 归属）、写入 12.65 MB、`--verify-checksums` 通过、二次运行 checksum 全一致；临时目录已用 `trash` 清理，未写入 `~/.agent-dailogues`。
+- **限制**：未修改 `~/.pi/agent/state/scheduler/tasks.json`；部分 B 仅落盘设计文档未实施；未提交推送/建 PR。
+- **交付**：`skills-unified/03-agent-framework/agent-archive/{scripts/agent_archive/orca_adapter.py,scripts/agent_archive/native_adapter.py,scripts/agent_archive/cli.py,scripts/agent_archive/writer.py,tests/test_orca.py,docs/NON_CONVERSATION_ACTIVITY_LAYER_DESIGN.md,SKILL.md,README.md}`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis,portfolio-sync,a-share-auction-analysis): 收敛盘中运行底座、飞书幂等投递与 T-1 持仓视图（Item 250 / PR-2）
 
 - **需求**：不新建第 3 个盘中技能，将盘中日历预检、公共盘面并发采集、防污染状态链、飞书幂等投递、本地 T-1 持仓视图与双节奏飞轮审计统一收敛至 `a-share-intraday-analysis/scripts/runtime_*.py`；同步收敛 `a-share-auction-analysis` 回执目录并修复 `portfolio-sync/scripts/get_latest_holdings.py` 质量门与脱敏缺陷，同时保持既有 4 个离线分析脚本与单测契约 100% 不变。

@@ -19,6 +19,7 @@ from .native_adapter import (
     NativeJsonlAdapter,
     parse_native_root,
 )
+from .orca_adapter import DEFAULT_ORCA_ROOT, OrcaAgyAdapter
 from .writer import ArchiveWriter, verify_checksums
 
 
@@ -48,7 +49,8 @@ def main(argv=None):
         native_roots[source] = path
     try:
         roots = dict(native_roots) or {**DEFAULT_NATIVE_ROOTS, **DEFAULT_GEMINI_ROOTS,
-                                       'magpie-memory': DEFAULT_MAGPIE_MEMORY_ROOT}
+                                       'magpie-memory': DEFAULT_MAGPIE_MEMORY_ROOT,
+                                       'orca': DEFAULT_ORCA_ROOT}
         tz = ZoneInfo(args.timezone)
         day = date.fromisoformat(args.date) if args.date else datetime.now(tz).date()
         start, end = get_day_utc_bounds(day, tz)
@@ -96,9 +98,16 @@ def main(argv=None):
             native_sources.update(part['coverage_by_root'])
             records.extend(part['records'])
 
+        if 'orca' in roots:
+            part = OrcaAgyAdapter(roots['orca']).snapshot_day_evidence(day, tz)
+            native_sources.update(part['coverage_by_root'])
+            records.extend(part['records'])
+        elif not native_roots:
+            gaps.append('orca not configured; no native orca data was captured.')
+
         # JSONL roots only; the other sources use their own adapters.
         jsonl_roots = {name: path for name, path in roots.items()
-                       if name not in DEFAULT_GEMINI_ROOTS and name not in ('grokbot', 'magpie-memory')}
+                       if name not in DEFAULT_GEMINI_ROOTS and name not in ('grokbot', 'magpie-memory', 'orca')}
         native_snapshot = NativeJsonlAdapter(jsonl_roots).snapshot_day_evidence(day, tz)
         records.extend(native_snapshot['records'])
         records.sort(key=lambda record: (record['timestamp'], record['source_id'],
@@ -121,6 +130,13 @@ def main(argv=None):
             gaps.append('Antigravity steps without decodable text or time; see native source counts.')
         if antigravity.get('unreadable_conversations'):
             gaps.append('Antigravity conversations could not be opened; see native source counts.')
+        orca = native_sources.get('native_orca', {})
+        if orca.get('unassignable_timestamp_count'):
+            gaps.append('Orca transcript records have unassignable timestamps; see native source counts.')
+        if orca.get('changed_file_cutoffs'):
+            gaps.append('Orca transcript files changed or have partial tails; see changed_file_cutoffs.')
+        if orca.get('truncated_fields_unrecovered'):
+            gaps.append('Orca transcript truncated_fields could not be restored from transcript_full.jsonl; see native source counts.')
         if 'native_gemini_app' in native_sources:
             gaps.append('Gemini app message bodies are stored encrypted (ZENCRYPTEDPROTOBYTES); '
                         'only chat and message metadata was counted, no content was archived.')
