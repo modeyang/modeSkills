@@ -1,5 +1,15 @@
 ## Unreleased
 
+### fix(a-share-intraday-analysis,finagent-monitor): 根治日历缓存滞后与跨年截断并新增 FinAgent 隔夜脱敏薄导出
+
+- **需求**：修复 `runtime_calendar.py` 因滚动日历缓存滞后导致次日误判非交易日、及按年份截断导致元旦首周抛错且无法推算前两交易日的线上 Bug；新增零第三方依赖、纯只读且硬隔离持仓隐私的 FinAgent 隔夜信号薄导出 CLI。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_calendar.py`：`refresh_calendar()` 保留 `hithink-finance` 返回的完整跨年有序 `rolling_dates_iso`（同时保留当年 `dates_iso`/`dates_compact`/`count` 向后兼容，当年无交易日时允许空列表不抛错）；`load_cached_calendar()` 兼容读取 `rolling_dates_iso` 与旧字段；`check_trading_day()` 在缓存缺失、缺少 `rolling_dates_iso` 或 `day_iso > max(all_dates)` 且 `fetched_at[:10] < day_iso` 时自动刷新（保留 `--no-refresh` 行为），并新增返回严格 `< day_iso` 的 `prev_trade_date` 与 `prev2_trade_date`。
+  - `skills-unified/01-investment/finagent-monitor/scripts/finagent_overnight_export.py`：新增纯标准库只读 CLI（SQLite `?mode=ro` + `PRAGMA query_only = ON`），支持 `--db`/`--trade-date`/`--prev-trade-date`/`--start-cst`/`--end-cst`/`--limit`；SQL 粗筛结合 Python 精确 UTC→CST 边界过滤（含 `created_at IS NULL` 回退 `fetched_at`），`fact_signals` 按 `MAX(id)` 去重，探测 `sqlite_master` 后可选 `LEFT JOIN content_assessments` 取 `$.summary`；SQL 物理不查询 `evidence_json` 且输出前执行递归键名反泄漏校验（剔除含 `portfolio`/`matched_positions`/`exposure_score`/`account_id`/`rzrq` 键），DB 缺失或异常时优雅返回 `ok: false` 与退出码 `0`。
+- **验证**：在 `/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests`（74 项，含滞后缓存刷新、跨年首周、`--no-refresh`、旧版缓存升级）与 `finagent-monitor/scripts/tests/test_finagent_overnight_export.py`（6 项，含 `evidence_json` 反泄漏红灯、1:N `MAX(id)` 去重、UTC→CST 边界与 `NULL` 回退、缺表兼容、缺失 DB 优雅降级、排序与限流）；本机只读冒烟与 `registry validate`、`lock check`、`profile resolve project/modeskills` 及 `tests/skill_harness` 全绿。
+- **限制**：`finagent_overnight_export.py` 默认读取 `~/.finagent/finagent_monitor_v3.db`，仅输出脱敏公开字段且全部标记 `source_tier: "unverified"`，不接入持仓匹配。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_calendar.py,tests/test_runtime_calendar.py}`、`skills-unified/01-investment/finagent-monitor/scripts/{finagent_overnight_export.py,tests/test_finagent_overnight_export.py}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis,portfolio-sync,a-share-auction-analysis): 收敛盘中运行底座、飞书幂等投递与 T-1 持仓视图（Item 250 / PR-2）
 
 - **需求**：不新建第 3 个盘中技能，将盘中日历预检、公共盘面并发采集、防污染状态链、飞书幂等投递、本地 T-1 持仓视图与双节奏飞轮审计统一收敛至 `a-share-intraday-analysis/scripts/runtime_*.py`；同步收敛 `a-share-auction-analysis` 回执目录并修复 `portfolio-sync/scripts/get_latest_holdings.py` 质量门与脱敏缺陷，同时保持既有 4 个离线分析脚本与单测契约 100% 不变。
