@@ -1,5 +1,17 @@
 ## Unreleased
 
+### fix(quant-stock-selection): 修复本地 DuckDB `v_daily_qfq` 停更阻塞、补充 `data sync` 报错指引并兼容最新已完成交易日复盘 ([#215](https://github.com/modeyang/modeSkills/issues/215))
+
+- **需求**：自 `2026-11-13` 起本机 DuckDB `v_daily_qfq` 停更逾 6 周，导致 `build_sector_panel.py --as-of 2026-12-25` 因 `local qfq bars end at 2026-11-13; expected 2026-12-25 before scanning` 硬失败；此外 `hithink-finance` v0.1.13 同步入口为 `data sync`（非 `db sync`），原报错缺少可执行同步恢复指引，且 `--as-of` 入口仅允许当天自然日、无法在周末/节假日或下一交易日收盘前针对最新已完成交易日组装面板。
+- **实现**：
+  - **本机同步链路修复与补齐**：定位到 `~/Library/LaunchAgents/com.mode.market-sync.plist` 与 `com.mode.market-sync-retry.plist` 仍指向已迁移移除的旧路径 `~/opensrc/wealth-workbench-main` 且未加载至 `gui/501` launchd 域；已修正为 `~/opensrc/wealth-workbench` 与 `/opt/homebrew/bin/python3.11`，通过 `launchctl bootstrap` 重新加载并 `kickstart` 验证日志写入 `outcome=current`（`20261225`）；执行 `hithink-finance data sync --format json` 将本地 `v_daily_qfq` 从 `2026-11-13`（`10,426,256` 行）补齐至 `2026-12-25`（`10,481,506` 行，`quality.ok=true`）。
+  - `skills-unified/01-investment/quant-stock-selection/scripts/build_sector_panel.py`：保留 `latest_day != as_of.isoformat()` 防过期硬校验（包括 `None`/空库与本地库超前两类失败保护），在落后报错中补充 `hithink-finance data sync --format json`（注明非 `db sync`）、`db query` 核验 SQL 与 `com.mode.market-sync` 定时任务日志排查入口；`_validate_as_of()` 在当日直通基础上，对非未来日期通过 `hithink-finance market calendar` 校验允许“当前最新已收盘交易日”（`15:00` CST 口径），继续硬拦截更早历史回测日期与未来日期；缓存新鲜度参考日对齐 `max(as_of, today)` 以确保周末同日重跑正常命中 TTL 缓存。
+  - `skills-unified/01-investment/quant-stock-selection/references/sector-relative-strength-v1.md`：补充本地 `v_daily_qfq` 日期检查与 `hithink-finance data sync --format json` 命令说明，明确 `--as-of` 最新已完成交易日约束。
+  - `skills-unified/01-investment/quant-stock-selection/tests/test_build_sector_panel.py`（新增）：覆盖落后硬失败与 `data sync` 指引、空值 `unknown`、超前硬失败、交易日当天/周末/周一收盘前与收盘后 `--as-of` 边界、周末同日二次运行缓存命中及 CLI 退出码 `2` 离线单测。
+- **验证**：`/opt/homebrew/bin/python3.11` 下 `build_sector_panel.py --self-test`、`sector_relative_strength.py --self-test`、`validate_skill.py` 与 `tests/test_build_sector_panel.py`（6 项）全绿；实跑 `build_sector_panel.py --as-of 2026-12-25` 正常退出（0），导出 `572,330` 条 `v_daily_qfq` 前复权日线与 90 个 `881*.TI` 行业指数生成有效 `SectorPanel` JSON，并经 `sector_relative_strength.py` 复核（90 行业 / 87 可评估 / 16 只右侧领涨候选，0 数据质量错误）；仓库 `registry validate`、`lock check`、`profile resolve project/modeskills` 与 `tests/skill_harness` 全绿。
+- **限制**：`LaunchAgents` plist 属于本机宿主运行态修复，不在本仓库跟踪；宿主 `~/.agents/skills/quant-stock-selection` 待本 PR 合并后按统一部署流程同步。
+- **交付**：`skills-unified/01-investment/quant-stock-selection/{scripts/build_sector_panel.py,references/sector-relative-strength-v1.md,tests/test_build_sector_panel.py}`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### fix(a-share-intraday-analysis): 增加 `sector-heatmap` 轮动快照交易日与新鲜度硬门禁（#216）
 
 - **需求**：修复 `runtime_public_market.py` 直接透传本机 `sector-heatmap` `/api/rotation/summary` 响应、未校验 `snapshot_time` / `provider_observed_at` / `benchmark.observed_at` 对应的 `Asia/Shanghai` 日期及 `stale` / `collection_state` 状态，导致上游滞留历史快照（如 `2026-12-08` 误报 `stale: false`、`collection_state: "ready"`，详见 `modeyang/sector-heatmap#69`）在 `--mode close --slot 20:00` 下被当作当日有效 `sectors.rotation` 透传且未标记 `degraded` 与 `gaps` 的缺陷（[#216](https://github.com/modeyang/modeSkills/issues/216)）。
