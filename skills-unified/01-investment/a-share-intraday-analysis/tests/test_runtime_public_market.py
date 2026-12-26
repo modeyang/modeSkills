@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,9 @@ SCRIPTS_DIR = SKILL_DIR / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import runtime_feishu_deliver as rfd  # noqa: E402
 import runtime_public_market as rpm  # noqa: E402
+import runtime_state_chain as rsc  # noqa: E402
 
 
 class RuntimePublicMarketTest(unittest.TestCase):
@@ -229,6 +232,285 @@ class RuntimePublicMarketTest(unittest.TestCase):
         self.assertNotIn("green_light", snap["flags"])
         self.assertEqual(snap["source_chain"]["sectors"], "hithink-finance(index-catalog)")
         self.assertEqual(snap["sectors"]["industry"]["top"][0]["name"], "种植业")
+
+    @staticmethod
+    def _healthy_hithink_stub(args: list[str], timeout: float = 18.0) -> dict[str, Any]:
+        if args[:2] == ["market", "snapshot"]:
+            items = [
+                {
+                    "thscode": f"{i:06d}.SZ",
+                    "price_change_ratio_pct": 0.6 if i < 2500 else -0.4,
+                    "turnover": 1000000.0,
+                }
+                for i in range(4200)
+            ]
+            return {"total": 4200, "item": items}
+        if args[:2] == ["index", "snapshot"]:
+            return {
+                "item": [
+                    {
+                        "thscode": code,
+                        "last_price": 3200.0,
+                        "prev_price": 3190.0,
+                        "open_price": 3195.0,
+                        "high_price": 3210.0,
+                        "low_price": 3185.0,
+                        "price_change_ratio_pct": 0.31,
+                        "turnover": 2e11,
+                    }
+                    for code, _, _ in rpm.CORE_INDICES
+                ]
+            }
+        if args[:2] == ["special", "limit-up-pool"]:
+            return {"item": [{"thscode": "000001.SZ", "continue_day_cnt": 2}], "pagination": {"total": 1, "pages": 1}}
+        if args[:2] == ["special", "limit-down-pool"]:
+            return {"item": [], "pagination": {"total": 0, "pages": 1}}
+        if args[:2] == ["special", "limit-break-pool"]:
+            return {"item": [], "pagination": {"total": 0, "pages": 1}}
+        raise AssertionError(f"unexpected hithink call when sector-heatmap succeeds: {args}")
+
+    @staticmethod
+    def _make_heatmap_http(rotation_payload: Any | Exception) -> Any:
+        boards_ind = {
+            "source": "hithink-finance",
+            "observed_at": "2026-12-25T07:00:05Z",
+            "rows": [
+                {"code": "881101.TI", "name": "半导体", "change_pct": 3.2, "amount": 5e10},
+                {"code": "881102.TI", "name": "煤炭", "change_pct": -1.1, "amount": 1e10},
+            ],
+        }
+        boards_con = {
+            "source": "hithink-finance",
+            "observed_at": "2026-12-25T07:00:05Z",
+            "rows": [
+                {"code": "885900.TI", "name": "人形机器人", "change_pct": 4.5, "amount": 8e10},
+            ],
+        }
+
+        def fake_http(url: str, **kwargs: Any) -> str:
+            if "/api/boards?kind=industry" in url:
+                return json.dumps(boards_ind)
+            if "/api/boards?kind=concept" in url:
+                return json.dumps(boards_con)
+            if "/api/rotation/summary" in url:
+                if isinstance(rotation_payload, Exception):
+                    raise rotation_payload
+                return json.dumps(rotation_payload)
+            raise AssertionError(f"unexpected url: {url}")
+
+        return fake_http
+
+    def test_rotation_stale_false_but_lagging_date_is_blocked_and_marks_degraded(self) -> None:
+        """Issue #216 hard red-light: stale=False & ready on 2026-12-08 must be rejected on 2026-12-25."""
+        lagging_rotation = {
+            "snapshot_id": "b820e31cc5ad3017",
+            "snapshot_time": "2026-12-08T15:00:00+08:00",
+            "provider_observed_at": "2026-12-08T07:00:01Z",
+            "freshness": "unknown",
+            "stale": False,
+            "collection_state": "ready",
+            "window": {"minutes": 5, "elapsed_minutes": 5.0, "provisional": False, "status": "confirmed"},
+            "benchmark": {
+                "code": "883957.TI",
+                "status": "available",
+                "observed_at": "2026-12-08T07:00:05Z",
+            },
+            "summary": {
+                "strengthening": [{"code": "884126.TI", "name": "其他食品", "relative_strength_pct": 0.26}],
+                "weakening": [{"code": "881155.TI", "name": "银行", "relative_strength_pct": -0.18}],
+            },
+        }
+        snap = rpm.collect_public_market(
+            mode="close",
+            slot="20:00",
+            hithink_call=self._healthy_hithink_stub,
+            http_get=self._make_heatmap_http(lagging_rotation),
+            now=dt.datetime(2026, 12, 25, 20, 0, tzinfo=rpm.SHANGHAI),
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(snap["trade_date"], "2026-12-25")
+        self.assertEqual(snap["source_chain"]["sectors"], "sector-heatmap")
+        self.assertIsNone(snap["sectors"]["rotation"])
+        self.assertEqual(snap["sectors"]["industry"]["top"][0]["name"], "半导体")
+        self.assertEqual(snap["sectors"]["concept"]["top"][0]["name"], "人形机器人")
+        self.assertTrue(snap["degraded"])
+        self.assertTrue(snap["usable_as_baseline"])
+        self.assertEqual(len(snap["gaps"]), 1)
+        gap = snap["gaps"][0]
+        self.assertIn("b820e31cc5ad3017", gap)
+        self.assertIn("2026-12-08", gap)
+        self.assertIn("2026-12-25", gap)
+        self.assertIn("snapshot_time=2026-12-08", gap)
+        self.assertIn("provider_observed_at=2026-12-08", gap)
+        self.assertIn("benchmark.observed_at=2026-12-08", gap)
+
+        # Verify downstream compatibility: state chain & Feishu dry-run privacy/card gate.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            clean = rsc.sanitize_observation(snap)
+            self.assertNotIn("rotation", clean["sectors"])
+            self.assertTrue(clean["degraded"])
+            self.assertEqual(clean["gaps"], snap["gaps"])
+
+            feishu_res = rfd.deliver_public_snapshot(
+                snap,
+                receipt_dir=tmp_path / "receipts",
+                dry_run=True,
+            )
+            self.assertEqual(feishu_res["status"], "dry_run")
+
+    def test_rotation_single_lagging_field_and_utc_timezone_boundary(self) -> None:
+        """Any single timestamp falling on a prior Asia/Shanghai date must reject rotation."""
+        # 2026-12-24T15:59:59Z == 2026-12-24 23:59:59+08:00 (still previous day in Shanghai).
+        partial_lag = {
+            "snapshot_id": " partial01 ",
+            "snapshot_time": "2026-12-25T15:00:00+08:00",
+            "provider_observed_at": "2026-12-24T15:59:59Z",
+            "stale": False,
+            "collection_state": "ready",
+            "benchmark": {"code": "883957.TI", "observed_at": "2026-12-25T07:00:05Z"},
+            "summary": {"strengthening": [{"code": "881101.TI"}], "weakening": []},
+        }
+        res_lag = rpm.collect_sectors_leg(
+            hithink_call=self._healthy_hithink_stub,
+            http_get=self._make_heatmap_http(partial_lag),
+            trade_date="2026-12-25",
+        )
+        self.assertTrue(res_lag["degraded"])
+        self.assertIsNone(res_lag["sectors"]["rotation"])
+        self.assertIn("provider_observed_at=2026-12-24(落后于2026-12-25)", res_lag["gaps"][0])
+
+        # Future date mismatch must also be rejected rather than passed as target trade_date.
+        future_rot = {
+            "snapshot_id": "future01",
+            "snapshot_time": "2026-12-26T10:00:00+08:00",
+            "stale": False,
+            "collection_state": "ready",
+            "benchmark": {"code": "883957.TI", "observed_at": None},
+            "summary": {"strengthening": [{"code": "881101.TI"}], "weakening": []},
+        }
+        res_future = rpm.collect_sectors_leg(
+            hithink_call=self._healthy_hithink_stub,
+            http_get=self._make_heatmap_http(future_rot),
+            trade_date="2026-12-25",
+        )
+        self.assertTrue(res_future["degraded"])
+        self.assertIsNone(res_future["sectors"]["rotation"])
+        self.assertIn("snapshot_time=2026-12-26(非目标交易日2026-12-25)", res_future["gaps"][0])
+
+    def test_rotation_stale_flag_not_ready_missing_or_invalid_timestamps_and_http_error(self) -> None:
+        cases: list[tuple[str, Any, str]] = [
+            (
+                "stale_true",
+                {
+                    "snapshot_id": "st01",
+                    "snapshot_time": "2026-12-25T14:30:00+08:00",
+                    "provider_observed_at": "2026-12-25T06:30:00Z",
+                    "stale": True,
+                    "collection_state": "ready",
+                    "benchmark": {"code": "883957.TI", "observed_at": "2026-12-25T06:30:02Z"},
+                },
+                "stale=true",
+            ),
+            (
+                "state_warming",
+                {
+                    "snapshot_id": "wm01",
+                    "snapshot_time": "2026-12-25T09:35:00+08:00",
+                    "stale": False,
+                    "collection_state": "warming",
+                    "benchmark": {"code": "883957.TI", "observed_at": None},
+                },
+                "collection_state=warming",
+            ),
+            (
+                "missing_all_timestamps",
+                {
+                    "snapshot_id": "no_ts",
+                    "snapshot_time": None,
+                    "provider_observed_at": None,
+                    "stale": False,
+                    "collection_state": "ready",
+                    "benchmark": {"code": "883957.TI", "observed_at": None},
+                },
+                "缺少可核验观测时间",
+            ),
+            (
+                "malformed_timestamp",
+                {
+                    "snapshot_id": "bad_ts",
+                    "snapshot_time": "not-an-iso-timestamp",
+                    "stale": False,
+                    "collection_state": "ready",
+                },
+                "snapshot_time格式无效",
+            ),
+            (
+                "rotation_http_error_with_privacy_word_scrubbed",
+                RuntimeError("HTTP 503 raw upstream cost unavailable"),
+                "sector-heatmap轮动摘要获取失败",
+            ),
+        ]
+        for label, payload, expected_substr in cases:
+            with self.subTest(case=label):
+                res = rpm.collect_sectors_leg(
+                    hithink_call=self._healthy_hithink_stub,
+                    http_get=self._make_heatmap_http(payload),
+                    trade_date="2026-12-25",
+                )
+                self.assertEqual(res["source"], "sector-heatmap")
+                self.assertTrue(res["degraded"])
+                self.assertIsNone(res["sectors"]["rotation"])
+                self.assertEqual(res["sectors"]["industry"]["count"], 2)
+                self.assertEqual(len(res["gaps"]), 1)
+                self.assertIn(expected_substr, res["gaps"][0])
+                # Ensure gap text never triggers downstream Feishu privacy word filter.
+                self.assertEqual(rfd.scan_privacy(res["gaps"]), [])
+
+    def test_rotation_fresh_same_trade_date_passes_including_utc_cross_midnight(self) -> None:
+        """Fresh rotation matching target Asia/Shanghai trade_date passes with degraded=False."""
+        # 2026-12-24T16:05:00Z == 2026-12-25 00:05:00+08:00 (same Asia/Shanghai date 2026-12-25).
+        fresh_rotation = {
+            "snapshot_id": "fresh20261225",
+            "snapshot_time": "2026-12-25T15:00:00+08:00",
+            "provider_observed_at": "2026-12-24T16:05:00Z",
+            "freshness": "unknown",
+            "stale": False,
+            "collection_state": "ready",
+            "window": {"minutes": 5, "elapsed_minutes": 5.0, "provisional": False, "status": "confirmed"},
+            "benchmark": {
+                "code": "883957.TI",
+                "name": "同花顺全A(沪深京)",
+                "status": "available",
+                "observed_at": "2026-12-25T07:00:05Z",
+            },
+            "summary": {
+                "strengthening": [{"code": f"88110{i}.TI", "name": f"强板块{i}"} for i in range(7)],
+                "weakening": [{"code": f"88120{i}.TI", "name": f"弱板块{i}"} for i in range(6)],
+            },
+        }
+        snap = rpm.collect_public_market(
+            mode="close",
+            slot="20:00",
+            hithink_call=self._healthy_hithink_stub,
+            http_get=self._make_heatmap_http(fresh_rotation),
+            now=dt.datetime(2026, 12, 25, 20, 0, tzinfo=rpm.SHANGHAI),
+            sleep_fn=lambda _: None,
+        )
+        self.assertFalse(snap["degraded"])
+        self.assertEqual(snap["gaps"], [])
+        rot = snap["sectors"]["rotation"]
+        assert rot is not None
+        self.assertEqual(rot["snapshot_id"], "fresh20261225")
+        self.assertEqual(rot["snapshot_time"], "2026-12-25T15:00:00+08:00")
+        self.assertEqual(rot["collection_state"], "ready")
+        self.assertFalse(rot["stale"])
+        self.assertEqual(len(rot["strengthening"]), 5)
+        self.assertEqual(len(rot["weakening"]), 5)
+
+        clean = rsc.sanitize_observation(snap)
+        self.assertEqual(clean["sectors"]["rotation"]["snapshot_id"], "fresh20261225")
+        self.assertEqual(len(clean["sectors"]["rotation"]["strengthening"]), 5)
 
 
 if __name__ == "__main__":

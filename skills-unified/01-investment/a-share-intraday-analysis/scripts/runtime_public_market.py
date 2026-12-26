@@ -20,6 +20,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -694,39 +695,190 @@ def _summarize_heatmap_boards(payload: Any, top_n: int = 8) -> dict[str, Any]:
     }
 
 
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_GAP_PRIVACY_WORD_RE = re.compile(
+    r"\b(?:account|account_id|quantity|cost|market_value|pnl|profit|liability|"
+    r"broker|raw|cash|position_id|hold_rate|hold_profit|rzrqFundKey|fund_key)\b",
+    re.IGNORECASE,
+)
+_GAP_STATIC_TOKENS: tuple[str, ...] = (
+    "#sec-6",
+    "b-ledger",
+    "portfolio-sync",
+    'class="sensitive"',
+    "data-privacy",
+)
+
+
+def _sanitize_gap_text(text: Any, max_len: int = 120) -> str:
+    """Scrub upstream diagnostic text so gap strings never trip downstream public privacy gates."""
+    cleaned = str(text or "").replace("\n", " ").replace("\r", " ").strip()[:max_len]
+    for token in _GAP_STATIC_TOKENS:
+        cleaned = re.sub(re.escape(token), "[filtered]", cleaned, flags=re.IGNORECASE)
+    return _GAP_PRIVACY_WORD_RE.sub("[filtered]", cleaned)
+
+
+def _parse_shanghai_date(value: Any) -> tuple[str | None, str | None]:
+    """Parse an ISO-8601 date or timestamp into an Asia/Shanghai YYYY-MM-DD string.
+
+    Returns (date_iso, error_reason). Both are None when value is absent (None or blank).
+    """
+    if value is None:
+        return None, None
+    if not isinstance(value, str):
+        return None, "非字符串时间"
+    raw_ts = value.strip()
+    if not raw_ts:
+        return None, None
+    if _ISO_DATE_ONLY_RE.fullmatch(raw_ts):
+        try:
+            return dt.date.fromisoformat(raw_ts).isoformat(), None
+        except ValueError:
+            return None, "非法日期"
+    norm_ts = f"{raw_ts[:-1]}+00:00" if raw_ts.endswith(("Z", "z")) else raw_ts
+    try:
+        parsed = dt.datetime.fromisoformat(norm_ts)
+    except ValueError:
+        return None, "非法时间戳"
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=SHANGHAI)
+    else:
+        parsed = parsed.astimezone(SHANGHAI)
+    return parsed.date().isoformat(), None
+
+
+def _validate_rotation_summary(
+    rot_payload: Any,
+    *,
+    trade_date: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Enforce strict freshness & trade-date gate on /api/rotation/summary payload."""
+    if not isinstance(rot_payload, dict):
+        return None, f"sector-heatmap轮动快照已拦截(目标交易日={trade_date}): 响应非JSON对象"
+
+    raw_sid = rot_payload.get("snapshot_id")
+    sid_clean = (
+        _sanitize_gap_text(raw_sid, max_len=32)
+        if isinstance(raw_sid, str) and raw_sid.strip()
+        else ""
+    )
+    reasons: list[str] = []
+
+    stale_val = rot_payload.get("stale")
+    if isinstance(stale_val, str):
+        is_stale = stale_val.strip().lower() not in ("", "false", "0")
+    else:
+        is_stale = bool(stale_val)
+    if is_stale:
+        reasons.append("stale=true")
+
+    freshness_val = rot_payload.get("freshness")
+    if isinstance(freshness_val, str) and freshness_val.strip().lower() in ("stale", "expired"):
+        reasons.append(f"freshness={_sanitize_gap_text(freshness_val, max_len=24)}")
+
+    collection_state = rot_payload.get("collection_state")
+    if collection_state != "ready":
+        state_str = (
+            _sanitize_gap_text(collection_state, max_len=32)
+            if collection_state is not None
+            else "missing"
+        )
+        reasons.append(f"collection_state={state_str}")
+
+    benchmark_raw = rot_payload.get("benchmark")
+    if benchmark_raw is not None and not isinstance(benchmark_raw, dict):
+        reasons.append("benchmark格式无效")
+        benchmark_obs: Any = None
+    else:
+        benchmark_obs = benchmark_raw.get("observed_at") if isinstance(benchmark_raw, dict) else None
+
+    ts_candidates: tuple[tuple[str, Any], ...] = (
+        ("snapshot_time", rot_payload.get("snapshot_time")),
+        ("provider_observed_at", rot_payload.get("provider_observed_at")),
+        ("benchmark.observed_at", benchmark_obs),
+    )
+    observed_dates: list[tuple[str, str]] = []
+    invalid_fields: list[str] = []
+    for field_name, ts_val in ts_candidates:
+        obs_date, err = _parse_shanghai_date(ts_val)
+        if err is not None:
+            invalid_fields.append(f"{field_name}格式无效")
+        elif obs_date is not None:
+            observed_dates.append((field_name, obs_date))
+            if obs_date < trade_date:
+                reasons.append(f"{field_name}={obs_date}(落后于{trade_date})")
+            elif obs_date > trade_date:
+                reasons.append(f"{field_name}={obs_date}(非目标交易日{trade_date})")
+
+    if invalid_fields:
+        reasons.extend(invalid_fields)
+    elif not observed_dates:
+        reasons.append(
+            "缺少可核验观测时间(snapshot_time/provider_observed_at/benchmark.observed_at)"
+        )
+
+    if reasons:
+        sid_prefix = f"snapshot_id={sid_clean}, " if sid_clean else ""
+        gap_msg = (
+            f"sector-heatmap轮动快照已拦截({sid_prefix}目标交易日={trade_date}): "
+            + "; ".join(reasons)
+        )
+        return None, gap_msg
+
+    summary = rot_payload.get("summary") if isinstance(rot_payload.get("summary"), dict) else {}
+    return (
+        {
+            "snapshot_id": rot_payload.get("snapshot_id"),
+            "snapshot_time": rot_payload.get("snapshot_time"),
+            "provider_observed_at": rot_payload.get("provider_observed_at"),
+            "stale": False,
+            "window": rot_payload.get("window"),
+            "collection_state": rot_payload.get("collection_state"),
+            "benchmark": benchmark_raw if isinstance(benchmark_raw, dict) else None,
+            "strengthening": (summary.get("strengthening") or [])[:5],
+            "weakening": (summary.get("weakening") or [])[:5],
+        },
+        None,
+    )
+
+
 def _collect_sectors_from_heatmap(
     http_get: Callable[..., str],
     base_url: str,
     timeout: float,
+    *,
+    trade_date: str | None = None,
+    gaps: list[str] | None = None,
 ) -> dict[str, Any]:
     base = base_url.rstrip("/")
     parsed = urllib.parse.urlsplit(base)
     if parsed.scheme not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
         raise RuntimeError(f"sector-heatmap base_url must be loopback: {base}")
 
+    target_date = trade_date or dt.datetime.now(SHANGHAI).date().isoformat()
+    gap_sink = gaps if gaps is not None else []
+
     ind_payload = _http_json(f"{base}/api/boards?kind=industry", http_get, timeout=timeout)
     con_payload = _http_json(f"{base}/api/boards?kind=concept", http_get, timeout=timeout)
-    rot_payload: Any = None
+    rotation_summary: dict[str, Any] | None = None
     try:
         rot_payload = _http_json(
             f"{base}/api/rotation/summary?universe=industry&window=5&view=summary",
             http_get,
             timeout=timeout,
         )
-    except Exception:
-        rot_payload = None
-
-    rotation_summary: dict[str, Any] | None = None
-    if isinstance(rot_payload, dict):
-        summary = rot_payload.get("summary") if isinstance(rot_payload.get("summary"), dict) else {}
-        rotation_summary = {
-            "snapshot_id": rot_payload.get("snapshot_id"),
-            "window": rot_payload.get("window"),
-            "collection_state": rot_payload.get("collection_state"),
-            "benchmark": rot_payload.get("benchmark"),
-            "strengthening": (summary.get("strengthening") or [])[:5],
-            "weakening": (summary.get("weakening") or [])[:5],
-        }
+    except Exception as exc:
+        gap_sink.append(
+            f"sector-heatmap轮动摘要获取失败(目标交易日={target_date}): "
+            f"{_sanitize_gap_text(exc, max_len=100)}"
+        )
+    else:
+        rotation_summary, rot_gap = _validate_rotation_summary(
+            rot_payload,
+            trade_date=target_date,
+        )
+        if rot_gap:
+            gap_sink.append(rot_gap)
 
     return {
         "industry": _summarize_heatmap_boards(ind_payload),
@@ -803,20 +955,28 @@ def collect_sectors_leg(
     sector_heatmap_url: str | None = None,
     heatmap_timeout: float = DEFAULT_SECTOR_HEATMAP_TIMEOUT,
     hithink_timeout: float = DEFAULT_HITHINK_TIMEOUT,
+    trade_date: str | None = None,
 ) -> dict[str, Any]:
     """Prefer local sector-heatmap (4s timeout); degrade to hithink index catalog + snapshot."""
     gaps: list[str] = []
+    target_date = trade_date or dt.datetime.now(SHANGHAI).date().isoformat()
     base_url = sector_heatmap_url or os.environ.get("SECTOR_HEATMAP_BASE_URL") or DEFAULT_SECTOR_HEATMAP_URL
     try:
-        sectors = _collect_sectors_from_heatmap(http_get, base_url, timeout=heatmap_timeout)
+        sectors = _collect_sectors_from_heatmap(
+            http_get,
+            base_url,
+            timeout=heatmap_timeout,
+            trade_date=target_date,
+            gaps=gaps,
+        )
         return {
             "source": "sector-heatmap",
-            "degraded": False,
+            "degraded": bool(gaps),
             "sectors": sectors,
             "gaps": gaps,
         }
     except Exception as exc:
-        gaps.append(f"sector-heatmap不可达({base_url}): {str(exc)[:100]}")
+        gaps.append(f"sector-heatmap不可达({base_url}): {_sanitize_gap_text(exc, max_len=100)}")
 
     try:
         sectors = _collect_sectors_from_hithink(hithink_call, gaps, timeout=hithink_timeout)
@@ -875,6 +1035,7 @@ def collect_public_market(
     *,
     mode: str = "breadth",
     slot: str | None = None,
+    trade_date: str | None = None,
     hithink_call: Callable[..., dict[str, Any]] | None = None,
     http_get: Callable[..., str] | None = None,
     sector_heatmap_url: str | None = None,
@@ -888,6 +1049,11 @@ def collect_public_market(
     ht_fn = hithink_call or _default_hithink_call
     net_fn = http_get or _default_http_get
     current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    target_trade_date = (
+        dt.date.fromisoformat(trade_date.strip()).isoformat()
+        if trade_date is not None
+        else current.date().isoformat()
+    )
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         fut_breadth = pool.submit(
@@ -917,6 +1083,7 @@ def collect_public_market(
             sector_heatmap_url=sector_heatmap_url,
             heatmap_timeout=heatmap_timeout,
             hithink_timeout=hithink_timeout,
+            trade_date=target_trade_date,
         )
 
         breadth_res = fut_breadth.result()
@@ -950,7 +1117,7 @@ def collect_public_market(
         "privacy_scope": "public_market_only",
         "mode": mode,
         "slot": slot or current.strftime("%H:%M"),
-        "trade_date": current.date().isoformat(),
+        "trade_date": target_trade_date,
         "captured_at": current.isoformat(timespec="seconds"),
         "source_chain": source_chain,
         "scope": breadth_res["scope"],
@@ -972,6 +1139,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Public A-share intraday market collector")
     parser.add_argument("--mode", choices=("breadth", "close"), default="breadth")
     parser.add_argument("--slot", default=None, help="Slot label such as 10:30, 11:30, 14:40, 15:05")
+    parser.add_argument(
+        "--trade-date",
+        default=None,
+        help="Target trade date YYYY-MM-DD in Asia/Shanghai (default: current CST date)",
+    )
     parser.add_argument("--sector-heatmap-url", default=None, help="Override loopback sector-heatmap base URL")
     parser.add_argument("--hithink-timeout", type=float, default=DEFAULT_HITHINK_TIMEOUT)
     args = parser.parse_args(argv)
@@ -979,6 +1151,7 @@ def main(argv: list[str] | None = None) -> int:
     snapshot = collect_public_market(
         mode=args.mode,
         slot=args.slot,
+        trade_date=args.trade_date,
         sector_heatmap_url=args.sector_heatmap_url,
         hithink_timeout=args.hithink_timeout,
     )
