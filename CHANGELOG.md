@@ -1,5 +1,15 @@
 ## Unreleased
 
+### fix(a-share-intraday-analysis): 增加 `sector-heatmap` 轮动快照交易日与新鲜度硬门禁（#216）
+
+- **需求**：修复 `runtime_public_market.py` 直接透传本机 `sector-heatmap` `/api/rotation/summary` 响应、未校验 `snapshot_time` / `provider_observed_at` / `benchmark.observed_at` 对应的 `Asia/Shanghai` 日期及 `stale` / `collection_state` 状态，导致上游滞留历史快照（如 `2026-12-08` 误报 `stale: false`、`collection_state: "ready"`，详见 `modeyang/sector-heatmap#69`）在 `--mode close --slot 20:00` 下被当作当日有效 `sectors.rotation` 透传且未标记 `degraded` 与 `gaps` 的缺陷（[#216](https://github.com/modeyang/modeSkills/issues/216)）。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_public_market.py`：新增 `_parse_shanghai_date()`、`_validate_rotation_summary()` 与 `_sanitize_gap_text()`；将 `snapshot_time`、`provider_observed_at`、`benchmark.observed_at` 统一转换为 `Asia/Shanghai` 日期与目标 `trade_date` 严格比对，任一日期落后或非目标交易日、`stale == true`、`freshness` 显式陈旧、`collection_state != "ready"`、缺少/损坏可核验时间戳或轮动接口请求失败时，均置 `sectors.rotation = None`（保留同源有效 `industry`/`concept` 板块数据）、标记 `degraded = True`，并在 `gaps` 写入含 `snapshot_id`、实测观测日期与目标交易日的可读告警（同时过滤可能误触下游飞书隐私门禁的词元）；`collect_public_market()` 与 CLI 新增可选 `--trade-date` 参数（默认当前 `Asia/Shanghai` 日期，保持向后兼容）。
+  - `skills-unified/01-investment/a-share-intraday-analysis/tests/test_runtime_public_market.py`：新增 4 组（含子用例）离线单元测试，覆盖 `stale: false` 但日期滞后（`2026-12-08` vs `2026-12-25`）、单字段/UTC 跨日边界与未来日期错配、`stale: true`、`collection_state != "ready"`、全缺失/损坏时间戳、HTTP 报错词元清洗、正常当日快照通过，以及下游 `runtime_state_chain.py` 与 `runtime_feishu_deliver.py --dry-run` 联合兼容性断言。
+- **验证**：在 `/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests` 全套 78 项离线单测；同步至本机 `~/.agents/skills/a-share-intraday-analysis` 后，针对本机滞留 `2026-12-08` 的 `:18975` 实测确认已拦截（`sectors.rotation: null`、`degraded: true`、`gaps` 明确标出 `2026-12-08` 与目标交易日），并通过本地回环新鲜快照模拟验证无陈旧数据时下游状态链与飞书干跑完全正常；`registry validate`、`lock check`、`profile resolve project/modeskills` 与 `test_intraday_analysis_registration.py` 全绿。
+- **限制**：本修复为消费端防污染门禁，本机 `sector-heatmap` 后台轮动采集器停更根因由上游 `modeyang/sector-heatmap#69` 独立跟进。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_public_market.py,tests/test_runtime_public_market.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`（关联 Issue [#216](https://github.com/modeyang/modeSkills/issues/216)）。
+
 ### feat(agent-archive): 新增 `orca` 原生来源适配器并落盘非对话活动层设计文档
 
 - **需求**：Orca 管理的 Antigravity（agy）会话位于 `~/Library/Application Support/orca/agy-sessions/<hash>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`，不在 `~/.gemini/antigravity-cli` 中，既有每日归档未覆盖；另需针对 git 提交、改动文件、Orca Item 与自动化运行记录产出非对话活动层设计文档（不实施）。

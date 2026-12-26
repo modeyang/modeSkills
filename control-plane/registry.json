@@ -53,7 +53,7 @@
         "display_name": "a-share-intraday-analysis",
         "skill_name": "a-share-intraday-analysis"
       },
-      "metadata_hash": "sha256:5c074fcbe91f11aa4a3cffb31fa20d21a6cea444324c6251830fda26e93a1408",
+      "metadata_hash": "sha256:10734f19a3bc2947f7f787591cb91139e00ee9751e79142974f5dd05569ad19c",
       "source": {
         "path": "skills-unified/01-investment/a-share-intraday-analysis/SKILL.md",
         "type": "local"

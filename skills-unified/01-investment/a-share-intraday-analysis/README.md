@@ -33,7 +33,7 @@ Agent 先调用现有工具 `get_trading_phase(CN)` 和 `get_market_review(A)` �
 | 模块 | 命令示例 | 核心契约 |
 | --- | --- | --- |
 | `runtime_calendar.py` | `python3.11 scripts/runtime_calendar.py --check-today` / `--refresh` | 年度交易日历缓存与零网络预检（退出码 `0` 交易日、`1` 非交易日、`2` 日历不可用） |
-| `runtime_public_market.py` | `python3.11 scripts/runtime_public_market.py --mode breadth --slot 10:30` | 纯公共盘面并发采集（宽度三腿 failover、6 指数统一 Schema、三池翻页与 `break_rate`、本机 `sector-heatmap` 4s 优先降级 `hithink`）；物理隔离 `portfolio.sqlite`，不自动标绿灯 |
+| `runtime_public_market.py` | `python3.11 scripts/runtime_public_market.py --mode breadth --slot 10:30 [--trade-date YYYY-MM-DD]` | 纯公共盘面并发采集（宽度三腿 failover、6 指数统一 Schema、三池翻页与 `break_rate`、本机 `sector-heatmap` 4s 优先及轮动快照 `Asia/Shanghai` 交易日/新鲜度硬门禁，异常降级 `hithink`）；物理隔离 `portfolio.sqlite`，不自动标绿灯 |
 | `runtime_state_chain.py` | `python3.11 scripts/runtime_state_chain.py append` / `green-light` | `fcntl.flock` + 原子写 `YYYY-MM-DD.jsonl`、allowlist 禁私域、同源同模式且样本飘移 ≤5% 才算 Δ、自动回溯正常基线、3 日绿灯直读近 3 日 `.jsonl` |
 | `runtime_feishu_deliver.py` | `python3.11 scripts/runtime_feishu_deliver.py --dry-run` | 飞书 Card 2.0 隐私门禁（`PRIVATE_FIELDS` + 静态禁词 + 可选只读动态指纹）与 `intraday-YYYYMMDD-HHMM` 本地/服务端双查重幂等投递 |
 | `runtime_private_holdings.py` | `python3.11 scripts/runtime_private_holdings.py [--refresh-ma-cache]` | 仅限本地 Orca Chat 的 T-1 只读持仓视图（经 `portfolio-sync` 质量门取数 + 腾讯实时价），强制输出 `previous_known`、`cash_unavailable: true` 与局限声明，严禁输出 VWAP 或接飞书 |
