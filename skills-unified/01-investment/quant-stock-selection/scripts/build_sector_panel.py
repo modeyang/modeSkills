@@ -21,6 +21,11 @@ BENCHMARK = "883957.TI"  # 同花顺全A(沪深京)
 CATALOG_TTL_DAYS = 30
 MEMBERS_TTL_DAYS = 7
 INDUSTRY_PREFIX = "881"
+MARKET_CLOSE = dt.time(15, 0)
+QFQ_SYNC_CMD = "hithink-finance data sync --format json"
+QFQ_CHECK_CMD = (
+    'hithink-finance db query --sql "SELECT MAX(date) AS latest_date, COUNT(*) AS rows FROM v_daily_qfq" --format json'
+)
 
 
 def _now() -> dt.datetime:
@@ -160,12 +165,71 @@ def _index_bars(code: str, start: dt.date, as_of: dt.date) -> list[dict[str, Any
     return sorted({bar["date"]: bar for bar in bars}.values(), key=lambda bar: bar["date"])
 
 
+def _format_qfq_date_mismatch(latest_day: str, as_of: dt.date) -> str:
+    target = as_of.isoformat()
+    if latest_day and latest_day > target:
+        return (
+            f"local qfq bars end at {latest_day}; expected {target} before scanning "
+            f"(local DuckDB is ahead of --as-of; pass `--as-of {latest_day}` for the latest completed session)"
+        )
+    return (
+        f"local qfq bars end at {latest_day or 'unknown'}; expected {target} before scanning. "
+        f"Sync local DuckDB with `{QFQ_SYNC_CMD}` (note: `data sync`, not `db sync`; "
+        "source ~/.config/openclaw/env first if API key is not in keyring), "
+        f"then verify with `{QFQ_CHECK_CMD}` "
+        "(scheduled sync: launchd `com.mode.market-sync` / ~/Library/Logs/market-sync/market-sync.log)"
+    )
+
+
+def _latest_completed_session(now: dt.datetime) -> dt.date:
+    result = _run_hithink("market", "calendar")
+    items = result.get("data", {}).get("item")
+    if not isinstance(items, list) or not items:
+        raise RuntimeError("market calendar returned no items")
+    today = now.date()
+    include_today = now.timetz().replace(tzinfo=None) >= MARKET_CLOSE
+    sessions: list[dt.date] = []
+    for row in items:
+        raw = row.get("date") if isinstance(row, dict) else None
+        if not isinstance(raw, str):
+            continue
+        digits = raw.strip().replace("-", "")
+        if len(digits) != 8 or not digits.isdigit():
+            continue
+        try:
+            day = dt.date(int(digits[:4]), int(digits[4:6]), int(digits[6:8]))
+        except ValueError:
+            continue
+        if day < today or (day == today and include_today):
+            sessions.append(day)
+    if not sessions:
+        raise RuntimeError("market calendar contained no completed session on or before today")
+    return max(sessions)
+
+
+def _validate_as_of(as_of: dt.date, now: dt.datetime) -> None:
+    today = now.date()
+    if as_of == today:
+        return
+    if as_of > today:
+        raise RuntimeError(
+            f"this adapter uses current index membership; --as-of {as_of} cannot be in the future (today is {today})"
+        )
+    latest_session = _latest_completed_session(now)
+    if as_of != latest_session:
+        raise RuntimeError(
+            "this adapter uses current index membership; "
+            f"--as-of must be today ({today}) or the latest completed session ({latest_session}), got {as_of}"
+        )
+
+
 def _stock_history(as_of: dt.date, temp_dir: Path) -> tuple[dict[str, list[dict[str, Any]]], int]:
     query = _run_hithink("db", "query", "--sql", "SELECT MAX(date) AS latest_date FROM v_daily_qfq")
     rows = query.get("data")
-    latest = str(rows[0].get("latest_date")) if isinstance(rows, list) and rows else ""
-    if latest[:10] != as_of.isoformat():
-        raise RuntimeError(f"local qfq bars end at {latest[:10] or 'unknown'}; expected {as_of} before scanning")
+    raw_latest = rows[0].get("latest_date") if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+    latest_day = str(raw_latest).strip()[:10] if raw_latest not in (None, "") else ""
+    if latest_day != as_of.isoformat():
+        raise RuntimeError(_format_qfq_date_mismatch(latest_day, as_of))
 
     path = temp_dir / "stock_bars.csv"
     sql = (
@@ -191,12 +255,13 @@ def _stock_history(as_of: dt.date, temp_dir: Path) -> tuple[dict[str, list[dict[
 
 
 def build(as_of: dt.date, output: Path, cache_dir: Path, refresh: bool, workers: int) -> dict[str, Any]:
-    if as_of != _now().date():
-        raise RuntimeError("this adapter uses current index membership; --as-of must be today's Asia/Shanghai date")
+    now = _now()
+    _validate_as_of(as_of, now)
+    cache_ref_day = max(as_of, now.date())
 
-    industry_items, industry_cache = _catalog("industry", cache_dir, as_of, refresh)
+    industry_items, industry_cache = _catalog("industry", cache_dir, cache_ref_day, refresh)
     try:
-        _, concept_cache = _catalog("cn_concept", cache_dir, as_of, refresh)
+        _, concept_cache = _catalog("cn_concept", cache_dir, cache_ref_day, refresh)
         concept_error = None
     except RuntimeError as exc:
         concept_cache, concept_error = None, str(exc)
@@ -217,7 +282,7 @@ def build(as_of: dt.date, output: Path, cache_dir: Path, refresh: bool, workers:
     membership: dict[str, tuple[list[dict[str, str]], str, bool]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(_members, sector["code"], cache_dir, as_of, refresh): sector["code"]
+            pool.submit(_members, sector["code"], cache_dir, cache_ref_day, refresh): sector["code"]
             for sector in sectors
         }
         for future in concurrent.futures.as_completed(futures):
@@ -299,6 +364,11 @@ def self_test() -> None:
     day = dt.date(2026, 10, 8)
     assert dt.datetime.fromtimestamp(_ms(day, True) / 1000, SH).date() == day
     assert _ms(day, True) > _ms(day)
+    stale_msg = _format_qfq_date_mismatch("2026-11-13", dt.date(2026, 12, 25))
+    assert "local qfq bars end at 2026-11-13; expected 2026-12-25 before scanning" in stale_msg
+    assert QFQ_SYNC_CMD in stale_msg and "not `db sync`" in stale_msg
+    unknown_msg = _format_qfq_date_mismatch("", dt.date(2026, 12, 25))
+    assert "local qfq bars end at unknown;" in unknown_msg
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "cache.json"
         _write_cache(path, {"schema_version": 1, "fetched_at": "2026-10-08T09:00:00+08:00", "items": []})
@@ -310,7 +380,10 @@ def self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--as-of", help="completed session date (must be today in Asia/Shanghai)")
+    parser.add_argument(
+        "--as-of",
+        help="completed session date (today or latest completed trading session in Asia/Shanghai)",
+    )
     parser.add_argument("--output", type=Path, help="output SectorPanel JSON")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / "Library/Caches/INVESTRAG/quant-stock-selection/sector-universe")
     parser.add_argument("--refresh-universe", action="store_true", help="refresh catalog and constituent caches")
