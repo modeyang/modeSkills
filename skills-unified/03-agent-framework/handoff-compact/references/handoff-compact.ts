@@ -7,7 +7,8 @@
 //    （slash 命令无法自己触发 /compact）。所以 command 只负责发指令 + 挂旗，
 //    agent_settled（真正 idle）时再校验并压缩，避免在一轮中途压。
 // 2. 压缩前记忆检查点门禁（借鉴 Hermes memory_manager.py on_pre_compress 协议）：
-//    未确认交接文件真实落盘、非空且五段齐全，禁止触发压缩，防止丢失未决事项与实测事实。
+//    未收到本轮 HANDOFF_READY 回执，或未确认交接文件真实落盘、非空、带显式摘要标记且五段齐全，
+//    一律禁止触发压缩（且不回退使用当日已有文件），防止丢失未决事项与实测事实。
 // 3. 显式非散文摘要标记 + 不写半截防护（借鉴 Hermes compression_marker.py 与
 //    context_compressor.py）：使用 HTML 注释 + 固定前缀引用块标明「非原始记录」，
 //    避免后续会话把摘要误当原始对话/工具输出，同时避免裸 `...[truncated]` 散文标记被模型
@@ -50,9 +51,7 @@ export type HandoffValidationResult = {
 type State = {
   focus: string | null;
   warned: boolean;
-  expectedFile: string | null;
   readyPath: string | null;
-  sawAssistantMessage: boolean;
   truncatedReply: boolean;
 };
 
@@ -67,9 +66,7 @@ function getState(): State {
     s = {
       focus: null,
       warned: false,
-      expectedFile: null,
       readyPath: null,
-      sawAssistantMessage: false,
       truncatedReply: false,
     };
     g[globalKey] = s;
@@ -79,9 +76,7 @@ function getState(): State {
 
 function clearPendingHandoff(state: State): void {
   state.focus = null;
-  state.expectedFile = null;
   state.readyPath = null;
-  state.sawAssistantMessage = false;
   state.truncatedReply = false;
 }
 
@@ -193,6 +188,11 @@ export function validateHandoffContent(content: string): HandoffValidationResult
   const truncated = hasUnclosedFence || hasTruncationLeak;
 
   const reasons: string[] = [];
+  if (!hasSummaryMarker) {
+    reasons.push(
+      `缺少显式非原始记录标记（需包含 ${SUMMARY_MARKER_COMMENT} 或 ${SUMMARY_MARKER_CALLOUT}）`,
+    );
+  }
   if (missingSections.length > 0) {
     reasons.push(`缺少必填段落：${missingSections.join("、")}`);
   }
@@ -316,9 +316,7 @@ export default function (pi: any) {
       const file = `${handoffDir()}/handoff-${today()}.md`;
 
       state.focus = focus || DEFAULT_FOCUS;
-      state.expectedFile = file;
       state.readyPath = null;
-      state.sawAssistantMessage = false;
       state.truncatedReply = false;
 
       ctx.sendUserMessage(
@@ -331,7 +329,7 @@ export default function (pi: any) {
           "固定五段，只写接手要用的事实、不写过程（每段必须有内容，确实无内容写「无」）：",
           REQUIRED_SECTIONS.join(" / "),
           "引用事实必须附来源（文件路径 / commit / 实测数字 / 时间）；已有产物用路径或 URL 引用，不复制正文；严禁写入密钥。",
-          "写完后先自检文件存在、非空且五段齐全；若写入失败、缺段或被截断，禁止回复 HANDOFF_READY，先补写完整。",
+          "写完后先自检文件存在、非空、含显式非原始记录标记且五段齐全；若写入失败、缺标记、缺段或被截断，禁止回复 HANDOFF_READY，先补写完整。",
           "确认完整后再只回复一行：HANDOFF_READY " + file,
           `压缩时要重点保留：${state.focus}`,
         ].join("\n"),
@@ -346,7 +344,6 @@ export default function (pi: any) {
     const msg = event?.message;
     if (msg?.role !== "assistant") return;
 
-    state.sawAssistantMessage = true;
     if (msg?.stopReason === "length" || msg?.finishReason === "length") {
       state.truncatedReply = true;
       return;
@@ -412,9 +409,7 @@ export default function (pi: any) {
 
     const pending = {
       focus: state.focus,
-      expectedFile: state.expectedFile,
       readyPath: state.readyPath,
-      sawAssistantMessage: state.sawAssistantMessage,
       truncatedReply: state.truncatedReply,
     };
     clearPendingHandoff(state);
@@ -431,15 +426,15 @@ export default function (pi: any) {
       return;
     }
 
-    if (pending.sawAssistantMessage && !pending.readyPath) {
+    if (!pending.readyPath) {
       ctx.ui.notify(
-        "未检测到 HANDOFF_READY <path> 回执，已取消压缩。请确认交接文件已落盘完整后重新执行 /handoff-compact。",
+        "未收到 HANDOFF_READY <path> 回执，已取消压缩（不会回退校验已有交接文件）。请确认交接文件已落盘完整并回复 HANDOFF_READY <path> 后重新执行 /handoff-compact。",
         "warning",
       );
       return;
     }
 
-    const targetPath = pending.readyPath ?? pending.expectedFile ?? "";
+    const targetPath = pending.readyPath;
     const validation = await validateHandoffFile(targetPath);
     if (!validation.ok) {
       ctx.ui.notify(

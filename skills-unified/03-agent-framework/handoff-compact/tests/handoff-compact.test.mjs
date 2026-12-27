@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import registerExtension, {
@@ -259,23 +259,39 @@ describe("handoff-compact pure validation", () => {
     assert.equal(res.missingSections.length, 4);
   });
 
-  it("accepts valid five-section file without explicit marker (backward compatible)", async () => {
+  it("rejects valid five-section file without explicit summary marker", async () => {
     const plainFile = join(tempDir, "valid-plain.md");
     await writeFile(plainFile, VALID_PLAIN_HANDOFF, "utf8");
     const res = await validateHandoffFile(plainFile);
-    assert.equal(res.ok, true);
+    assert.equal(res.ok, false);
     assert.equal(res.hasSummaryMarker, false);
     assert.deepEqual(res.missingSections, []);
     assert.deepEqual(res.emptySections, []);
+    assert.ok(
+      res.reasons.some((r) => r.includes("标记")),
+      `expected missing-marker reason, got: ${JSON.stringify(res.reasons)}`,
+    );
   });
 
-  it("accepts valid five-section file with explicit summary marker", async () => {
+  it("accepts valid five-section file with explicit summary marker (both, comment-only, or callout-only)", async () => {
     const markedFile = join(tempDir, "valid-marked.md");
     await writeFile(markedFile, VALID_MARKED_HANDOFF, "utf8");
     const res = await validateHandoffFile(markedFile);
     assert.equal(res.ok, true);
     assert.equal(res.hasSummaryMarker, true);
     assert.deepEqual(res.reasons, []);
+
+    const commentOnlyRes = validateHandoffContent(
+      `${SUMMARY_MARKER_COMMENT}\n\n${VALID_PLAIN_HANDOFF}`,
+    );
+    assert.equal(commentOnlyRes.ok, true);
+    assert.equal(commentOnlyRes.hasSummaryMarker, true);
+
+    const calloutOnlyRes = validateHandoffContent(
+      `${SUMMARY_MARKER_CALLOUT} 交接摘要\n\n${VALID_PLAIN_HANDOFF}`,
+    );
+    assert.equal(calloutOnlyRes.ok, true);
+    assert.equal(calloutOnlyRes.hasSummaryMarker, true);
   });
 });
 
@@ -395,15 +411,15 @@ describe("handoff-compact Pi extension checkpoint gate", () => {
     );
   });
 
-  it("compacts normally when HANDOFF_READY points to a valid five-section file (plain or marked)", async () => {
+  it("does NOT compact when HANDOFF_READY points to a five-section file missing explicit summary marker", async () => {
     delete globalThis.__piHandoffCompactState;
     const harness = createMockPi();
     registerExtension(harness.pi);
     const { ctx, notifications, compactCalls } = createMockCtx();
 
-    // Plain five-section file
-    const plainFile = join(tempDir, "valid-plain-ext.md");
+    const plainFile = join(tempDir, "unmarked-five-section.md");
     await writeFile(plainFile, VALID_PLAIN_HANDOFF, "utf8");
+
     await harness.runCommand("handoff-compact", "保留 PR #220 证据", ctx);
     await harness.emit(
       "message_end",
@@ -412,17 +428,41 @@ describe("handoff-compact Pi extension checkpoint gate", () => {
     );
     await harness.emit("agent_settled", { aborted: false }, ctx);
 
+    assert.equal(compactCalls.length, 0);
+    assert.ok(
+      notifications.some((n) => n.level === "warning" && n.message.includes("标记")),
+      `expected missing-marker warning, got: ${JSON.stringify(notifications)}`,
+    );
+  });
+
+  it("compacts normally when HANDOFF_READY points to a valid five-section file with explicit summary marker", async () => {
+    delete globalThis.__piHandoffCompactState;
+    const harness = createMockPi();
+    registerExtension(harness.pi);
+    const { ctx, notifications, compactCalls } = createMockCtx();
+
+    // Marked five-section file with custom focus
+    const markedFile1 = join(tempDir, "valid-marked-ext-1.md");
+    await writeFile(markedFile1, VALID_MARKED_HANDOFF, "utf8");
+    await harness.runCommand("handoff-compact", "保留 PR #220 证据", ctx);
+    await harness.emit(
+      "message_end",
+      { message: { role: "assistant", content: `HANDOFF_READY ${markedFile1}` } },
+      ctx,
+    );
+    await harness.emit("agent_settled", { aborted: false }, ctx);
+
     assert.equal(compactCalls.length, 1);
     assert.equal(compactCalls[0].customInstructions, "保留 PR #220 证据");
     assert.ok(notifications.some((n) => n.level === "info"));
 
-    // Marked five-section file
-    const markedFile = join(tempDir, "valid-marked-ext.md");
-    await writeFile(markedFile, VALID_MARKED_HANDOFF, "utf8");
+    // Marked five-section file with default focus
+    const markedFile2 = join(tempDir, "valid-marked-ext-2.md");
+    await writeFile(markedFile2, VALID_MARKED_HANDOFF, "utf8");
     await harness.runCommand("handoff-compact", "", ctx);
     await harness.emit(
       "message_end",
-      { message: { role: "assistant", content: `HANDOFF_READY ${markedFile}` } },
+      { message: { role: "assistant", content: `HANDOFF_READY ${markedFile2}` } },
       ctx,
     );
     await harness.emit("agent_settled", { aborted: false }, ctx);
@@ -454,16 +494,37 @@ describe("handoff-compact Pi extension checkpoint gate", () => {
     assert.equal(notifications.length, 0);
   });
 
-  it("falls back to validating expectedFile if host settles without emitting message_end", async () => {
+  it("does NOT compact when settled without HANDOFF_READY even if a valid handoff file already exists at expected path", async () => {
     delete globalThis.__piHandoffCompactState;
     const harness = createMockPi();
     registerExtension(harness.pi);
-    const { ctx, notifications, compactCalls } = createMockCtx();
+    const { ctx, sentMessages, notifications, compactCalls } = createMockCtx();
 
-    await harness.runCommand("handoff-compact", "无 message_end 回退", ctx);
-    // expectedFile does not exist yet -> must not compact
+    await harness.runCommand("handoff-compact", "无回执不得回退旧文件", ctx);
+    assert.equal(sentMessages.length, 1);
+
+    const pathMatch = sentMessages[0].match(/把本次会话写成交接文件：([^\n]+)/);
+    assert.ok(pathMatch, "expected handoff path in command prompt");
+    const expectedPath = pathMatch[1].trim();
+    assert.ok(
+      expectedPath.startsWith(tempDir),
+      `expected path inside tempDir (${tempDir}), got: ${expectedPath}`,
+    );
+
+    // Pre-populate a valid today's handoff file at expectedPath
+    await mkdir(dirname(expectedPath), { recursive: true });
+    await writeFile(expectedPath, VALID_MARKED_HANDOFF, "utf8");
+    const preCheck = await validateHandoffFile(expectedPath);
+    assert.equal(preCheck.ok, true);
+
+    // Settle with NO message_end / NO HANDOFF_READY receipt -> must NOT compact
     await harness.emit("agent_settled", { aborted: false }, ctx);
     assert.equal(compactCalls.length, 0);
-    assert.ok(notifications.some((n) => n.level === "warning"));
+    assert.ok(
+      notifications.some(
+        (n) => n.level === "warning" && n.message.includes("HANDOFF_READY"),
+      ),
+      `expected missing-receipt warning, got: ${JSON.stringify(notifications)}`,
+    );
   });
 });
