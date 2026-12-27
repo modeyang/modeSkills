@@ -35,14 +35,18 @@ from runtime_calendar import (
     ensure_private_dir,
     resolve_runtime_dir,
 )
+from runtime_feishu_deliver import scan_privacy
 
 DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
+_SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})")
 MAX_SAMPLE_DRIFT = 0.05
 
 PRIVATE_FORBIDDEN_KEYS = frozenset({
     "account", "account_id", "positions", "holdings", "quantity", "cost",
     "market_value", "pnl", "profit", "liability", "broker", "cash",
     "position_id", "hold_rate", "hold_profit", "rzrqFundKey", "fund_key",
+    "t1_cost", "t1_cost_est_pnl", "t1_cost_est_pnl_pct",
+    "available_cash", "total_asset", "total_assets",
 })
 
 BREADTH_ALLOWLIST = (
@@ -54,12 +58,19 @@ INDEX_ALLOWLIST = (
     "code", "name", "last", "prev", "open", "high", "low", "change_pct", "turnover_yuan",
 )
 POOL_ALLOWLIST = (
+    "caliber",
     "limit_up_count", "limit_down_count", "limit_break_count", "break_rate",
     "boards", "max_board",
+    "promotion_1to2_rate", "promotion_1to2_status",
+    "promotion_2plus_rate", "promotion_2plus_status",
+    "yesterday_limit_up_median_pct", "yesterday_limit_up_matched_count", "yesterday_limit_up_prev_total",
 )
 FLAG_ALLOWLIST = (
-    "red_breadth_hit", "red_break_hit", "any_red_light_hit",
+    "red_breadth_hit", "red_relay_hit", "red_break_hit", "break_rate_gt_35",
+    "any_red_light_hit", "market_light",
+    "promotion_2plus_provisional",
     "promotion_2plus_status", "promotion_2plus_rate",
+    "promotion_1to2_status", "promotion_1to2_rate",
 )
 DELTA_BREADTH_FIELDS = (
     "up", "down", "flat", "median_pct", "ge_plus_5", "le_minus_5",
@@ -132,13 +143,17 @@ def _clean_sectors(sectors: Any) -> dict[str, Any] | None:
     }
     if _is_finite_num(sectors.get("mainline_breadth_ratio")):
         out["mainline_breadth_ratio"] = float(sectors["mainline_breadth_ratio"])
+    if isinstance(sectors.get("mainline_breadth_status"), str) and sectors["mainline_breadth_status"]:
+        out["mainline_breadth_status"] = sectors["mainline_breadth_status"]
     if isinstance(sectors.get("mainline_name"), str) and sectors["mainline_name"]:
         out["mainline_name"] = sectors["mainline_name"]
+    if isinstance(sectors.get("mainline_code"), str) and sectors["mainline_code"]:
+        out["mainline_code"] = sectors["mainline_code"]
     rot = sectors.get("rotation")
     if isinstance(rot, dict):
         out["rotation"] = {
             k: rot.get(k)
-            for k in ("snapshot_id", "collection_state", "strengthening", "weakening")
+            for k in ("snapshot_id", "collection_state", "date_alignment", "strengthening", "weakening")
             if k in rot
         }
     return out
@@ -153,6 +168,9 @@ def sanitize_observation(raw: dict[str, Any], *, reject_private: bool = True) ->
         bad_key = _find_forbidden_key(raw)
         if bad_key is not None:
             raise ValueError(f"private field forbidden in public state chain: {bad_key}")
+        privacy_hits = scan_privacy(raw)
+        if privacy_hits:
+            raise ValueError(f"private content forbidden in public state chain: {','.join(privacy_hits[:4])}")
 
     trade_date = raw.get("trade_date")
     if not isinstance(trade_date, str):
@@ -214,6 +232,8 @@ def sanitize_observation(raw: dict[str, Any], *, reject_private: bool = True) ->
                     for bk, bv in val.items()
                     if isinstance(bv, int) and not isinstance(bv, bool)
                 }
+            elif key in ("caliber", "promotion_1to2_status", "promotion_2plus_status") and isinstance(val, str):
+                pools[key] = val
             elif val is None or _is_finite_num(val):
                 pools[key] = val
 
@@ -369,12 +389,50 @@ def compute_delta(
     }
 
 
+def _slot_to_minutes(slot: Any) -> int | None:
+    if not isinstance(slot, str):
+        return None
+    s = slot.strip().lower()
+    if s == "close":
+        return 15 * 60
+    m = _SLOT_TIME_RE.match(s)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour * 60 + minute
+    return None
+
+
+def _is_close_or_late_record(rec: dict[str, Any]) -> bool:
+    if str(rec.get("mode") or "").strip().lower() == "close":
+        return True
+    mins = _slot_to_minutes(rec.get("slot"))
+    return mins is not None and mins >= 14 * 60 + 40
+
+
+def _is_effective_red_light(flags: dict[str, Any] | None) -> bool:
+    if not isinstance(flags, dict):
+        return False
+    return bool(
+        flags.get("red_breadth_hit")
+        or flags.get("red_relay_hit")
+        or (
+            flags.get("any_red_light_hit")
+            and not (
+                flags.get("red_break_hit")
+                and not flags.get("red_breadth_hit")
+                and not flags.get("red_relay_hit")
+            )
+        )
+    )
+
+
 def _select_day_close_record(records: list[dict[str, Any]]) -> dict[str, Any] | None:
     usable = [r for r in records if r.get("usable_as_baseline") is True]
     if not usable:
         return None
-    close_records = [r for r in usable if r.get("mode") == "close" or str(r.get("slot", "")) >= "14:40"]
-    return close_records[-1] if close_records else usable[-1]
+    close_records = [r for r in usable if _is_close_or_late_record(r)]
+    return close_records[-1] if close_records else None
 
 
 def evaluate_rolling_green_light(
@@ -425,9 +483,15 @@ def evaluate_rolling_green_light(
             "window_dates": dates,
         }
 
-    # Check mainline 3-day breadth & objective no-red-light condition.
+    # Unified SOUL.md green-light rule:
+    #   1) No red lights across the 3-day window
+    #   2) Consecutive 2 trading days median_pct > +0.5%
+    #   3) Volume expansion (latest day turnover_yuan > both prior 2 days)
+    #   4) Mainline industry single-day breadth > 60% for all 3 consecutive days
+    # Any missing or `unverified` input -> return `unverified` (never fabricate green light).
     evidence: list[dict[str, Any]] = []
     missing_mainline: list[str] = []
+    missing_breadth_or_volume: list[str] = []
     all_no_red = True
     all_mainline_strong = True
 
@@ -438,41 +502,90 @@ def evaluate_rolling_green_light(
         breadth = rec.get("breadth") or {}
         sectors = rec.get("sectors") or {}
         mainline_ratio = sectors.get("mainline_breadth_ratio")
-        any_red = bool(flags.get("red_breadth_hit") or flags.get("red_break_hit"))
+        mainline_status = sectors.get("mainline_breadth_status")
+        median_pct = breadth.get("median_pct")
+        turnover_yuan = breadth.get("turnover_yuan")
+
+        any_red = _is_effective_red_light(flags)
         if any_red:
             all_no_red = False
-        if not _is_finite_num(mainline_ratio):
+        if mainline_status == "unverified" or not _is_finite_num(mainline_ratio):
             missing_mainline.append(day)
-        elif float(mainline_ratio) < 0.55:
+        elif float(mainline_ratio) <= 0.60:
             all_mainline_strong = False
+        if not _is_finite_num(median_pct) or not _is_finite_num(turnover_yuan):
+            missing_breadth_or_volume.append(day)
+
         evidence.append({
             "trade_date": day,
             "slot": rec.get("slot"),
             "mode": rec.get("mode"),
-            "median_pct": breadth.get("median_pct"),
+            "median_pct": median_pct,
             "down_ratio": breadth.get("down_ratio"),
+            "turnover_yuan": turnover_yuan,
             "any_red_light_hit": any_red,
             "mainline_name": sectors.get("mainline_name"),
+            "mainline_breadth_status": mainline_status or ("verified" if _is_finite_num(mainline_ratio) else "unverified"),
             "mainline_breadth_ratio": mainline_ratio,
         })
 
     if missing_mainline:
         return {
             "green_light_status": "unverified",
-            "reason": f"missing_mainline_3d_breadth: {','.join(missing_mainline)}",
+            "reason": f"missing_or_unverified_mainline_3d_breadth: {','.join(missing_mainline)}",
             "days_found": len(valid_days),
             "required_days": window_days,
             "window_dates": dates,
             "evidence": evidence,
         }
 
-    status = "hit" if (all_no_red and all_mainline_strong) else "not_hit"
+    if missing_breadth_or_volume:
+        return {
+            "green_light_status": "unverified",
+            "reason": f"missing_median_or_turnover: {','.join(missing_breadth_or_volume)}",
+            "days_found": len(valid_days),
+            "required_days": window_days,
+            "window_dates": dates,
+            "evidence": evidence,
+        }
+
+    recent2_medians_ok = all(float(ev["median_pct"]) > 0.5 for ev in evidence[-2:])
+    turnovers = [float(ev["turnover_yuan"]) for ev in evidence]
+    if len(turnovers) >= 3:
+        volume_expanded = (turnovers[-1] > turnovers[-2]) and (turnovers[-1] > turnovers[-3])
+    elif len(turnovers) == 2:
+        volume_expanded = turnovers[-1] > turnovers[-2]
+    else:
+        volume_expanded = False
+    mainline_names = [ev.get("mainline_name") for ev in evidence]
+    non_empty_mainlines = [n for n in mainline_names if isinstance(n, str) and n]
+    same_mainline_continuity = len(set(non_empty_mainlines)) == 1 if len(non_empty_mainlines) == len(evidence) else False
+
+    status = "hit" if (all_no_red and recent2_medians_ok and volume_expanded and all_mainline_strong) else "not_hit"
+    failed_conditions: list[str] = []
+    if not all_no_red:
+        failed_conditions.append("red_light_present_in_window")
+    if not recent2_medians_ok:
+        failed_conditions.append("consecutive_2d_median_not_gt_0.5pct")
+    if not volume_expanded:
+        failed_conditions.append("volume_not_expanded")
+    if not all_mainline_strong:
+        failed_conditions.append("mainline_3d_breadth_not_gt_60pct")
+
     return {
         "green_light_status": status,
-        "reason": None if status == "hit" else "conditions_not_met",
+        "reason": None if status == "hit" else ",".join(failed_conditions),
         "days_found": len(valid_days),
         "required_days": window_days,
         "window_dates": dates,
+        "checks": {
+            "all_no_red": all_no_red,
+            "consecutive_2d_median_gt_0_5pct": recent2_medians_ok,
+            "volume_expanded": volume_expanded,
+            "mainline_3d_breadth_gt_60pct": all_mainline_strong,
+            "mainline_names": mainline_names,
+            "same_mainline_continuity": same_mainline_continuity,
+        },
         "evidence": evidence,
     }
 
@@ -498,11 +611,18 @@ def append_observation(
         atomic_write_text(day_path, content)
         rolling = evaluate_rolling_green_light(directory, as_of_date=clean["trade_date"])
 
+    any_red_today = _is_effective_red_light(clean.get("flags"))
+    market_light = (
+        "red"
+        if any_red_today
+        else ("green" if rolling.get("green_light_status") == "hit" else "yellow")
+    )
     return {
         "trade_date": clean["trade_date"],
         "slot": clean["slot"],
         "mode": clean["mode"],
         "usable_as_baseline": clean["usable_as_baseline"],
+        "market_light": market_light,
         "records_today": len(updated_records),
         "state_file": str(day_path),
         "delta": delta_result["delta"],

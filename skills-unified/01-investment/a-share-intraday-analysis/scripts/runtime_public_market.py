@@ -25,24 +25,41 @@ import statistics
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
+
+from runtime_calendar import (
+    atomic_write_text,
+    check_trading_day,
+    resolve_runtime_dir,
+)
+from runtime_duckdb_lock import run_hithink_command
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 CLI = "hithink-finance"
 DEFAULT_HITHINK_TIMEOUT = 18.0
 DEFAULT_HTTP_TIMEOUT = 6.0
-DEFAULT_SECTOR_HEATMAP_TIMEOUT = 4.0
+DEFAULT_SECTOR_HEATMAP_TIMEOUT = 8.0
+DEFAULT_SECTOR_ROTATION_TIMEOUT = 15.0
 DEFAULT_SECTOR_HEATMAP_URL = "http://127.0.0.1:18975"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 UA_HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Referer": "https://quote.eastmoney.com/",
 }
+ST_OR_NEW_NAME_RE = re.compile(
+    r"^(?:(?:XD|XR|DR)\s*)?(?:\*?\s*ST|S\*?\s*ST|退市|[NC]\s*(?=[\u4e00-\u9fff]))|退(?:\s*-[UW]+)?$",
+    re.IGNORECASE,
+)
+MIN_SECTOR_BREADTH_COVERAGE = 0.80
+FINAL_RELAY_SLOT_MINUTES = 14 * 60 + 40
+PRE_MARKET_CUTOFF_MINUTES = 9 * 60 + 30
 
 # Fixed 6 core A-share indices with explicit Chinese names (hithink index snapshot omits name).
 CORE_INDICES: tuple[tuple[str, str, str], ...] = (
@@ -55,7 +72,6 @@ CORE_INDICES: tuple[tuple[str, str, str], ...] = (
 )
 INDEX_NAME_BY_CODE = {code: name for code, name, _ in CORE_INDICES}
 INDEX_CODE_BY_TX = {tx: code for code, _, tx in CORE_INDICES}
-INDEX_ORDER = {code: idx for idx, (code, _, _) in enumerate(CORE_INDICES)}
 _TX_MARKET_TO_SUFFIX = {"1": "SH", "51": "SZ", "62": "BJ"}
 
 MAX_HITHINK_BREADTH_PAGES = 20
@@ -136,13 +152,101 @@ def compute_breadth_stats(
     }
 
 
+def is_st_or_new_name(name: Any) -> bool:
+    """Unified reproducible ST / delisting / newly-listed predicate by NFKC-normalized stock name.
+
+    Matches (case-insensitive after NFKC normalization for full-width ASCII):
+      * Optional XD/XR/DR prefix + ST / *ST / SST / S*ST / 退市
+      * Leading `N` or `C` immediately followed by a CJK character (avoids `TCL科技`, keeps `S佳通` excluded)
+      * Trailing `退` (optionally followed by `-U`/`-W`)
+    """
+    if not isinstance(name, str):
+        return False
+    cleaned = unicodedata.normalize("NFKC", name).strip()
+    if not cleaned:
+        return False
+    return bool(ST_OR_NEW_NAME_RE.search(cleaned))
+
+
+def _is_pool_row_st_or_new(row: dict[str, Any], *, has_flags: bool) -> bool:
+    if has_flags and (bool(row.get("is_st")) or bool(row.get("is_new"))):
+        return True
+    return is_st_or_new_name(row.get("name"))
+
+
+def _infer_thscode(raw_code: Any) -> str | None:
+    if not isinstance(raw_code, str):
+        return None
+    text = raw_code.strip().upper()
+    if not text:
+        return None
+    if "." in text:
+        base, suffix = text.split(".", 1)
+        if len(base) == 6 and base.isdigit() and suffix in ("SH", "SZ", "BJ"):
+            return f"{base}.{suffix}"
+        return text
+    if len(text) == 8 and text[:2] in ("SH", "SZ", "BJ") and text[2:].isdigit():
+        return f"{text[2:]}.{text[:2]}"
+    if len(text) == 6 and text.isdigit():
+        if text.startswith(("4", "8", "92")):
+            return f"{text}.BJ"
+        if text.startswith(("6", "90")):
+            return f"{text}.SH"
+        return f"{text}.SZ"
+    return None
+
+
+def _parse_slot_minutes(slot: str | None) -> int | None:
+    if not isinstance(slot, str):
+        return None
+    cleaned = slot.strip().lower()
+    if cleaned == "close":
+        return 15 * 60
+    match = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?$", cleaned)
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour * 60 + minute
+    if len(cleaned) == 4 and cleaned.isdigit():
+        hour, minute = int(cleaned[:2]), int(cleaned[2:])
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour * 60 + minute
+    return None
+
+
+def is_provisional_relay_slot(mode: str, slot: str | None) -> bool:
+    """Return True when slot is before 14:40 intraday (promotion_2plus is provisional only)."""
+    if str(mode or "").strip().lower() == "close":
+        return False
+    if isinstance(slot, str) and slot.strip().lower() in ("14:40", "15:00", "close"):
+        return False
+    mins = _parse_slot_minutes(slot)
+    if mins is None:
+        return True
+    return mins < FINAL_RELAY_SLOT_MINUTES
+
+
+def _is_pre_market_slot(mode: str, slot: str | None) -> bool:
+    if str(mode or "").strip().lower() == "close":
+        return False
+    mins = _parse_slot_minutes(slot)
+    if mins is None:
+        return False
+    return mins < PRE_MARKET_CUTOFF_MINUTES
+
+
+def _date_to_shanghai_ms(trade_date: str) -> int:
+    day = dt.date.fromisoformat(trade_date)
+    stamp = dt.datetime(day.year, day.month, day.day, 0, 0, tzinfo=SHANGHAI)
+    return int(stamp.timestamp() * 1000)
+
+
+def pools_cache_path(trade_date: str, runtime_dir: str | Path | None = None) -> Path:
+    return resolve_runtime_dir(runtime_dir) / f"pools_{trade_date}.json"
+
+
 def _default_hithink_call(args: list[str], timeout: float = DEFAULT_HITHINK_TIMEOUT) -> dict[str, Any]:
-    completed = subprocess.run(
-        [CLI, *args, "--format", "json"],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    completed = run_hithink_command(args, cli=CLI, timeout=timeout)
     for stream in (completed.stdout, completed.stderr):
         if not stream:
             continue
@@ -185,6 +289,7 @@ def _fetch_hithink_breadth(
     *,
     page_size: int = 6000,
     timeout: float = DEFAULT_HITHINK_TIMEOUT,
+    pct_out: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any] | None, int | None, bool]:
     """Fetch full A-share snapshot from hithink with offset pagination & returned vs total check."""
     by_code: dict[str, dict[str, Any]] = {}
@@ -216,7 +321,7 @@ def _fetch_hithink_breadth(
         offset += len(batch)
         if reported_total is not None and len(ordered_rows) >= reported_total:
             break
-        if added == 0 or len(batch) < min(page_size, 1):
+        if added == 0:
             break
         # If upstream returned fewer rows than requested and total is reached or unknown, stop.
         if reported_total is None and len(batch) < page_size:
@@ -235,6 +340,12 @@ def _fetch_hithink_breadth(
         (row.get("price_change_ratio_pct"), row.get("turnover"))
         for row in ordered_rows
     ]
+    if pct_out is not None:
+        for row in ordered_rows:
+            code = _infer_thscode(row.get("thscode") or row.get("ticker"))
+            pct = parse_finite_float(row.get("price_change_ratio_pct"))
+            if code and pct is not None:
+                pct_out[code] = pct
     stats = compute_breadth_stats(pairs, raw_count=len(ordered_rows))
     stats["total"] = reported_total if reported_total is not None else len(ordered_rows)
     stats["returned"] = len(ordered_rows)
@@ -248,7 +359,7 @@ def _fetch_eastmoney_breadth(
     *,
     timeout: float = DEFAULT_HTTP_TIMEOUT,
     sleep_fn: Callable[[float], None] = time.sleep,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, dict[str, float]]:
     """Second leg: Eastmoney clist full-A pagination with code deduplication."""
     for attempt in range(2):
         by_code: dict[str, dict[str, Any]] = {}
@@ -281,19 +392,25 @@ def _fetch_eastmoney_breadth(
                 if sleep_fn:
                     sleep_fn(0.2)
             if not ordered_rows:
-                return None
+                return None, {}
             pairs = [(row.get("f3"), row.get("f6")) for row in ordered_rows]
+            pct_by_code: dict[str, float] = {}
+            for row in ordered_rows:
+                code = _infer_thscode(row.get("f12"))
+                pct = parse_finite_float(row.get("f3"))
+                if code and pct is not None:
+                    pct_by_code[code] = pct
             stats = compute_breadth_stats(pairs, raw_count=len(ordered_rows))
             stats["total"] = reported_total if reported_total is not None else len(ordered_rows)
             stats["returned"] = len(ordered_rows)
             stats["truncated"] = reported_total is not None and len(ordered_rows) < reported_total
-            return stats
+            return stats, pct_by_code
         except Exception as exc:
             if attempt == 1:
-                gaps.append(f"东财宽度备源失败(2次): {str(exc)[:120]}")
+                gaps.append(f"东财宽度备源失败(2次): {_sanitize_gap_text(exc, max_len=120)}")
             elif sleep_fn:
                 sleep_fn(0.5)
-    return None
+    return None, {}
 
 
 def _fetch_tencent_breadth(
@@ -302,7 +419,7 @@ def _fetch_tencent_breadth(
     *,
     timeout: float = DEFAULT_HTTP_TIMEOUT,
     sleep_fn: Callable[[float], None] = time.sleep,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, dict[str, float]]:
     """Third leg: Tencent aStock rank list with dynamic pagination and code deduplication."""
     by_code: dict[str, dict[str, Any]] = {}
     ordered_rows: list[dict[str, Any]] = []
@@ -337,23 +454,27 @@ def _fetch_tencent_breadth(
             if sleep_fn:
                 sleep_fn(0.1)
     except Exception as exc:
-        gaps.append(f"腾讯rank宽度备源失败: {str(exc)[:120]}（已去重取得{len(ordered_rows)}条）")
+        gaps.append(f"腾讯rank宽度备源失败: {_sanitize_gap_text(exc, max_len=120)}（已去重取得{len(ordered_rows)}条）")
 
     if not ordered_rows:
-        return None
+        return None, {}
 
     pairs: list[tuple[float | None, float | None]] = []
+    pct_by_code: dict[str, float] = {}
     for row in ordered_rows:
         pct = parse_finite_float(row.get("zdf"))
         amt_wan = parse_finite_float(row.get("turnover"))
         amt_yuan = amt_wan * 10000.0 if amt_wan is not None else None
         pairs.append((pct, amt_yuan))
+        code = _infer_thscode(row.get("code") or row.get("symbol") or row.get("stock_code"))
+        if code and pct is not None:
+            pct_by_code[code] = pct
 
     stats = compute_breadth_stats(pairs, raw_count=len(ordered_rows))
     stats["total"] = reported_total if reported_total is not None else len(ordered_rows)
     stats["returned"] = len(ordered_rows)
     stats["truncated"] = reported_total is not None and len(ordered_rows) < reported_total
-    return stats
+    return stats, pct_by_code
 
 
 def collect_breadth_leg(
@@ -367,7 +488,10 @@ def collect_breadth_leg(
     """Run 3-leg breadth failover: hithink -> Eastmoney -> Tencent."""
     gaps: list[str] = []
     try:
-        stats, _, _ = _fetch_hithink_breadth(hithink_call, gaps, timeout=hithink_timeout)
+        pct_by_code: dict[str, float] = {}
+        stats, _, _ = _fetch_hithink_breadth(
+            hithink_call, gaps, timeout=hithink_timeout, pct_out=pct_by_code
+        )
         if stats and stats["valid_count"] > 0:
             return {
                 "source": "hithink-finance",
@@ -375,20 +499,23 @@ def collect_breadth_leg(
                 "degraded": bool(stats.get("truncated")),
                 "breadth": stats,
                 "gaps": gaps,
+                "_pct_by_code": pct_by_code,
             }
         gaps.append("hithink全市场快照返回空有效样本")
     except Exception as exc:
-        gaps.append(f"hithink全市场快照失败: {str(exc)[:120]}")
+        gaps.append(f"hithink全市场快照失败: {_sanitize_gap_text(exc, max_len=120)}")
 
-    em_stats = _fetch_eastmoney_breadth(http_get, gaps, timeout=http_timeout, sleep_fn=sleep_fn)
+    em_stats, em_pct = _fetch_eastmoney_breadth(http_get, gaps, timeout=http_timeout, sleep_fn=sleep_fn)
     best_stats = em_stats
+    best_pct = em_pct
     best_source = "eastmoney_clist"
     best_scope = "东财全A含ST（与ex-ST口径不可直接对比）"
 
     if not em_stats or em_stats["valid_count"] < 4000:
-        tx_stats = _fetch_tencent_breadth(http_get, gaps, timeout=http_timeout, sleep_fn=sleep_fn)
+        tx_stats, tx_pct = _fetch_tencent_breadth(http_get, gaps, timeout=http_timeout, sleep_fn=sleep_fn)
         if tx_stats and (not best_stats or tx_stats["valid_count"] > best_stats["valid_count"]):
             best_stats = tx_stats
+            best_pct = tx_pct
             best_source = "tencent_rank"
             best_scope = "腾讯aStock榜单去重样本（非完整全A口径）"
 
@@ -403,6 +530,7 @@ def collect_breadth_leg(
             "degraded": True,
             "breadth": best_stats,
             "gaps": gaps,
+            "_pct_by_code": best_pct,
         }
 
     gaps.append("全市场宽度三腿全部不可用")
@@ -412,6 +540,7 @@ def collect_breadth_leg(
         "degraded": True,
         "breadth": None,
         "gaps": gaps,
+        "_pct_by_code": {},
     }
 
 
@@ -521,7 +650,7 @@ def collect_indices_leg(
                 }
         gaps.append("hithink指数返回空列表")
     except Exception as exc:
-        gaps.append(f"hithink指数失败: {str(exc)[:120]}")
+        gaps.append(f"hithink指数失败: {_sanitize_gap_text(exc, max_len=120)}")
 
     try:
         tx_codes = ",".join(tx for _, _, tx in CORE_INDICES)
@@ -540,7 +669,7 @@ def collect_indices_leg(
             }
         gaps.append("腾讯指数备源返回空列表")
     except Exception as exc:
-        gaps.append(f"腾讯指数备源失败: {str(exc)[:120]}")
+        gaps.append(f"腾讯指数备源失败: {_sanitize_gap_text(exc, max_len=120)}")
 
     return {
         "source": "unavailable",
@@ -556,6 +685,7 @@ def _fetch_hithink_pool(
     pool_subcommand: str,
     hithink_call: Callable[..., dict[str, Any]],
     *,
+    date_ms: int | None = None,
     timeout: float = DEFAULT_HITHINK_TIMEOUT,
 ) -> tuple[list[dict[str, Any]], int | None, bool]:
     """Paginate through special limit-up/limit-down/limit-break pool (--size 200 --page N)."""
@@ -565,10 +695,10 @@ def _fetch_hithink_pool(
     total_pages: int | None = None
 
     for page in range(1, MAX_POOL_PAGES + 1):
-        data = hithink_call(
-            ["special", pool_subcommand, "--size", "200", "--page", str(page)],
-            timeout=timeout,
-        )
+        cmd = ["special", pool_subcommand, "--size", "200", "--page", str(page)]
+        if date_ms is not None:
+            cmd.extend(["--date-ms", str(date_ms)])
+        data = hithink_call(cmd, timeout=timeout)
         items = data.get("item") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise RuntimeError(f"special {pool_subcommand} missing item list")
@@ -599,18 +729,224 @@ def _fetch_hithink_pool(
     return rows, reported_total, truncated
 
 
+def _normalize_pool_members(
+    rows: list[dict[str, Any]],
+    *,
+    has_flags: bool,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Filter ST/delisting/new stocks and return (ex_st_new_members, filtered_count, missing_name_count).
+
+    Fail-closed accounting: any row missing a non-empty `name` (when not already flagged ST/new)
+    is counted in `missing_name_count` so callers emit an explicit data_gap instead of silently passing.
+    """
+    kept: list[dict[str, Any]] = []
+    filtered = 0
+    missing_name_count = 0
+    for row in rows:
+        raw_name = row.get("name")
+        has_valid_name = isinstance(raw_name, str) and bool(unicodedata.normalize("NFKC", raw_name).strip())
+        if _is_pool_row_st_or_new(row, has_flags=has_flags):
+            filtered += 1
+            continue
+        if not has_valid_name:
+            missing_name_count += 1
+        code = _infer_thscode(row.get("thscode") or row.get("ticker")) or str(
+            row.get("thscode") or row.get("ticker") or ""
+        )
+        raw_cnt = row.get("continue_day_cnt")
+        cnt = raw_cnt if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt >= 1 else None
+        kept.append({
+            "thscode": code,
+            "name": str(raw_name or ""),
+            "continue_day_cnt": cnt,
+        })
+    return kept, filtered, missing_name_count
+
+
+def _load_cached_limit_up_pool(trade_date: str, runtime_dir: str | Path | None) -> list[dict[str, Any]] | None:
+    if runtime_dir is None:
+        return None
+    path = pools_cache_path(trade_date, runtime_dir=runtime_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("trade_date") != trade_date:
+        return None
+    members = data.get("ex_st_new_limit_up")
+    if isinstance(members, list):
+        return [m for m in members if isinstance(m, dict) and isinstance(m.get("thscode"), str)]
+    return None
+
+
+def _save_limit_up_pool_cache(
+    trade_date: str,
+    ex_members: list[dict[str, Any]],
+    *,
+    raw_count: int,
+    filtered_count: int,
+    runtime_dir: str | Path | None,
+) -> None:
+    if runtime_dir is None:
+        return
+    path = pools_cache_path(trade_date, runtime_dir=runtime_dir)
+    payload = {
+        "schema_version": 1,
+        "trade_date": trade_date,
+        "caliber": "ex_st_new",
+        "raw_count": raw_count,
+        "filtered_st_or_new": filtered_count,
+        "ex_st_new_count": len(ex_members),
+        "ex_st_new_limit_up": ex_members,
+    }
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def load_or_fetch_prev_limit_up_pool(
+    prev_trade_date: str,
+    *,
+    hithink_call: Callable[..., dict[str, Any]],
+    runtime_dir: str | Path | None = None,
+    timeout: float = DEFAULT_HITHINK_TIMEOUT,
+) -> tuple[list[dict[str, Any]] | None, str, str | None]:
+    """Load T-1 ex_st_new limit-up pool from cache or backfill via `--date-ms` (zero cold-start)."""
+    cached = _load_cached_limit_up_pool(prev_trade_date, runtime_dir=runtime_dir)
+    if cached is not None:
+        return cached, "cache", None
+    try:
+        date_ms = _date_to_shanghai_ms(prev_trade_date)
+        raw_rows, reported_total, truncated = _fetch_hithink_pool(
+            "limit-up-pool",
+            hithink_call,
+            date_ms=date_ms,
+            timeout=timeout,
+        )
+        ex_members, filtered_cnt, missing_names = _normalize_pool_members(raw_rows, has_flags=True)
+        if missing_names > 0:
+            return (
+                None,
+                "missing_name_gap",
+                f"T-1({prev_trade_date})涨停池存在{missing_names}条空名称记录(fail-closed拒作ST过滤基线)",
+            )
+        if not truncated:
+            _save_limit_up_pool_cache(
+                prev_trade_date,
+                ex_members,
+                raw_count=len(raw_rows),
+                filtered_count=filtered_cnt,
+                runtime_dir=runtime_dir,
+            )
+            return ex_members, "backfill_date_ms", None
+        return (
+            None,
+            "truncated",
+            f"T-1({prev_trade_date})涨停池回补截断: returned={len(raw_rows)} < total={reported_total}",
+        )
+    except Exception as exc:
+        return None, "failed", f"T-1({prev_trade_date})涨停池回补失败: {_sanitize_gap_text(exc, max_len=100)}"
+
+
+def compute_promotion_rates(
+    today_ex_lu: list[dict[str, Any]] | None,
+    prev_ex_lu: list[dict[str, Any]] | None,
+    *,
+    prev_trade_date: str | None = None,
+) -> dict[str, Any]:
+    """Compute exact ex_st_new 1->2 and 2+ promotion rates; zero denominator returns None + empty_prev_pool."""
+    if today_ex_lu is None or prev_ex_lu is None:
+        return {
+            "promotion_1to2_rate": None,
+            "promotion_1to2_status": "unverified",
+            "promotion_2plus_rate": None,
+            "promotion_2plus_status": "unverified",
+            "promotion_counts": {
+                "prev_trade_date": prev_trade_date,
+                "prev_1_count": None,
+                "today_1to2_count": None,
+                "prev_2plus_count": None,
+                "today_2plus_count": None,
+            },
+        }
+
+    today_codes = {m["thscode"] for m in today_ex_lu if m.get("thscode")}
+    prev_1_codes = {m["thscode"] for m in prev_ex_lu if m.get("thscode") and m.get("continue_day_cnt") == 1}
+    prev_2plus_codes = {
+        m["thscode"]
+        for m in prev_ex_lu
+        if m.get("thscode") and isinstance(m.get("continue_day_cnt"), int) and m["continue_day_cnt"] >= 2
+    }
+
+    hit_1to2 = len(today_codes & prev_1_codes)
+    hit_2plus = len(today_codes & prev_2plus_codes)
+
+    if len(prev_1_codes) == 0:
+        rate_1to2, status_1to2 = None, "empty_prev_pool"
+    else:
+        rate_1to2, status_1to2 = round(hit_1to2 / len(prev_1_codes), 6), "verified"
+
+    if len(prev_2plus_codes) == 0:
+        rate_2plus, status_2plus = None, "empty_prev_pool"
+    else:
+        rate_2plus, status_2plus = round(hit_2plus / len(prev_2plus_codes), 6), "verified"
+
+    return {
+        "promotion_1to2_rate": rate_1to2,
+        "promotion_1to2_status": status_1to2,
+        "promotion_2plus_rate": rate_2plus,
+        "promotion_2plus_status": status_2plus,
+        "promotion_counts": {
+            "prev_trade_date": prev_trade_date,
+            "prev_1_count": len(prev_1_codes),
+            "today_1to2_count": hit_1to2,
+            "prev_2plus_count": len(prev_2plus_codes),
+            "today_2plus_count": hit_2plus,
+        },
+    }
+
+
+def compute_yesterday_limit_up_median(
+    prev_ex_lu: list[dict[str, Any]] | None,
+    pct_by_code: dict[str, float],
+) -> dict[str, Any]:
+    """Compute today's median change_pct of T-1 ex_st_new limit-up stocks using zero extra network calls."""
+    if prev_ex_lu is None:
+        return {
+            "yesterday_limit_up_median_pct": None,
+            "yesterday_limit_up_matched_count": 0,
+            "yesterday_limit_up_prev_total": None,
+        }
+    prev_codes = [m["thscode"] for m in prev_ex_lu if m.get("thscode")]
+    matched_pcts = [
+        pct_by_code[code]
+        for code in prev_codes
+        if code in pct_by_code and parse_finite_float(pct_by_code[code]) is not None
+    ]
+    return {
+        "yesterday_limit_up_median_pct": round(statistics.median(matched_pcts), 4) if matched_pcts else None,
+        "yesterday_limit_up_matched_count": len(matched_pcts),
+        "yesterday_limit_up_prev_total": len(prev_codes),
+    }
+
+
 def collect_pools_leg(
     *,
     hithink_call: Callable[..., dict[str, Any]],
     hithink_timeout: float = DEFAULT_HITHINK_TIMEOUT,
+    trade_date: str | None = None,
+    prev_trade_date: str | None = None,
+    runtime_dir: str | Path | None = None,
+    persist_today_close_cache: bool = False,
 ) -> dict[str, Any]:
-    """Collect limit-up, limit-down, and limit-break pools and board height distribution."""
+    """Collect unified ex_st_new limit-up/down/break pools, board heights, and T-1 promotion metrics."""
     gaps: list[str] = []
     results: dict[str, list[dict[str, Any]] | None] = {
         "limit_up": None,
         "limit_down": None,
         "limit_break": None,
     }
+    truncated_flags: dict[str, bool] = {"limit_up": False, "limit_down": False, "limit_break": False}
     cmd_map = {
         "limit_up": "limit-up-pool",
         "limit_down": "limit-down-pool",
@@ -623,18 +959,50 @@ def collect_pools_leg(
                 subcmd, hithink_call, timeout=hithink_timeout
             )
             results[key] = rows
+            truncated_flags[key] = truncated
             if truncated:
                 gaps.append(f"{subcmd}分页截断: returned={len(rows)} < total={reported_total}")
         except Exception as exc:
-            gaps.append(f"hithink {subcmd}失败: {str(exc)[:120]}")
+            gaps.append(f"hithink {subcmd}失败: {_sanitize_gap_text(exc, max_len=120)}")
 
-    lu_rows = results["limit_up"]
-    ld_rows = results["limit_down"]
-    lb_rows = results["limit_break"]
+    lu_raw = results["limit_up"]
+    ld_raw = results["limit_down"]
+    lb_raw = results["limit_break"]
 
-    lu_count = len(lu_rows) if lu_rows is not None else None
-    ld_count = len(ld_rows) if ld_rows is not None else None
-    lb_count = len(lb_rows) if lb_rows is not None else None
+    lu_ex, lu_filtered, lu_missing_names = (
+        _normalize_pool_members(lu_raw, has_flags=True) if lu_raw is not None else (None, 0, 0)
+    )
+    ld_ex, ld_filtered, ld_missing_names = (
+        _normalize_pool_members(ld_raw, has_flags=False) if ld_raw is not None else (None, 0, 0)
+    )
+    lb_ex, lb_filtered, lb_missing_names = (
+        _normalize_pool_members(lb_raw, has_flags=False) if lb_raw is not None else (None, 0, 0)
+    )
+    for pool_label, missing_cnt in (
+        ("limit-up-pool", lu_missing_names),
+        ("limit-down-pool", ld_missing_names),
+        ("limit-break-pool", lb_missing_names),
+    ):
+        if missing_cnt > 0:
+            gaps.append(
+                f"data_gap:{pool_label}存在{missing_cnt}条空名称记录(ST/次新过滤fail-closed告警)"
+            )
+
+    if persist_today_close_cache and trade_date and lu_ex is not None and not truncated_flags["limit_up"]:
+        try:
+            _save_limit_up_pool_cache(
+                trade_date,
+                lu_ex,
+                raw_count=len(lu_raw or []),
+                filtered_count=lu_filtered,
+                runtime_dir=runtime_dir,
+            )
+        except Exception as exc:
+            gaps.append(f"当日收盘涨停池缓存写入失败: {_sanitize_gap_text(exc, max_len=80)}")
+
+    lu_count = len(lu_ex) if lu_ex is not None else None
+    ld_count = len(ld_ex) if ld_ex is not None else None
+    lb_count = len(lb_ex) if lb_ex is not None else None
 
     break_rate: float | None = None
     if lu_count is not None and lb_count is not None:
@@ -643,14 +1011,28 @@ def collect_pools_leg(
 
     boards: dict[str, int] = {}
     max_board: int | None = None
-    if lu_rows is not None:
+    if lu_ex is not None:
         counts: dict[int, int] = {}
-        for row in lu_rows:
-            raw_cnt = row.get("continue_day_cnt")
-            if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt >= 1:
-                counts[raw_cnt] = counts.get(raw_cnt, 0) + 1
+        for row in lu_ex:
+            cnt = row.get("continue_day_cnt")
+            if isinstance(cnt, int) and cnt >= 1:
+                counts[cnt] = counts.get(cnt, 0) + 1
         boards = {str(k): counts[k] for k in sorted(counts)}
         max_board = max(counts) if counts else 0
+
+    prev_ex_lu: list[dict[str, Any]] | None = None
+    prev_pool_source: str | None = None
+    if prev_trade_date:
+        prev_ex_lu, prev_pool_source, prev_gap = load_or_fetch_prev_limit_up_pool(
+            prev_trade_date,
+            hithink_call=hithink_call,
+            runtime_dir=runtime_dir,
+            timeout=hithink_timeout,
+        )
+        if prev_gap:
+            gaps.append(prev_gap)
+
+    promo = compute_promotion_rates(lu_ex, prev_ex_lu, prev_trade_date=prev_trade_date)
 
     any_ok = any(v is not None for v in (lu_count, ld_count, lb_count))
     all_ok = all(v is not None for v in (lu_count, ld_count, lb_count))
@@ -658,13 +1040,43 @@ def collect_pools_leg(
         "source": "hithink-finance" if any_ok else "unavailable",
         "degraded": not all_ok or bool(gaps),
         "pools": {
+            "caliber": "ex_st_new",
             "limit_up_count": lu_count,
             "limit_down_count": ld_count,
             "limit_break_count": lb_count,
             "break_rate": break_rate,
             "boards": boards,
             "max_board": max_board,
+            "raw_counts": {
+                "limit_up_count": len(lu_raw) if lu_raw is not None else None,
+                "limit_down_count": len(ld_raw) if ld_raw is not None else None,
+                "limit_break_count": len(lb_raw) if lb_raw is not None else None,
+                "st_or_new_filtered": {
+                    "limit_up": lu_filtered if lu_raw is not None else None,
+                    "limit_down": ld_filtered if ld_raw is not None else None,
+                    "limit_break": lb_filtered if lb_raw is not None else None,
+                },
+                "missing_name_counts": {
+                    "limit_up": lu_missing_names if lu_raw is not None else None,
+                    "limit_down": ld_missing_names if ld_raw is not None else None,
+                    "limit_break": lb_missing_names if lb_raw is not None else None,
+                },
+            },
+            "ex_st_new": {
+                "limit_up_count": lu_count,
+                "limit_down_count": ld_count,
+                "limit_break_count": lb_count,
+                "break_rate": break_rate,
+                "boards": boards,
+                "max_board": max_board,
+            },
+            "prev_pool_source": prev_pool_source,
+            **promo,
+            "yesterday_limit_up_median_pct": None,
+            "yesterday_limit_up_matched_count": 0,
+            "yesterday_limit_up_prev_total": len(prev_ex_lu) if prev_ex_lu is not None else None,
         },
+        "_prev_ex_lu": prev_ex_lu,
         "gaps": gaps,
     }
 
@@ -697,8 +1109,8 @@ def _summarize_heatmap_boards(payload: Any, top_n: int = 8) -> dict[str, Any]:
 
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _GAP_PRIVACY_WORD_RE = re.compile(
-    r"\b(?:account|account_id|quantity|cost|market_value|pnl|profit|liability|"
-    r"broker|raw|cash|position_id|hold_rate|hold_profit|rzrqFundKey|fund_key)\b",
+    r"\b(?:account_id|position_id|hold_rate|hold_profit|rzrqFundKey|fund_key|"
+    r"t1_cost|t1_cost_est_pnl|available_cash|total_asset|total_assets)\b",
     re.IGNORECASE,
 )
 _GAP_STATIC_TOKENS: tuple[str, ...] = (
@@ -747,12 +1159,124 @@ def _parse_shanghai_date(value: Any) -> tuple[str | None, str | None]:
     return parsed.date().isoformat(), None
 
 
+def _extract_mainline_breadth_from_matrix(
+    rot_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Extract mainline industry single-day breadth ratio from sector-heatmap `view=matrix`.
+
+    Returns `status="unverified"` whenever `breadth_provenance.membership_partial` is True
+    or effective sector breadth coverage is below 80%.
+    """
+    provenance = rot_payload.get("breadth_provenance")
+    if isinstance(provenance, dict) and provenance.get("membership_partial") is True:
+        return {
+            "mainline_breadth_ratio": None,
+            "mainline_breadth_status": "unverified",
+            "mainline_name": None,
+            "mainline_code": None,
+            "mainline_breadth_reason": "membership_partial=true",
+        }
+
+    rows = rot_payload.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return {
+            "mainline_breadth_ratio": None,
+            "mainline_breadth_status": "unverified",
+            "mainline_name": None,
+            "mainline_code": None,
+            "mainline_breadth_reason": "matrix_rows_empty",
+        }
+
+    coverage = rot_payload.get("coverage") if isinstance(rot_payload.get("coverage"), dict) else {}
+    total_sectors = coverage.get("total")
+    if not isinstance(total_sectors, int) or total_sectors <= 0:
+        total_sectors = len(rows)
+
+    valid_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        breadth = row.get("breadth")
+        if not isinstance(breadth, dict):
+            continue
+        if breadth.get("membership_partial") is True:
+            continue
+        row_cov_pct = parse_finite_float(breadth.get("coverage_pct"))
+        if row_cov_pct is None or row_cov_pct < MIN_SECTOR_BREADTH_COVERAGE * 100.0:
+            continue
+        adv_pct = parse_finite_float(breadth.get("advancer_share_pct"))
+        if adv_pct is None or adv_pct < 0 or adv_pct > 100:
+            continue
+        valid_rows.append({
+            "code": str(row.get("code") or ""),
+            "name": str(row.get("name") or ""),
+            "daily_change_pct": parse_finite_float(row.get("daily_change_pct")),
+            "relative_strength_pct": parse_finite_float(row.get("relative_strength_pct")),
+            "advancer_ratio": round(adv_pct / 100.0, 4),
+        })
+
+    sector_coverage_ratio = len(valid_rows) / max(total_sectors, 1)
+    if sector_coverage_ratio < MIN_SECTOR_BREADTH_COVERAGE:
+        return {
+            "mainline_breadth_ratio": None,
+            "mainline_breadth_status": "unverified",
+            "mainline_name": None,
+            "mainline_code": None,
+            "mainline_breadth_reason": (
+                f"coverage_below_80pct({len(valid_rows)}/{total_sectors}={sector_coverage_ratio:.2%})"
+            ),
+        }
+
+    by_code = {r["code"]: r for r in valid_rows if r["code"]}
+    chosen: dict[str, Any] | None = None
+    summary = rot_payload.get("summary") if isinstance(rot_payload.get("summary"), dict) else {}
+    for item in summary.get("strengthening") or []:
+        if isinstance(item, dict) and str(item.get("code") or "") in by_code:
+            chosen = by_code[str(item["code"])]
+            break
+
+    if chosen is None:
+        ranked = sorted(
+            valid_rows,
+            key=lambda r: (
+                r["daily_change_pct"] if r["daily_change_pct"] is not None else -1e9,
+                r["advancer_ratio"],
+            ),
+            reverse=True,
+        )
+        chosen = ranked[0] if ranked else None
+
+    if chosen is None:
+        return {
+            "mainline_breadth_ratio": None,
+            "mainline_breadth_status": "unverified",
+            "mainline_name": None,
+            "mainline_code": None,
+            "mainline_breadth_reason": "no_mainline_candidate",
+        }
+
+    return {
+        "mainline_breadth_ratio": chosen["advancer_ratio"],
+        "mainline_breadth_status": "verified",
+        "mainline_name": chosen["name"] or chosen["code"],
+        "mainline_code": chosen["code"] or None,
+        "mainline_breadth_reason": None,
+    }
+
+
 def _validate_rotation_summary(
     rot_payload: Any,
     *,
     trade_date: str,
+    slot: str | None = None,
+    mode: str = "breadth",
+    prev_trade_date: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Enforce strict freshness & trade-date gate on /api/rotation/summary payload."""
+    """Enforce freshness & trade-date gate on /api/rotation/summary payload.
+
+    Explicitly distinguishes true `stale` snapshots from `prev_session_expected`
+    during pre-market slots (< 09:30 CST) when observations align with prev_trade_date.
+    """
     if not isinstance(rot_payload, dict):
         return None, f"sector-heatmap轮动快照已拦截(目标交易日={trade_date}): 响应非JSON对象"
 
@@ -799,6 +1323,9 @@ def _validate_rotation_summary(
     )
     observed_dates: list[tuple[str, str]] = []
     invalid_fields: list[str] = []
+    allow_prev_session = bool(_is_pre_market_slot(mode, slot) and prev_trade_date)
+    matched_prev_session = False
+
     for field_name, ts_val in ts_candidates:
         obs_date, err = _parse_shanghai_date(ts_val)
         if err is not None:
@@ -806,7 +1333,10 @@ def _validate_rotation_summary(
         elif obs_date is not None:
             observed_dates.append((field_name, obs_date))
             if obs_date < trade_date:
-                reasons.append(f"{field_name}={obs_date}(落后于{trade_date})")
+                if allow_prev_session and obs_date == prev_trade_date:
+                    matched_prev_session = True
+                else:
+                    reasons.append(f"{field_name}={obs_date}(落后于{trade_date})")
             elif obs_date > trade_date:
                 reasons.append(f"{field_name}={obs_date}(非目标交易日{trade_date})")
 
@@ -825,6 +1355,7 @@ def _validate_rotation_summary(
         )
         return None, gap_msg
 
+    date_alignment = "prev_session_expected" if matched_prev_session else "current_session"
     summary = rot_payload.get("summary") if isinstance(rot_payload.get("summary"), dict) else {}
     return (
         {
@@ -832,6 +1363,7 @@ def _validate_rotation_summary(
             "snapshot_time": rot_payload.get("snapshot_time"),
             "provider_observed_at": rot_payload.get("provider_observed_at"),
             "stale": False,
+            "date_alignment": date_alignment,
             "window": rot_payload.get("window"),
             "collection_state": rot_payload.get("collection_state"),
             "benchmark": benchmark_raw if isinstance(benchmark_raw, dict) else None,
@@ -847,7 +1379,11 @@ def _collect_sectors_from_heatmap(
     base_url: str,
     timeout: float,
     *,
+    rotation_timeout: float | None = None,
     trade_date: str | None = None,
+    slot: str | None = None,
+    mode: str = "breadth",
+    prev_trade_date: str | None = None,
     gaps: list[str] | None = None,
 ) -> dict[str, Any]:
     base = base_url.rstrip("/")
@@ -857,34 +1393,100 @@ def _collect_sectors_from_heatmap(
 
     target_date = trade_date or dt.datetime.now(SHANGHAI).date().isoformat()
     gap_sink = gaps if gaps is not None else []
+    rot_to = rotation_timeout if rotation_timeout is not None else max(timeout, DEFAULT_SECTOR_ROTATION_TIMEOUT)
 
-    ind_payload = _http_json(f"{base}/api/boards?kind=industry", http_get, timeout=timeout)
-    con_payload = _http_json(f"{base}/api/boards?kind=concept", http_get, timeout=timeout)
-    rotation_summary: dict[str, Any] | None = None
-    try:
-        rot_payload = _http_json(
-            f"{base}/api/rotation/summary?universe=industry&window=5&view=summary",
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fut_ind = pool.submit(_http_json, f"{base}/api/boards?kind=industry", http_get, timeout)
+        fut_con = pool.submit(_http_json, f"{base}/api/boards?kind=concept", http_get, timeout)
+        fut_rot = pool.submit(
+            _http_json,
+            f"{base}/api/rotation/summary?universe=industry&window=5&view=matrix&limit=400",
             http_get,
-            timeout=timeout,
+            rot_to,
         )
-    except Exception as exc:
-        gap_sink.append(
-            f"sector-heatmap轮动摘要获取失败(目标交易日={target_date}): "
-            f"{_sanitize_gap_text(exc, max_len=100)}"
-        )
-    else:
-        rotation_summary, rot_gap = _validate_rotation_summary(
-            rot_payload,
-            trade_date=target_date,
-        )
-        if rot_gap:
-            gap_sink.append(rot_gap)
 
-    return {
+        ind_err: Exception | None = None
+        con_err: Exception | None = None
+        ind_payload: Any = None
+        con_payload: Any = None
+        try:
+            ind_payload = fut_ind.result()
+        except Exception as exc:
+            ind_err = exc
+        try:
+            con_payload = fut_con.result()
+        except Exception as exc:
+            con_err = exc
+
+        if ind_err is not None and con_err is not None:
+            raise ind_err
+        if ind_err is not None:
+            gap_sink.append(f"sector-heatmap行业榜获取失败: {_sanitize_gap_text(ind_err, max_len=100)}")
+        if con_err is not None:
+            gap_sink.append(f"sector-heatmap概念榜获取失败: {_sanitize_gap_text(con_err, max_len=100)}")
+
+        rotation_summary: dict[str, Any] | None = None
+        mainline_info: dict[str, Any] = {
+            "mainline_breadth_ratio": None,
+            "mainline_breadth_status": "unverified",
+            "mainline_name": None,
+            "mainline_code": None,
+            "mainline_breadth_reason": "rotation_unavailable",
+        }
+        try:
+            rot_payload = fut_rot.result()
+        except Exception as exc:
+            gap_sink.append(
+                f"sector-heatmap轮动摘要获取失败(目标交易日={target_date}): "
+                f"{_sanitize_gap_text(exc, max_len=100)}"
+            )
+        else:
+            rotation_summary, rot_gap = _validate_rotation_summary(
+                rot_payload,
+                trade_date=target_date,
+                slot=slot,
+                mode=mode,
+                prev_trade_date=prev_trade_date,
+            )
+            if rot_gap:
+                gap_sink.append(rot_gap)
+            elif isinstance(rot_payload, dict):
+                if rotation_summary and rotation_summary.get("date_alignment") == "prev_session_expected":
+                    mainline_info = {
+                        "mainline_breadth_ratio": None,
+                        "mainline_breadth_status": "unverified",
+                        "mainline_name": None,
+                        "mainline_code": None,
+                        "mainline_breadth_reason": "prev_session_only",
+                    }
+                elif isinstance(rot_payload.get("rows"), list) or isinstance(rot_payload.get("breadth_provenance"), dict):
+                    mainline_info = _extract_mainline_breadth_from_matrix(rot_payload)
+                    if mainline_info["mainline_breadth_status"] == "unverified":
+                        reason = mainline_info.get("mainline_breadth_reason") or "unverified"
+                        gap_sink.append(f"sector-heatmap主线行业宽度未验证: {reason}")
+                else:
+                    mainline_info = {
+                        "mainline_breadth_ratio": None,
+                        "mainline_breadth_status": "unverified",
+                        "mainline_name": None,
+                        "mainline_code": None,
+                        "mainline_breadth_reason": "matrix_rows_missing",
+                    }
+
+    result: dict[str, Any] = {
         "industry": _summarize_heatmap_boards(ind_payload),
         "concept": _summarize_heatmap_boards(con_payload),
         "rotation": rotation_summary,
+        "mainline_breadth_ratio": mainline_info["mainline_breadth_ratio"],
+        "mainline_breadth_status": mainline_info["mainline_breadth_status"],
     }
+    if mainline_info["mainline_name"]:
+        result["mainline_name"] = mainline_info["mainline_name"]
+    if mainline_info["mainline_code"]:
+        result["mainline_code"] = mainline_info["mainline_code"]
+    if mainline_info.get("mainline_breadth_reason"):
+        result["mainline_breadth_reason"] = mainline_info["mainline_breadth_reason"]
+    return result
 
 
 def _collect_sectors_from_hithink(
@@ -892,9 +1494,9 @@ def _collect_sectors_from_hithink(
     gaps: list[str],
     *,
     timeout: float = DEFAULT_HITHINK_TIMEOUT,
-    max_catalog_codes: int = 200,
+    max_catalog_codes: int = 400,
 ) -> dict[str, Any] | None:
-    """Fallback sector leg: dynamically fetch index catalog + index snapshot (no hardcoded list)."""
+    """Fallback sector leg: dynamically fetch index catalog + index snapshot (up to 400 industries)."""
     catalog = hithink_call(["index", "catalog", "--tag", "industry"], timeout=timeout)
     items = catalog.get("item") if isinstance(catalog, dict) else None
     if not isinstance(items, list) or not items:
@@ -945,6 +1547,8 @@ def _collect_sectors_from_hithink(
         },
         "concept": {"top": [], "bottom": [], "count": 0},
         "rotation": None,
+        "mainline_breadth_ratio": None,
+        "mainline_breadth_status": "unverified",
     }
 
 
@@ -954,10 +1558,14 @@ def collect_sectors_leg(
     http_get: Callable[..., str],
     sector_heatmap_url: str | None = None,
     heatmap_timeout: float = DEFAULT_SECTOR_HEATMAP_TIMEOUT,
+    rotation_timeout: float | None = None,
     hithink_timeout: float = DEFAULT_HITHINK_TIMEOUT,
     trade_date: str | None = None,
+    slot: str | None = None,
+    mode: str = "breadth",
+    prev_trade_date: str | None = None,
 ) -> dict[str, Any]:
-    """Prefer local sector-heatmap (4s timeout); degrade to hithink index catalog + snapshot."""
+    """Prefer local sector-heatmap (concurrent boards+matrix); degrade to hithink index catalog + snapshot."""
     gaps: list[str] = []
     target_date = trade_date or dt.datetime.now(SHANGHAI).date().isoformat()
     base_url = sector_heatmap_url or os.environ.get("SECTOR_HEATMAP_BASE_URL") or DEFAULT_SECTOR_HEATMAP_URL
@@ -966,7 +1574,11 @@ def collect_sectors_leg(
             http_get,
             base_url,
             timeout=heatmap_timeout,
+            rotation_timeout=rotation_timeout,
             trade_date=target_date,
+            slot=slot,
+            mode=mode,
+            prev_trade_date=prev_trade_date,
             gaps=gaps,
         )
         return {
@@ -989,7 +1601,7 @@ def collect_sectors_leg(
             }
         gaps.append("hithink板块降级返回空数据")
     except Exception as exc:
-        gaps.append(f"hithink板块降级失败: {str(exc)[:120]}")
+        gaps.append(f"hithink板块降级失败: {_sanitize_gap_text(exc, max_len=120)}")
 
     return {
         "source": "unavailable",
@@ -1005,13 +1617,38 @@ def evaluate_hard_flags(
     breadth: dict[str, Any] | None,
     pools: dict[str, Any] | None,
     *,
-    previous_2plus_pool_verified: bool = False,
+    mode: str = "breadth",
+    slot: str | None = None,
+    previous_2plus_pool_verified: bool | None = None,
     promotion_2plus_rate: float | None = None,
 ) -> dict[str, Any]:
-    """Compute objective red-light booleans without inventing green lights or promotion rates."""
+    """Compute SOUL.md-aligned red-light booleans without inventing green lights.
+
+    Red light fires ONLY on:
+      * `red_breadth_hit`: down_ratio > 0.70 AND median_pct <= -1.0
+      * `red_relay_hit`: non-provisional slot (14:40 / 15:00 / close) AND
+        verified promotion_2plus_rate < 0.20 AND break_rate > 0.35
+
+    Never triggers red light from `break_rate > 0.35` alone or during provisional morning slots.
+    """
     down_ratio = (breadth or {}).get("down_ratio")
     median_pct = (breadth or {}).get("median_pct")
     break_rate = (pools or {}).get("break_rate")
+
+    provisional = is_provisional_relay_slot(mode, slot)
+
+    if promotion_2plus_rate is not None:
+        p2_rate = parse_finite_float(promotion_2plus_rate)
+        p2_status = "verified" if (previous_2plus_pool_verified is not False and p2_rate is not None) else "unverified"
+    else:
+        p2_rate = parse_finite_float((pools or {}).get("promotion_2plus_rate"))
+        p2_status = str((pools or {}).get("promotion_2plus_status") or ("verified" if p2_rate is not None else "unverified"))
+        if previous_2plus_pool_verified is False:
+            p2_rate = None
+            p2_status = "unverified"
+
+    p1_rate = parse_finite_float((pools or {}).get("promotion_1to2_rate"))
+    p1_status = str((pools or {}).get("promotion_1to2_status") or ("verified" if p1_rate is not None else "unverified"))
 
     red_breadth_hit = bool(
         down_ratio is not None
@@ -1019,16 +1656,49 @@ def evaluate_hard_flags(
         and down_ratio > 0.70
         and median_pct <= -1.0
     )
-    red_break_hit = bool(break_rate is not None and break_rate > 0.35)
+    break_rate_gt_35 = bool(break_rate is not None and break_rate > 0.35)
+    red_relay_hit = bool(
+        (not provisional)
+        and p2_status == "verified"
+        and p2_rate is not None
+        and p2_rate < 0.20
+        and break_rate_gt_35
+    )
+    any_red = red_breadth_hit or red_relay_hit
 
-    flags: dict[str, Any] = {
+    return {
         "red_breadth_hit": red_breadth_hit,
-        "red_break_hit": red_break_hit,
-        "any_red_light_hit": red_breadth_hit or red_break_hit,
-        "promotion_2plus_status": "verified" if (previous_2plus_pool_verified and promotion_2plus_rate is not None) else "unverified",
-        "promotion_2plus_rate": promotion_2plus_rate if (previous_2plus_pool_verified and promotion_2plus_rate is not None) else None,
+        "red_relay_hit": red_relay_hit,
+        "break_rate_gt_35": break_rate_gt_35,
+        "any_red_light_hit": any_red,
+        "market_light": "red" if any_red else "yellow",
+        "promotion_2plus_provisional": provisional,
+        "promotion_2plus_status": p2_status,
+        "promotion_2plus_rate": p2_rate if p2_status == "verified" else None,
+        "promotion_1to2_status": p1_status,
+        "promotion_1to2_rate": p1_rate if p1_status == "verified" else None,
     }
-    return flags
+
+
+def _resolve_prev_trade_date(
+    trade_date: str,
+    *,
+    explicit_prev: str | None,
+    runtime_dir: str | Path | None,
+) -> tuple[str | None, str | None]:
+    if explicit_prev:
+        return dt.date.fromisoformat(explicit_prev.strip()).isoformat(), None
+    if runtime_dir is None:
+        return None, None
+    try:
+        code, info = check_trading_day(trade_date, runtime_dir=runtime_dir, allow_refresh=False)
+        prev = info.get("prev_trade_date")
+        if isinstance(prev, str) and prev:
+            return prev, None
+        reason = info.get("reason") or f"calendar_code={code}"
+        return None, f"本地交易日历未解析出上一交易日({trade_date}): {_sanitize_gap_text(reason, max_len=80)}"
+    except Exception as exc:
+        return None, f"本地交易日历解析上一交易日异常({trade_date}): {_sanitize_gap_text(exc, max_len=80)}"
 
 
 def collect_public_market(
@@ -1036,12 +1706,15 @@ def collect_public_market(
     mode: str = "breadth",
     slot: str | None = None,
     trade_date: str | None = None,
+    prev_trade_date: str | None = None,
+    runtime_dir: str | Path | None = None,
     hithink_call: Callable[..., dict[str, Any]] | None = None,
     http_get: Callable[..., str] | None = None,
     sector_heatmap_url: str | None = None,
     hithink_timeout: float = DEFAULT_HITHINK_TIMEOUT,
     http_timeout: float = DEFAULT_HTTP_TIMEOUT,
     heatmap_timeout: float = DEFAULT_SECTOR_HEATMAP_TIMEOUT,
+    rotation_timeout: float | None = None,
     now: dt.datetime | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -1049,10 +1722,22 @@ def collect_public_market(
     ht_fn = hithink_call or _default_hithink_call
     net_fn = http_get or _default_http_get
     current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    effective_slot = slot or current.strftime("%H:%M")
     target_trade_date = (
         dt.date.fromisoformat(trade_date.strip()).isoformat()
         if trade_date is not None
         else current.date().isoformat()
+    )
+    resolved_prev_date, prev_date_gap = _resolve_prev_trade_date(
+        target_trade_date,
+        explicit_prev=prev_trade_date,
+        runtime_dir=runtime_dir,
+    )
+    # Anti-lookahead guard: only persist today's close limit-up pool in close mode or >= 15:00 slot.
+    slot_mins = _parse_slot_minutes(effective_slot)
+    persist_today_close = bool(
+        runtime_dir is not None
+        and (mode == "close" or (slot_mins is not None and slot_mins >= 15 * 60))
     )
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1075,6 +1760,10 @@ def collect_public_market(
             collect_pools_leg,
             hithink_call=ht_fn,
             hithink_timeout=hithink_timeout,
+            trade_date=target_trade_date,
+            prev_trade_date=resolved_prev_date,
+            runtime_dir=runtime_dir,
+            persist_today_close_cache=persist_today_close,
         )
         fut_sectors = pool.submit(
             collect_sectors_leg,
@@ -1082,8 +1771,12 @@ def collect_public_market(
             http_get=net_fn,
             sector_heatmap_url=sector_heatmap_url,
             heatmap_timeout=heatmap_timeout,
+            rotation_timeout=rotation_timeout,
             hithink_timeout=hithink_timeout,
             trade_date=target_trade_date,
+            slot=effective_slot,
+            mode=mode,
+            prev_trade_date=resolved_prev_date,
         )
 
         breadth_res = fut_breadth.result()
@@ -1092,6 +1785,7 @@ def collect_public_market(
         sectors_res = fut_sectors.result()
 
     gaps = [
+        *([prev_date_gap] if prev_date_gap else []),
         *breadth_res["gaps"],
         *indices_res["gaps"],
         *pools_res["gaps"],
@@ -1105,7 +1799,13 @@ def collect_public_market(
     }
     breadth = breadth_res["breadth"]
     pools = pools_res["pools"]
-    flags = evaluate_hard_flags(breadth, pools)
+    prev_ex_lu = pools_res.get("_prev_ex_lu")
+    pct_by_code = breadth_res.get("_pct_by_code") or {}
+    if isinstance(pools, dict):
+        yday_stats = compute_yesterday_limit_up_median(prev_ex_lu, pct_by_code)
+        pools.update(yday_stats)
+
+    flags = evaluate_hard_flags(breadth, pools, mode=mode, slot=effective_slot)
     usable_as_baseline = bool(
         breadth is not None
         and breadth.get("valid_count", 0) >= 4000
@@ -1116,8 +1816,9 @@ def collect_public_market(
         "schema_version": 1,
         "privacy_scope": "public_market_only",
         "mode": mode,
-        "slot": slot or current.strftime("%H:%M"),
+        "slot": effective_slot,
         "trade_date": target_trade_date,
+        "prev_trade_date": resolved_prev_date,
         "captured_at": current.isoformat(timespec="seconds"),
         "source_chain": source_chain,
         "scope": breadth_res["scope"],
@@ -1138,22 +1839,35 @@ def collect_public_market(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Public A-share intraday market collector")
     parser.add_argument("--mode", choices=("breadth", "close"), default="breadth")
-    parser.add_argument("--slot", default=None, help="Slot label such as 10:30, 11:30, 14:40, 15:05")
+    parser.add_argument("--slot", default=None, help="Slot label such as 09:26, 10:30, 11:30, 14:40, 15:00")
     parser.add_argument(
         "--trade-date",
         default=None,
         help="Target trade date YYYY-MM-DD in Asia/Shanghai (default: current CST date)",
     )
+    parser.add_argument(
+        "--prev-trade-date",
+        default=None,
+        help="Previous trading date YYYY-MM-DD for T-1 limit-up pool promotion metrics",
+    )
+    parser.add_argument("--runtime-dir", default=None, help="Override runtime dir for pools/calendar cache")
     parser.add_argument("--sector-heatmap-url", default=None, help="Override loopback sector-heatmap base URL")
     parser.add_argument("--hithink-timeout", type=float, default=DEFAULT_HITHINK_TIMEOUT)
+    parser.add_argument("--heatmap-timeout", type=float, default=DEFAULT_SECTOR_HEATMAP_TIMEOUT)
+    parser.add_argument("--rotation-timeout", type=float, default=DEFAULT_SECTOR_ROTATION_TIMEOUT)
     args = parser.parse_args(argv)
 
+    resolved_dir = resolve_runtime_dir(args.runtime_dir)
     snapshot = collect_public_market(
         mode=args.mode,
         slot=args.slot,
         trade_date=args.trade_date,
+        prev_trade_date=args.prev_trade_date,
+        runtime_dir=resolved_dir,
         sector_heatmap_url=args.sector_heatmap_url,
         hithink_timeout=args.hithink_timeout,
+        heatmap_timeout=args.heatmap_timeout,
+        rotation_timeout=args.rotation_timeout,
     )
     print(json.dumps(snapshot, ensure_ascii=False, indent=2))
     return 0

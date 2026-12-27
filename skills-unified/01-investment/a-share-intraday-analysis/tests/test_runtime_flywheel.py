@@ -164,6 +164,73 @@ class RuntimeFlywheelTest(unittest.TestCase):
         self.assertIn("人工介入次数", md)
         self.assertIn("硬红灯", md)
 
+    def test_weekly_audit_detects_missing_0926_even_when_1500_close_present_and_isolates_dual_ledgers(self) -> None:
+        """Close slot 15:00 must NEVER mask missing 09:26 intraday slot; decisions & theses ledgers stay strictly separate."""
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        # 4 records total, but 09:26 is missing and 15:00 is close -> missing_slots MUST be 1!
+        rows = [
+            {"slot": "10:30", "mode": "breadth", "degraded": False, "usable_as_baseline": True},
+            {"slot": "11:30", "mode": "breadth", "degraded": False, "usable_as_baseline": True},
+            {"slot": "14:40", "mode": "breadth", "degraded": False, "usable_as_baseline": True},
+            {"slot": "15:00", "mode": "close", "degraded": False, "usable_as_baseline": True},
+        ]
+        (self.runtime_dir / "2026-12-25.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        # Write 5 decisions + 6 external theses (total 11 >= 10 if wrongly mixed, but BOTH must stay insufficient_sample!)
+        dec_dir = self.runtime_dir / "decisions"
+        dec_dir.mkdir(parents=True, exist_ok=True)
+        (dec_dir / "2026-12-25.jsonl").write_text(
+            "\n".join(json.dumps({"trade_date": "2026-12-25", "bench_code": "881101.TI"}) for _ in range(5)) + "\n",
+            encoding="utf-8",
+        )
+        theses_rows = [
+            {"thesis_id": f"a{i}", "bucket": "accepted", "published_at": "2026-12-25T10:00:00+08:00"} for i in range(4)
+        ] + [
+            {"thesis_id": f"r{i}", "bucket": "rejected", "published_at": "2026-12-25T10:00:00+08:00"} for i in range(2)
+        ]
+        (self.runtime_dir / "theses.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in theses_rows) + "\n", encoding="utf-8"
+        )
+
+        report = rf.run_weekly_audit(runtime_dir=self.runtime_dir, days=5)
+        self.assertEqual(report["per_day"][0]["missing_intraday_slots"], ["09:26"])
+        self.assertEqual(report["per_day"][0]["missing_slots"], 1)
+        self.assertEqual(report["per_day"][0]["close_slots_observed"], ["15:00"])
+        self.assertAlmostEqual(report["missing_slot_rate"], 0.25)
+
+        ledgers = report["ledgers"]
+        self.assertTrue(ledgers["mixing_forbidden"])
+        self.assertEqual(ledgers["decisions"]["total_records"], 5)
+        self.assertEqual(ledgers["decisions"]["sample_gate_status"], "insufficient_sample")
+        self.assertEqual(ledgers["external_theses"]["accepted"]["total_records"], 4)
+        self.assertEqual(ledgers["external_theses"]["rejected"]["total_records"], 2)
+        self.assertEqual(ledgers["external_theses"]["accepted"]["sample_gate_status"], "insufficient_sample")
+
+    def test_monthly_backtest_auto_hfq_fixture_and_missing_index_honesty(self) -> None:
+        """Auto DuckDB v_daily_hfq backtest computes T+5 excess returns and marks uncached indices honestly."""
+        dates = [f"2026-11-{d:02d}" for d in range(1, 26)]
+        hfq_rows = []
+        for idx, d in enumerate(dates):
+            # Target stock 600001.SH grows +2% per day; market stock 000001.SZ grows +0.5% per day
+            hfq_rows.append({"thscode": "600001.SH", "date": d, "close": round(10.0 * (1.02 ** idx), 6)})
+            hfq_rows.append({"thscode": "000001.SZ", "date": d, "close": round(10.0 * (1.005 ** idx), 6)})
+            hfq_rows.append({"thscode": "000002.SZ", "date": d, "close": round(10.0 * (1.005 ** idx), 6)})
+
+        decisions = [
+            {"trade_date": dates[i], "bench_code": "600001.SH", "regime": "yellow"}
+            for i in range(10)
+        ] + [{"trade_date": dates[0], "bench_code": "881101.TI", "regime": "yellow"}]
+
+        returns_map, missing = rf.build_returns_map_from_hfq(decisions, hfq_rows=hfq_rows)
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0]["missing_reason"], "index_history_not_cached")
+
+        res = rf.run_monthly_backtest(decisions, returns_map)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["n"], 10)
+        self.assertGreater(res["mean_excess_return_pct"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

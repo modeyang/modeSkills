@@ -28,14 +28,18 @@ def _make_obs(
     down: int = 2200,
     flat: int = 200,
     median_pct: float = 0.25,
+    turnover_yuan: float = 1.2e12,
     usable: bool = True,
     red_hit: bool = False,
     mainline_breadth_ratio: float | None = None,
+    mainline_breadth_status: str | None = None,
 ) -> dict[str, Any]:
     sectors: dict[str, Any] = {"industry": {"top": [], "bottom": [], "count": 0}, "concept": {"top": [], "bottom": [], "count": 0}}
     if mainline_breadth_ratio is not None:
         sectors["mainline_name"] = "机器人"
         sectors["mainline_breadth_ratio"] = mainline_breadth_ratio
+    if mainline_breadth_status is not None:
+        sectors["mainline_breadth_status"] = mainline_breadth_status
     return {
         "trade_date": trade_date,
         "captured_at": f"{trade_date}T{slot}:00+08:00",
@@ -57,12 +61,12 @@ def _make_obs(
             "le_minus_5": 80,
             "down_ratio": round(down / valid_count, 6),
             "up_ratio": round(up / valid_count, 6),
-            "turnover_yuan": 1.2e12,
+            "turnover_yuan": turnover_yuan,
         },
         "indices": [{"code": "000001.SH", "name": "上证指数", "change_pct": 0.45}],
         "pools": {"limit_up_count": 40, "limit_down_count": 5, "limit_break_count": 10, "break_rate": 0.2},
         "sectors": sectors,
-        "flags": {"red_breadth_hit": red_hit, "red_break_hit": False, "any_red_light_hit": red_hit, "promotion_2plus_status": "unverified"},
+        "flags": {"red_breadth_hit": red_hit, "red_relay_hit": False, "any_red_light_hit": red_hit, "promotion_2plus_status": "unverified"},
         "gaps": [],
     }
 
@@ -135,18 +139,39 @@ class RuntimeStateChainTest(unittest.TestCase):
 
     def test_rolling_green_light_reads_recent_3_jsonl_without_duplicate_file(self) -> None:
         # Day 1 & Day 2 -> insufficient (< 3)
-        rsc.append_observation(_make_obs(trade_date="2026-12-21", slot="15:05", mode="close", mainline_breadth_ratio=0.65), runtime_dir=self.runtime_dir)
-        res2 = rsc.append_observation(_make_obs(trade_date="2026-12-22", slot="15:05", mode="close", mainline_breadth_ratio=0.62), runtime_dir=self.runtime_dir)
+        rsc.append_observation(
+            _make_obs(trade_date="2026-12-21", slot="15:05", mode="close", median_pct=0.20, turnover_yuan=1.0e12, mainline_breadth_ratio=0.65),
+            runtime_dir=self.runtime_dir,
+        )
+        res2 = rsc.append_observation(
+            _make_obs(trade_date="2026-12-22", slot="15:05", mode="close", median_pct=0.80, turnover_yuan=1.2e12, mainline_breadth_ratio=0.68),
+            runtime_dir=self.runtime_dir,
+        )
         self.assertEqual(res2["rolling_3d"]["green_light_status"], "unverified")
         self.assertFalse((self.runtime_dir / "rolling_close_3d.json").exists())
 
-        # Day 3 without mainline breadth -> still unverified
-        res3_unv = rsc.append_observation(_make_obs(trade_date="2026-12-23", slot="15:05", mode="close", mainline_breadth_ratio=None), runtime_dir=self.runtime_dir)
+        # Day 3 without mainline breadth (or status=unverified) -> still unverified
+        res3_unv = rsc.append_observation(
+            _make_obs(trade_date="2026-12-23", slot="15:05", mode="close", median_pct=0.90, turnover_yuan=1.5e12, mainline_breadth_ratio=None, mainline_breadth_status="unverified"),
+            runtime_dir=self.runtime_dir,
+        )
         self.assertEqual(res3_unv["rolling_3d"]["green_light_status"], "unverified")
 
-        # Day 3 with mainline breadth >= 0.55 and no red lights -> hit
-        res3_hit = rsc.append_observation(_make_obs(trade_date="2026-12-23", slot="15:06", mode="close", mainline_breadth_ratio=0.70), runtime_dir=self.runtime_dir)
+        # Day 3 with shrinking volume -> not_hit (even with high median & mainline > 60%)
+        res3_shrink = rsc.append_observation(
+            _make_obs(trade_date="2026-12-23", slot="15:06", mode="close", median_pct=0.90, turnover_yuan=0.9e12, mainline_breadth_ratio=0.72),
+            runtime_dir=self.runtime_dir,
+        )
+        self.assertEqual(res3_shrink["rolling_3d"]["green_light_status"], "not_hit")
+        self.assertEqual(res3_shrink["market_light"], "yellow")
+
+        # Day 3 with consecutive 2d median > +0.5% + volume expansion + 3d mainline > 60% -> hit!
+        res3_hit = rsc.append_observation(
+            _make_obs(trade_date="2026-12-23", slot="15:07", mode="close", median_pct=0.95, turnover_yuan=1.5e12, mainline_breadth_ratio=0.72),
+            runtime_dir=self.runtime_dir,
+        )
         self.assertEqual(res3_hit["rolling_3d"]["green_light_status"], "hit")
+        self.assertEqual(res3_hit["market_light"], "green")
         self.assertFalse((self.runtime_dir / "rolling_close_3d.json").exists())
 
 

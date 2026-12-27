@@ -5,15 +5,21 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import csv
 import datetime as dt
+import errno
+import fcntl
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo
 
 SH = ZoneInfo("Asia/Shanghai")
@@ -21,7 +27,19 @@ BENCHMARK = "883957.TI"  # 同花顺全A(沪深京)
 CATALOG_TTL_DAYS = 30
 MEMBERS_TTL_DAYS = 7
 INDUSTRY_PREFIX = "881"
+MA20_SCOPE = "ths_industry_l2_90"
 MARKET_CLOSE = dt.time(15, 0)
+DUCKDB_LOCK_PATH = Path.home() / ".cache" / "hithink-finance-db.lock"
+ENV_DUCKDB_LOCK_PATH = "HITHINK_DUCKDB_LOCK_PATH"
+DUCKDB_SUBCOMMANDS = frozenset({"db", "data"})
+_OPTIONS_WITH_VALUE = frozenset({"--format", "--config", "--output", "--env", "--profile", "-c", "-o"})
+DUCKDB_LOCK_MAX_RETRIES = 3
+DUCKDB_LOCK_BASE_BACKOFF = 0.2
+DUCKDB_CMD_TIMEOUT = 60.0
+REMOTE_CMD_TIMEOUT = 30.0
+_DUCKDB_THREAD_LOCKS_GUARD = threading.Lock()
+_DUCKDB_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_DUCKDB_THREAD_LOCAL = threading.local()
 QFQ_SYNC_CMD = "hithink-finance data sync --format json"
 QFQ_CHECK_CMD = (
     'hithink-finance db query --sql "SELECT MAX(date) AS latest_date, COUNT(*) AS rows FROM v_daily_qfq" --format json'
@@ -32,14 +50,139 @@ def _now() -> dt.datetime:
     return dt.datetime.now(SH)
 
 
+def _needs_duckdb_lock(args: tuple[str, ...]) -> bool:
+    skip_next = False
+    for tok in args:
+        stripped = str(tok).strip()
+        if not stripped:
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if stripped.startswith("-"):
+            if "=" not in stripped and stripped in _OPTIONS_WITH_VALUE:
+                skip_next = True
+            continue
+        return stripped.lower() in DUCKDB_SUBCOMMANDS
+    return False
+
+
+def _resolve_duckdb_lock_path() -> Path:
+    env_val = os.environ.get(ENV_DUCKDB_LOCK_PATH)
+    if env_val and env_val.strip():
+        return Path(env_val.strip()).expanduser().resolve()
+    return DUCKDB_LOCK_PATH
+
+
+@contextlib.contextmanager
+def _duckdb_file_lock(
+    lock_path: Path | None = None,
+    *,
+    max_retries: int = DUCKDB_LOCK_MAX_RETRIES,
+    base_backoff: float = DUCKDB_LOCK_BASE_BACKOFF,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Iterator[Path]:
+    resolved = (lock_path or _resolve_duckdb_lock_path()).expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    key = str(resolved)
+    held: dict[str, int] | None = getattr(_DUCKDB_THREAD_LOCAL, "held", None)
+    if held is None:
+        held = {}
+        _DUCKDB_THREAD_LOCAL.held = held
+    if held.get(key, 0) > 0:
+        held[key] += 1
+        try:
+            yield resolved
+        finally:
+            held[key] -= 1
+        return
+    with _DUCKDB_THREAD_LOCKS_GUARD:
+        tlock = _DUCKDB_THREAD_LOCKS.get(key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _DUCKDB_THREAD_LOCKS[key] = tlock
+    tlock.acquire()
+    fd: int | None = None
+    locked = False
+    try:
+        fd = os.open(resolved, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        attempts = max(int(max_retries), 0) + 1
+        last_exc: OSError | None = None
+        for attempt in range(attempts):
+            try:
+                flags = fcntl.LOCK_EX if attempt == attempts - 1 else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, flags)
+                locked = True
+                break
+            except OSError as exc:
+                last_exc = exc
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR, errno.EWOULDBLOCK):
+                    raise
+                if attempt + 1 < attempts:
+                    sleep_fn(base_backoff * (2 ** attempt))
+        if not locked:
+            raise RuntimeError(f"failed to acquire DuckDB lock {resolved}: {last_exc}") from last_exc
+        held[key] = 1
+        try:
+            yield resolved
+        finally:
+            held.pop(key, None)
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+        tlock.release()
+
+
+def _is_transient_lock_error(text: str) -> bool:
+    lower = text.lower()
+    return (
+        "conflicting lock" in lower
+        or "could not set lock" in lower
+        or "database is locked" in lower
+        or ("duckdb" in lower and "lock" in lower)
+    )
+
+
 def _run_hithink(*args: str) -> dict[str, Any]:
     source = 'set -a; . "$HOME/.config/openclaw/env" || exit 3; set +a; exec hithink-finance "$@"'
-    proc = subprocess.run(
-        ["bash", "-c", source, "hithink-finance", *args, "--format", "json"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    use_lock = _needs_duckdb_lock(args)
+    cmd_timeout = DUCKDB_CMD_TIMEOUT if use_lock else REMOTE_CMD_TIMEOUT
+
+    def _exec() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", source, "hithink-finance", *args, "--format", "json"],
+            capture_output=True,
+            text=True,
+            timeout=cmd_timeout,
+            check=False,
+        )
+
+    if use_lock:
+        attempts = DUCKDB_LOCK_MAX_RETRIES + 1
+        proc: subprocess.CompletedProcess[str] | None = None
+        for attempt in range(attempts):
+            with _duckdb_file_lock():
+                proc = _exec()
+            if proc.returncode == 0:
+                break
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            if attempt + 1 < attempts and _is_transient_lock_error(combined):
+                time.sleep(DUCKDB_LOCK_BASE_BACKOFF * (2 ** attempt))
+                continue
+            break
+        assert proc is not None
+    else:
+        proc = _exec()
+
     if proc.returncode:
         raise RuntimeError(f"hithink-finance {' '.join(args[:2])} failed (exit {proc.returncode})")
     try:
@@ -53,9 +196,20 @@ def _run_hithink(*args: str) -> dict[str, Any]:
 
 def _write_cache(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    temp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(value, ensure_ascii=False))
+            handle.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _read_cache(path: Path, ttl_days: int, as_of: dt.date, refresh: bool) -> dict[str, Any] | None:
@@ -336,13 +490,15 @@ def build(as_of: dt.date, output: Path, cache_dir: Path, refresh: bool, workers:
     output.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "as_of": as_of.isoformat(),
+        "ma20_scope": MA20_SCOPE,
         "benchmark": {"code": BENCHMARK, "bars": index_bars[BENCHMARK]},
         "sectors": panel_sectors,
         "provenance": {
             "source": "hithink-finance CLI",
+            "ma20_scope": MA20_SCOPE,
             "stock_bars": {"table": "v_daily_qfq", "adjust": "forward", "latest_date": as_of.isoformat(), "rows": stock_rows},
             "sector_index_history": {"source": "remote index.history", "index_count": len(index_codes) - 1, "failures": index_errors},
-            "industry_catalog": {**industry_cache, "included_code_prefix": INDUSTRY_PREFIX},
+            "industry_catalog": {**industry_cache, "included_code_prefix": INDUSTRY_PREFIX, "ma20_scope": MA20_SCOPE},
             "concept_catalog": concept_cache,
             "concept_catalog_error": concept_error,
             "membership": {
