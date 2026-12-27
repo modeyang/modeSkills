@@ -40,6 +40,10 @@ from runtime_calendar import (
     resolve_runtime_dir,
 )
 from runtime_duckdb_lock import run_hithink_command
+from runtime_regime_context import (
+    BREADTH_THRESHOLDS_3Y,
+    load_regime_context_cache,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 CLI = "hithink-finance"
@@ -1680,6 +1684,164 @@ def evaluate_hard_flags(
     }
 
 
+def _load_prior_regime_context(
+    runtime_dir: str | Path | None,
+    *,
+    mode: str,
+    trade_date: str,
+    prev_trade_date: str | None,
+) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Read-only loader for close-only `regime_context_*.json` with strict intraday anti-lookahead.
+
+    In intraday (`mode == 'breadth'`) mode:
+      * Strictly reads ONLY cached files with date <= prev_trade_date AND strictly < trade_date.
+      * NEVER reads today's close regime_context, NEVER invokes DuckDB, `index history`, or `build_sector_panel.py`.
+    In close (`mode == 'close'`) mode:
+      * Expects today's `trade_date` cache; if only an earlier date exists, marks `loaded_stale` + gap.
+    """
+    is_intraday = str(mode or "").strip().lower() != "close"
+    if is_intraday:
+        max_date = prev_trade_date if (prev_trade_date and prev_trade_date < trade_date) else None
+        return load_regime_context_cache(
+            runtime_dir,
+            max_date=max_date,
+            strictly_before_date=trade_date,
+            expected_date=max_date,
+            require_close_only=True,
+        )
+    return load_regime_context_cache(
+        runtime_dir,
+        max_date=trade_date,
+        expected_date=trade_date,
+        require_close_only=True,
+    )
+
+
+def _compute_intraday_index_spreads(indices: list[dict[str, Any]]) -> dict[str, float | None]:
+    """Compute zero-extra-network intraday broad-index change spreads (in percentage points)."""
+    pct_by_code = {
+        str(row.get("code") or ""): parse_finite_float(row.get("change_pct"))
+        for row in indices
+        if isinstance(row, dict)
+    }
+    hs300 = pct_by_code.get("000300.SH")
+    gem = pct_by_code.get("399006.SZ")
+    star50 = pct_by_code.get("000688.SH")
+    bj50 = pct_by_code.get("899050.BJ")
+
+    def _diff(lhs: float | None, rhs: float | None) -> float | None:
+        if lhs is None or rhs is None:
+            return None
+        return round(lhs - rhs, 4)
+
+    return {
+        "gem_minus_hs300": _diff(gem, hs300),
+        "star50_minus_hs300": _diff(star50, hs300),
+        "bj50_minus_hs300": _diff(bj50, hs300),
+    }
+
+
+def _compute_realtime_extreme_panic_tag(
+    breadth: dict[str, Any] | None,
+    *,
+    usable_as_baseline: bool,
+) -> bool | None:
+    if not usable_as_baseline or not isinstance(breadth, dict) or breadth.get("truncated") is True:
+        return None
+    down_ratio = parse_finite_float(breadth.get("down_ratio"))
+    median_pct = parse_finite_float(breadth.get("median_pct"))
+    valid_count = breadth.get("valid_count")
+    le_minus_5 = breadth.get("le_minus_5")
+    le_minus_5_ratio: float | None = None
+    if (
+        isinstance(valid_count, int)
+        and not isinstance(valid_count, bool)
+        and valid_count > 0
+        and isinstance(le_minus_5, int)
+        and not isinstance(le_minus_5, bool)
+    ):
+        le_minus_5_ratio = le_minus_5 / valid_count
+    if down_ratio is None and median_pct is None and le_minus_5_ratio is None:
+        return None
+    return bool(
+        (down_ratio is not None and down_ratio > BREADTH_THRESHOLDS_3Y["down_ratio"]["freeze_p90"])
+        or (median_pct is not None and median_pct <= BREADTH_THRESHOLDS_3Y["median_pct"]["freeze_p10"])
+        or (
+            le_minus_5_ratio is not None
+            and le_minus_5_ratio >= BREADTH_THRESHOLDS_3Y["le_minus_5_ratio"]["stampede_p93"]
+        )
+    )
+
+
+def _build_regime_context_summary(
+    cached_regime: dict[str, Any] | None,
+    *,
+    cache_status: str,
+    mode: str,
+    breadth: dict[str, Any] | None,
+    usable_as_baseline: bool,
+    indices: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble orthogonal intraday/close regime context summary without violating session boundaries."""
+    is_intraday = str(mode or "").strip().lower() != "close"
+    volume_baseline_session = "close_only_not_applied_intraday" if is_intraday else "close_only"
+    panic_basis = "close_only_reference" if is_intraday else "close_only"
+    intraday_spreads = _compute_intraday_index_spreads(indices)
+    extreme_panic_tag = _compute_realtime_extreme_panic_tag(
+        breadth,
+        usable_as_baseline=usable_as_baseline,
+    )
+
+    if not isinstance(cached_regime, dict):
+        return {
+            "regime_context_status": "missing_cache",
+            "style_as_of": None,
+            "volume_baseline_session": volume_baseline_session,
+            "extreme_panic_threshold_basis": panic_basis,
+            "personal_style_fit": "unverified",
+            "size_axis": None,
+            "growth_dividend_axis": None,
+            "microcap_risk": None,
+            "intraday_index_spreads_pct": intraday_spreads,
+            "market_tags": {
+                "extreme_panic_tag": extreme_panic_tag,
+                "personal_style_fit": "unverified",
+                "microcap_stampede_risk": None,
+            },
+        }
+
+    style = cached_regime.get("style_regime") if isinstance(cached_regime.get("style_regime"), dict) else {}
+    tags = cached_regime.get("market_tags") if isinstance(cached_regime.get("market_tags"), dict) else {}
+    personal_style_fit = str(style.get("personal_style_fit") or "unverified")
+    size_state = (style.get("size_axis") or {}).get("state") if isinstance(style.get("size_axis"), dict) else None
+    gd_state = (
+        (style.get("growth_dividend_axis") or {}).get("state")
+        if isinstance(style.get("growth_dividend_axis"), dict)
+        else None
+    )
+    micro_state = (style.get("microcap_risk") or {}).get("state") if isinstance(style.get("microcap_risk"), dict) else None
+    micro_risk_flag = tags.get("microcap_stampede_risk")
+    if not isinstance(micro_risk_flag, bool):
+        micro_risk_flag = (micro_state == "microcap_stampede_risk") if isinstance(micro_state, str) else None
+
+    return {
+        "regime_context_status": cache_status,
+        "style_as_of": str(cached_regime.get("as_of_trade_date") or "")[:10] or None,
+        "volume_baseline_session": volume_baseline_session,
+        "extreme_panic_threshold_basis": panic_basis,
+        "personal_style_fit": personal_style_fit,
+        "size_axis": size_state,
+        "growth_dividend_axis": gd_state,
+        "microcap_risk": micro_state,
+        "intraday_index_spreads_pct": intraday_spreads,
+        "market_tags": {
+            "extreme_panic_tag": extreme_panic_tag,
+            "personal_style_fit": personal_style_fit,
+            "microcap_stampede_risk": micro_risk_flag,
+        },
+    }
+
+
 def _resolve_prev_trade_date(
     trade_date: str,
     *,
@@ -1784,8 +1946,31 @@ def collect_public_market(
         pools_res = fut_pools.result()
         sectors_res = fut_sectors.result()
 
+    breadth = breadth_res["breadth"]
+    pools = pools_res["pools"]
+    usable_as_baseline = bool(
+        breadth is not None
+        and breadth.get("valid_count", 0) >= 4000
+        and not breadth.get("truncated", False)
+    )
+    cached_regime, regime_cache_status, regime_gap = _load_prior_regime_context(
+        runtime_dir,
+        mode=mode,
+        trade_date=target_trade_date,
+        prev_trade_date=resolved_prev_date,
+    )
+    regime_context_summary = _build_regime_context_summary(
+        cached_regime,
+        cache_status=regime_cache_status,
+        mode=mode,
+        breadth=breadth,
+        usable_as_baseline=usable_as_baseline,
+        indices=indices_res["indices"],
+    )
+
     gaps = [
         *([prev_date_gap] if prev_date_gap else []),
+        *([regime_gap] if regime_gap else []),
         *breadth_res["gaps"],
         *indices_res["gaps"],
         *pools_res["gaps"],
@@ -1797,8 +1982,6 @@ def collect_public_market(
         "pools": pools_res["source"],
         "sectors": sectors_res["source"],
     }
-    breadth = breadth_res["breadth"]
-    pools = pools_res["pools"]
     prev_ex_lu = pools_res.get("_prev_ex_lu")
     pct_by_code = breadth_res.get("_pct_by_code") or {}
     if isinstance(pools, dict):
@@ -1806,11 +1989,6 @@ def collect_public_market(
         pools.update(yday_stats)
 
     flags = evaluate_hard_flags(breadth, pools, mode=mode, slot=effective_slot)
-    usable_as_baseline = bool(
-        breadth is not None
-        and breadth.get("valid_count", 0) >= 4000
-        and not breadth.get("truncated", False)
-    )
 
     return {
         "schema_version": 1,
@@ -1831,6 +2009,8 @@ def collect_public_market(
         "pools": pools,
         "sectors": sectors_res["sectors"],
         "flags": flags,
+        "market_tags": regime_context_summary["market_tags"],
+        "regime_context_summary": regime_context_summary,
         "gaps": gaps,
         "disclaimer": "仅供理论学习和理论练习使用，不构成投资建议",
     }

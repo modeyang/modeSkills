@@ -713,6 +713,183 @@ class RuntimePublicMarketTest(unittest.TestCase):
         self.assertEqual(res["industry"]["count"], 320)
         self.assertEqual(gaps, [])
 
+    def test_red_light_2_intraday_strictly_isolates_from_close_regime_and_duckdb(self) -> None:
+        """Hard red-light #2: 10:30 intraday never queries DuckDB/index-history and never reads today's close regime."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp)
+            # Seed both T-1 (12-24, tailwind) and TODAY close (12-25, headwind) in runtime_dir.
+            (rt / "regime_context_2026-12-24.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "applicable_session": "close_only",
+                    "as_of_trade_date": "2026-12-24",
+                    "style_regime": {
+                        "personal_style_fit": "tailwind",
+                        "size_axis": {"state": "mid_small_cap"},
+                        "growth_dividend_axis": {"state": "growth_tech"},
+                        "microcap_risk": {"state": "normal"},
+                    },
+                    "market_tags": {"microcap_stampede_risk": False},
+                }),
+                encoding="utf-8",
+            )
+            (rt / "regime_context_2026-12-25.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "applicable_session": "close_only",
+                    "as_of_trade_date": "2026-12-25",
+                    "style_regime": {
+                        "personal_style_fit": "headwind",
+                        "size_axis": {"state": "large_cap"},
+                        "growth_dividend_axis": {"state": "dividend_defense"},
+                        "microcap_risk": {"state": "microcap_stampede_risk"},
+                    },
+                    "market_tags": {"microcap_stampede_risk": True},
+                }),
+                encoding="utf-8",
+            )
+
+            recorded_calls: list[list[str]] = []
+
+            def tracking_ht(args: list[str], timeout: float = 18.0) -> dict[str, Any]:
+                recorded_calls.append(list(args))
+                if args[:2] == ["market", "snapshot"]:
+                    items = [
+                        {
+                            "thscode": f"{i:06d}.SZ",
+                            "price_change_ratio_pct": -3.0 if i < 3600 else 0.5,
+                            "turnover": 1000000.0,
+                        }
+                        for i in range(4200)
+                    ]
+                    return {"total": 4200, "item": items}
+                if args[:2] == ["index", "snapshot"]:
+                    pct_map = {
+                        "000001.SH": -0.5,
+                        "399001.SZ": -1.0,
+                        "399006.SZ": -2.2,
+                        "000688.SH": -2.8,
+                        "000300.SH": -0.7,
+                        "899050.BJ": -3.1,
+                    }
+                    return {
+                        "item": [
+                            {
+                                "thscode": code,
+                                "last_price": 3000.0,
+                                "prev_price": 3020.0,
+                                "open_price": 3010.0,
+                                "high_price": 3025.0,
+                                "low_price": 2990.0,
+                                "price_change_ratio_pct": pct_map[code],
+                                "turnover": 1e11,
+                            }
+                            for code, _, _ in rpm.CORE_INDICES
+                        ]
+                    }
+                if args[:2] in (
+                    ["special", "limit-up-pool"],
+                    ["special", "limit-down-pool"],
+                    ["special", "limit-break-pool"],
+                ):
+                    return {"item": [], "pagination": {"total": 0, "pages": 1}}
+                raise AssertionError(f"forbidden intraday call: {args}")
+
+            fresh_rot = {
+                "snapshot_id": "fresh-1030",
+                "snapshot_time": "2026-12-25T10:30:00+08:00",
+                "stale": False,
+                "collection_state": "ready",
+                "benchmark": {"code": "883957.TI", "observed_at": "2026-12-25T02:30:00Z"},
+                "summary": {"strengthening": [], "weakening": []},
+            }
+            snap = rpm.collect_public_market(
+                mode="breadth",
+                slot="10:30",
+                trade_date="2026-12-25",
+                prev_trade_date="2026-12-24",
+                runtime_dir=rt,
+                hithink_call=tracking_ht,
+                http_get=self._make_heatmap_http(fresh_rot),
+                now=dt.datetime(2026, 12, 25, 10, 30, tzinfo=rpm.SHANGHAI),
+                sleep_fn=lambda _: None,
+            )
+
+            # Zero DuckDB or index history calls during intraday mode.
+            self.assertEqual(
+                [c for c in recorded_calls if c and c[0] in ("db", "data")],
+                [],
+            )
+            self.assertEqual(
+                [c for c in recorded_calls if c[:2] == ["index", "history"]],
+                [],
+            )
+
+            rcs = snap["regime_context_summary"]
+            self.assertEqual(rcs["regime_context_status"], "loaded")
+            self.assertEqual(rcs["style_as_of"], "2026-12-24")
+            self.assertEqual(rcs["volume_baseline_session"], "close_only_not_applied_intraday")
+            self.assertEqual(rcs["personal_style_fit"], "tailwind")
+            self.assertFalse(rcs["market_tags"]["microcap_stampede_risk"])
+            # Real-time extreme_panic_tag fires on intraday down_ratio=3600/4200=0.857 > 0.83.
+            self.assertTrue(rcs["market_tags"]["extreme_panic_tag"])
+            self.assertAlmostEqual(rcs["intraday_index_spreads_pct"]["gem_minus_hs300"], -1.5, places=4)
+            self.assertAlmostEqual(rcs["intraday_index_spreads_pct"]["star50_minus_hs300"], -2.1, places=4)
+            self.assertAlmostEqual(rcs["intraday_index_spreads_pct"]["bj50_minus_hs300"], -2.4, places=4)
+            self.assertEqual(rfd.scan_privacy(snap), [])
+
+            # Missing cache degrades gracefully without blocking SLA or tripping degraded.
+            empty_rt = Path(tmp) / "empty_rt"
+            empty_rt.mkdir()
+            snap_missing = rpm.collect_public_market(
+                mode="breadth",
+                slot="10:30",
+                trade_date="2026-12-25",
+                prev_trade_date="2026-12-24",
+                runtime_dir=empty_rt,
+                hithink_call=tracking_ht,
+                http_get=self._make_heatmap_http(fresh_rot),
+                now=dt.datetime(2026, 12, 25, 10, 30, tzinfo=rpm.SHANGHAI),
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(snap_missing["regime_context_summary"]["regime_context_status"], "missing_cache")
+            self.assertIsNone(snap_missing["regime_context_summary"]["style_as_of"])
+            self.assertTrue(any("regime_context_cache_missing" in g for g in snap_missing["gaps"]))
+            self.assertEqual(rfd.scan_privacy(snap_missing), [])
+
+            # Close mode with only T-1 cache must mark loaded_stale + gap (never silent fresh).
+            rt_t1_only = Path(tmp) / "rt_t1_only"
+            rt_t1_only.mkdir()
+            (rt_t1_only / "regime_context_2026-12-24.json").write_text(
+                (rt / "regime_context_2026-12-24.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            snap_close_stale = rpm.collect_public_market(
+                mode="close",
+                slot="15:00",
+                trade_date="2026-12-25",
+                prev_trade_date="2026-12-24",
+                runtime_dir=rt_t1_only,
+                hithink_call=tracking_ht,
+                http_get=self._make_heatmap_http(fresh_rot),
+                now=dt.datetime(2026, 12, 25, 15, 0, tzinfo=rpm.SHANGHAI),
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(snap_close_stale["regime_context_summary"]["regime_context_status"], "loaded_stale")
+            self.assertTrue(any("regime_context_cache_stale" in g for g in snap_close_stale["gaps"]))
+
+            # Truncated/unusable breadth must return extreme_panic_tag=None (never false panic on partial sample).
+            self.assertIsNone(
+                rpm._compute_realtime_extreme_panic_tag(
+                    {"down_ratio": 0.95, "median_pct": -5.0, "valid_count": 200, "le_minus_5": 150, "truncated": True},
+                    usable_as_baseline=False,
+                )
+            )
+            # runtime_state_chain.sanitize_observation preserves market_tags and regime_context_summary.
+            sanitized = rsc.sanitize_observation(snap)
+            self.assertEqual(sanitized["market_tags"]["personal_style_fit"], "tailwind")
+            self.assertEqual(sanitized["regime_context_summary"]["style_as_of"], "2026-12-24")
+
 
 if __name__ == "__main__":
     unittest.main()
