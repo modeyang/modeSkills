@@ -1,5 +1,21 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): 盘中零 LLM 事件哨兵、三段式防竞态队列与当日持仓 `override` CLI
+
+- **需求**：在 `a-share-intraday-analysis` 运行底座内落地零 LLM 盘中事件哨兵（持仓防线击穿、盘中切灯突变、FinAgent 突发催化与离线自检）以及当日临时持仓覆盖 CLI，解决 T-1 持仓滞后、除权日误报破成本、早盘 U 型换手误升格、队列双消费/提前锁冷却、WAL 未 checkpoint 不可见与隐私外泄风险。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_private_holdings.py`：
+    - 新增原子子命令 `override --action clear|add|update|list [--code] [--qty] [--cost] [--trade-date] [--overrides-path]`，写入 `~/.local/share/modebot-intraday/intraday_position_overrides.json`（`0700/0600` + `fcntl.flock` + `os.replace`），绑定 `trade_date` 次日自动失效、绝不修改 `portfolio.sqlite`；读取持仓视图（`intraday`/`prepost` 及哨兵复用）自动合并当日有效 override 并标 `override_applied: true`；`add` 尝试单票补刷 `ma_cache`（失败记 `gaps` 不崩溃）。
+    - 扩展腾讯实时行情解析提取真实涨停价 `f[47]`、跌停价 `f[48]`（北交所 `-1` 等 `<=0` 严格回退 `None`）与流通市值 `f[44]`，停牌/未开盘 `cur<=0` 严格置 `None`；新增 `detect_ex_dividend_gap` 除权跳空检测（`XD`/`XR`/`DR` 前缀与 `prev` 相对昨收跳空），检出时标 `cost_unadjusted_ex_dividend: true` 并强制抑制破成本误报。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`（新增）：
+    - `refresh-ma-cache`：经 `runtime_duckdb_lock.py` 只读查 `v_daily_qfq` 严格过滤 `bar_date < trade_date` 并校验 `prev_trade_date` 新鲜度，结合腾讯流通市值计算送转不变的 `avg_turn_5d` 完成静态定轨（`>=5%` 活跃轨 / `<5%` 趋势轨）与 `MA10` 落盘；
+    - 三段式防竞态队列 `precheck` → `claim` → `ack` + `heartbeat`：零网络交易日历/时段门禁（非交易日/盘前/午休/盘后 0 网络请求直接 `exit 1`），外部 I/O 独立短超时 `<=3s`、总预算 `<=10s`；15m TTL 清理、10m 租约 + `lease_token` 防双消费与迟到 ack 误杀、最多重试 1 次、仅 `ack --status delivered` 写 120m 冷却与日配额 4；所有事件物理硬锁 `delivery_channel="local_chat_only"` & `allow_feishu=False`，`sentinel_stats_YYYY-MM-DD.json` 与 `heartbeat` 严格纯整型零隐私；
+    - 三类事件精确口径：事件 1（板块分级 ±4%/±6%/±8%、腾讯真涨跌停价、双轨防线仅实际累计换手实破 `>=8%` 升格且保留 MA10 检查、同票合并只扣 1 次配额、`ma_cache_missing` fail-loud 急救）；事件 2（优先 `:18975` 且绝不因 `membership_partial=true` 降级，仅在失败/缺字段/覆盖`<95%`/陈旧/滞后`>180s` 降级复用 `hithink` 分页宽度并检 `valid>=4000`，仅允许 `yellow->red` 连续 2 轮或 P90 单轮急救快通、`red->yellow_intraday_repair` 连续 2 轮，严禁盘中产出正式绿灯）；事件 3（标准只读 URI `mode=ro` 无 `immutable=1` 实时读 WAL、naive UTC 对齐、先 `LIMIT 200` 再 LEFT JOIN `fact_signals`/`normalized_posts`、60m/6h 双时间窗、通用行业词硬剔除、主题 30m `>=2` 独立作者或硬催化动词、联动 `source_ledger.jsonl` 红旗、`finagent_offline` 45m 离线自检单日上限 1 次）；4 档避让窗抑制常规事件且不吞 FinAgent 游标，仅 `limit_down`/`P90`/`ma_cache_missing` 豁免。
+  - 离线测试、文档与控制面：新增 `tests/test_runtime_intraday_sentinel.py` 并扩展 `tests/test_runtime_private_holdings.py`（完整覆盖 7 条反常识验收硬红灯与全部 EGM 盲审回归）；更新 `SKILL.md`、`README.md` 与 `control-plane/{registry.json,skills.lock.json}`。
+- **验证**：已过 EGM 盲审（`egm-zoom-out` + `egm-codebase-details` 双路独立审查，拔刺 16 条 P0/P1/P2）；`/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis` 114 项离线单测、`tests/skill_harness` 全套测试及 `registry validate` / `lock check` / `profile resolve project/modeskills` 全绿。
+- **限制**：测试全部使用合成证券代码与临时目录/临时 SQLite，未触碰本机 `~/.local/share/modebot-intraday/`、`~/.finagent/` 或真实私域持仓；未改动 Orca 自动化或 LaunchAgents。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_private_holdings,runtime_intraday_sentinel}.py,tests/{test_runtime_private_holdings,test_runtime_intraday_sentinel}.py,SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### fix(finagent-monitor): 根修快班分析器 `KeyError: 'accepted_research'`、打分三处缺陷与盘中自适应频控
 
 - **需求**：解决 `finagent-invest-analyze-fast.sh` 与大班 `flock` 撞班时的 `KeyError: 'accepted_research'` 崩溃、修复 `scoring.py` 中 A 股核心主线漏杀/正则死代码/加权溢出 `80+` 通胀三处缺陷，并落地 launchd `WorkingDirectory` 路径无关性与交易时段自适应频控门禁。
