@@ -1,5 +1,21 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): Stage B-1 `MarketRegimeContract` 核心引擎、盘中/盘后口径硬隔离与持仓盘前盘后对齐
+
+- **需求**：基于 Stage B-0 实测历史分位标定基线，落地 `close_only` 的 `MarketRegimeContract` 核心引擎与 8 指数离线历史缓存（同步打通 `runtime_research_ledger.py evaluate-theses --index-cache-dir`），并在盘中公共盘面采集与本地私域持仓视图中实现严格的盘中/盘后防前瞻隔离与精准前置风险预警。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_regime_context.py`（新增）：实现 `close_only` 市场状态契约生成器与原子落盘（`regime_context_YYYY-MM-DD.json`，`0700/0600` 权限，落盘前必过 `scan_privacy` fail-closed 拒写，附 `survivorship_note` 与 `is_stale_for_trade_date`）：
+    - 串行增量维护 8 指数离线缓存（`883417.TI`/`883418.TI`/`000300.SH`/`000015.SH`/`000852.SH`/`399006.SZ`/`000688.SH`/`899050.BJ`）至 `<runtime_dir>/index_history_cache/<CODE>.json`，100% 兼容 `runtime_research_ledger.py::_load_index_history_bars`；
+    - 经 `runtime_duckdb_lock.py` 串行只读查询 `v_daily_qfq` 盘后宽度与量能（无量纲 `le_minus_5_ratio` 替代固定 `>=1000` 家，去趋势 `turnover_ratio_ma20_prev` 与 `sc_bj_delta_pct_prev`，滞后或有效样本 `<4000` 时禁止跨日混拼标签）；
+    - 收敛风格状态机：2 正交主轴（`300-1000` 大小盘、`双创等权-上证红利` 成长防御附 5–7 月除息季说明）+ 独立微盘踩踏风险标记（`883417-883418`），非核心 `899050.BJ` 缺失不瘫痪核心轴；采用无状态 `EMA_3d` + 严格 `<= t-1` 500d 滚动 `P25/P75`（`<250d` 自动回退静态标定基线并标 `recalibration_due: "2027-03-31"`）叠加零滞后直通（`raw_20d` 越 `P10/P90` 或同向双周期共振 `raw_20d` 越 `P25/P75` 且 `raw_5d` 越 `P10/P90`，显式输出 `trigger_reason`，严禁 `P50` 退场），配 `5d` 战术预警与确定性 `personal_style_fit`；
+    - 正交只读 `market_tags`（`extreme_panic_tag`、`weak_repair_tag`、`microcap_stampede_risk`、`sc_bj_flow_tag`）及零跨口径 320 行业轮动/象限汇总（锚定 `snapshot_id`、显式绕开 60 日空返的 `observations`、严格 `as_of` 与未来点截断，可选 `--sector-panel-json` 独立输出 `ma20_scope: "ths_industry_l2_90"`）。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_public_market.py` & `runtime_state_chain.py`：盘中模式（`--mode breadth`）仅只读加载 `date <= prev_trade_date` 且严格 `< trade_date` 的 `regime_context_*.json` 缓存（严禁盘中调 DuckDB、`index history` 或读当日收盘缓存），输出 `regime_context_summary`（`volume_baseline_session: "close_only_not_applied_intraday"`、零额外网络实时宽基价差、防截断样本误报的实时 `extreme_panic_tag` 与 T-1 风格标签），无缓存优雅降级 `missing_cache` + `gaps`；`--mode close` 遇落后缓存标 `loaded_stale`；`runtime_state_chain.py` 白名单同步保留清洗后的 `market_tags` 与 `regime_context_summary`。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_private_holdings.py`：新增 `--mode {intraday,prepost}`（默认 `intraday` 完全向后兼容且零象限/风格刷屏）；仅 `prepost` 模式叠加新鲜 `regime_context` 与 `sector-heatmap` `stock-boards` + `/api/rotation/quadrant`，对双创/北证高弹或高换手活跃轨持仓精准输出 `style_headwind_alert`（不误报主板大盘防守票）及主二级 `881*.TI` 行业 `strong_improving -> strong_weakening` 单次钝化预警（同步记录 `884*.TI`，遇 `warming`/`partial`/`membership_stale`/`stale`/4xx-5xx/`null` 均标 `unverified`），全程维持 `previous_known`、`cash_unavailable: true` 且仅发纯证券代码。
+  - 离线测试、文档与控制面：新增 `tests/test_runtime_regime_context.py` 并扩展 `test_runtime_public_market.py` 与 `test_runtime_private_holdings.py` 覆盖 5 条反常识验收硬红灯及 EGM 盲审回归；更新 `SKILL.md`、`README.md` 与 `control-plane/{registry.json,skills.lock.json}`。
+- **验证**：经 `egm-zoom-out` + `egm-codebase-details` 双路盲审完成 10 组 P0/P1/P2 拔刺；真实本机 `2026-12-25` 实盘回放 0 gaps 通过（`mid_small_cap` / `dividend_defense` / `microcap_stampede_risk` / `extreme_panic_tag=true` / `headwind` 全部命中且与 Stage B-0 小数点后 4 位一致）；`/opt/homebrew/bin/python3.11` 下 `a-share-intraday-analysis` 97 项单测、`quant-stock-selection` 7 项单测与 `skill_harness` 全量检查全绿。
+- **限制**：本机 DuckDB `v_daily_qfq` 不含历史退市股；线上 4+4 自动化配置未提前改动（留待 Stage B-2）；测试全量使用脱敏/合成数据，未触碰任何真实私域持仓。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_regime_context,runtime_public_market,runtime_private_holdings,runtime_state_chain}.py,tests/{test_runtime_regime_context,test_runtime_public_market,test_runtime_private_holdings}.py,SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(handoff-compact): 新增压缩前记忆检查点门禁、摘要显式标记与截断不压缩防护 ([#220](https://github.com/modeyang/modeSkills/issues/220))
 
 - **需求**：借鉴 Hermes agent 长对话机制（`memory_manager.py` 的 `on_pre_compress` 检查点协议、`compression_marker.py` 的非散文标记防模仿、`context_compressor.py` 的截断/拒绝防护），补齐 `handoff-compact` 在压缩前未校验交接文件是否真实落盘/完整、交接内容缺少显式「非原始记录」标记以及截断/空段时仍触发压缩的缺口，同时保持 `handoff-<YYYYMMDD>.md`、固定五段与 `HANDOFF_READY <path>` 对外契约不变。

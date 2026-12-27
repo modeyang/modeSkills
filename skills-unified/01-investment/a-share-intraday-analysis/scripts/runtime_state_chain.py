@@ -248,7 +248,7 @@ def sanitize_observation(raw: dict[str, Any], *, reject_private: bool = True) ->
     usable = bool(raw.get("usable_as_baseline", False))
     degraded = bool(raw.get("degraded", not usable))
 
-    return {
+    out_rec: dict[str, Any] = {
         "schema_version": 1,
         "trade_date": trade_date,
         "captured_at": str(raw.get("captured_at") or ""),
@@ -265,6 +265,40 @@ def sanitize_observation(raw: dict[str, Any], *, reject_private: bool = True) ->
         "flags": flags,
         "gaps": gaps,
     }
+    raw_tags = raw.get("market_tags")
+    if isinstance(raw_tags, dict):
+        clean_tags: dict[str, Any] = {}
+        for k in ("extreme_panic_tag", "microcap_stampede_risk"):
+            if k in raw_tags and (raw_tags[k] is None or isinstance(raw_tags[k], bool)):
+                clean_tags[k] = raw_tags[k]
+        if isinstance(raw_tags.get("personal_style_fit"), str):
+            clean_tags["personal_style_fit"] = raw_tags["personal_style_fit"]
+        if clean_tags:
+            out_rec["market_tags"] = clean_tags
+    raw_rcs = raw.get("regime_context_summary")
+    if isinstance(raw_rcs, dict):
+        clean_rcs: dict[str, Any] = {}
+        for k in (
+            "regime_context_status",
+            "style_as_of",
+            "volume_baseline_session",
+            "extreme_panic_threshold_basis",
+            "personal_style_fit",
+            "size_axis",
+            "growth_dividend_axis",
+            "microcap_risk",
+        ):
+            if k in raw_rcs and (raw_rcs[k] is None or isinstance(raw_rcs[k], str)):
+                clean_rcs[k] = raw_rcs[k]
+        raw_spreads = raw_rcs.get("intraday_index_spreads_pct")
+        if isinstance(raw_spreads, dict):
+            clean_rcs["intraday_index_spreads_pct"] = {
+                k: (float(raw_spreads[k]) if _is_finite_num(raw_spreads.get(k)) else None)
+                for k in ("gem_minus_hs300", "star50_minus_hs300", "bj50_minus_hs300")
+            }
+        if clean_rcs:
+            out_rec["regime_context_summary"] = clean_rcs
+    return out_rec
 
 
 @contextlib.contextmanager
