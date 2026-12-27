@@ -154,12 +154,25 @@ class BuildSectorPanelTests(unittest.TestCase):
 
             payload = json.loads(out_first.read_text(encoding="utf-8"))
             self.assertEqual(payload["as_of"], "2026-12-25")
+            self.assertEqual(payload["ma20_scope"], "ths_industry_l2_90")
+            self.assertEqual(payload["provenance"]["ma20_scope"], "ths_industry_l2_90")
+            self.assertEqual(payload["provenance"]["industry_catalog"]["ma20_scope"], "ths_industry_l2_90")
             self.assertEqual(payload["sectors"][0]["members"][0]["bars"], [{"date": "2026-12-25", "close": 12.34}])
             self.assertFalse(prov1["industry_catalog"]["cache_hit"])
             self.assertEqual(prov1["membership"]["cache_hits"], 0)
             # Second run on the same Sunday must hit both catalog and constituent caches.
             self.assertTrue(prov2["industry_catalog"]["cache_hit"])
             self.assertEqual(prov2["membership"]["cache_hits"], 1)
+
+    def test_duckdb_lock_granularity_only_locks_db_and_data_subcommands(self) -> None:
+        self.assertTrue(bsp._needs_duckdb_lock(("db", "query", "--sql", "SELECT 1")))
+        self.assertTrue(bsp._needs_duckdb_lock(("db", "export", "--sql", "SELECT 1")))
+        self.assertTrue(bsp._needs_duckdb_lock(("data", "sync")))
+        self.assertFalse(bsp._needs_duckdb_lock(("index", "catalog", "--tag", "industry")))
+        self.assertFalse(bsp._needs_duckdb_lock(("index", "constituents", "--thscode", "881101.TI")))
+        self.assertFalse(bsp._needs_duckdb_lock(("index", "history", "--thscode", "883957.TI")))
+        self.assertFalse(bsp._needs_duckdb_lock(("market", "calendar")))
+        self.assertFalse(bsp._needs_duckdb_lock(("special", "limit-up-pool")))
 
     def test_cli_exit_code_2_and_stderr_message_when_qfq_lags(self) -> None:
         stderr = io.StringIO()

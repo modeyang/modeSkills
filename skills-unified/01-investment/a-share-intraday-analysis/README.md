@@ -33,11 +33,13 @@ Agent 先调用现有工具 `get_trading_phase(CN)` 和 `get_market_review(A)` �
 | 模块 | 命令示例 | 核心契约 |
 | --- | --- | --- |
 | `runtime_calendar.py` | `python3.11 scripts/runtime_calendar.py --check-today` / `--refresh` | 年度交易日历缓存与零网络预检（退出码 `0` 交易日、`1` 非交易日、`2` 日历不可用） |
-| `runtime_public_market.py` | `python3.11 scripts/runtime_public_market.py --mode breadth --slot 10:30 [--trade-date YYYY-MM-DD]` | 纯公共盘面并发采集（宽度三腿 failover、6 指数统一 Schema、三池翻页与 `break_rate`、本机 `sector-heatmap` 4s 优先及轮动快照 `Asia/Shanghai` 交易日/新鲜度硬门禁，异常降级 `hithink`）；物理隔离 `portfolio.sqlite`，不自动标绿灯 |
-| `runtime_state_chain.py` | `python3.11 scripts/runtime_state_chain.py append` / `green-light` | `fcntl.flock` + 原子写 `YYYY-MM-DD.jsonl`、allowlist 禁私域、同源同模式且样本飘移 ≤5% 才算 Δ、自动回溯正常基线、3 日绿灯直读近 3 日 `.jsonl` |
-| `runtime_feishu_deliver.py` | `python3.11 scripts/runtime_feishu_deliver.py --dry-run` | 飞书 Card 2.0 隐私门禁（`PRIVATE_FIELDS` + 静态禁词 + 可选只读动态指纹）与 `intraday-YYYYMMDD-HHMM` 本地/服务端双查重幂等投递 |
+| `runtime_duckdb_lock.py` | （跨技能公共锁库） | `~/.cache/hithink-finance-db.lock` `fcntl.flock` 独占锁 + 同线程安全重入 + ≤3 次短退避重试；仅串行化本地 DuckDB `db`/`data` 子命令，纯远端 `special`/`index`/`market` 零阻塞 |
+| `runtime_public_market.py` | `python3.11 scripts/runtime_public_market.py --mode breadth --slot 10:30 [--trade-date YYYY-MM-DD] [--prev-trade-date YYYY-MM-DD]` | 纯公共盘面并发采集：三池统一 `ex_st_new` 过滤与 T-1 `--date-ms` 回补缓存（`pools_YYYY-MM-DD.json`）、`promotion_1to2_rate`/`promotion_2plus_rate`（分母=0 返 `null` + `empty_prev_pool`）、零额外请求 `yesterday_limit_up_median_pct`、SOUL.md 三灯红灯（`market_light`/`market_tags`，上午暂定不误触红灯）、`sector-heatmap` `view=matrix` 并发分离超时与 `prev_session_expected` 区分、降级上限 400 行业 |
+| `runtime_state_chain.py` | `python3.11 scripts/runtime_state_chain.py append` / `green-light` | `fcntl.flock` + 原子写 `YYYY-MM-DD.jsonl`、allowlist + 中文私域门禁、同源同模式且样本飘移 ≤5% 才算 Δ、严格收盘记录 3 日绿灯（连续 2 日中位数 `>+0.5%` + 放量 + 主线连续 3 日宽度 `>60%`，缺失或 `unverified` 返回 `unverified`） |
+| `runtime_feishu_deliver.py` | `python3.11 scripts/runtime_feishu_deliver.py --dry-run` | 飞书 Card 2.0 精准隐私门禁（结构化 JSON key + 15 条中文私域短语 + 动态账号/持仓上下文指纹，无 `raw`/`cost` 英文词假阳性）与 `intraday-YYYYMMDD-HHMM` 幂等投递 |
 | `runtime_private_holdings.py` | `python3.11 scripts/runtime_private_holdings.py [--refresh-ma-cache]` | 仅限本地 Orca Chat 的 T-1 只读持仓视图（经 `portfolio-sync` 质量门取数 + 腾讯实时价），强制输出 `previous_known`、`cash_unavailable: true` 与局限声明，严禁输出 VWAP 或接飞书 |
-| `runtime_flywheel.py` | `python3.11 scripts/runtime_flywheel.py record-decision \| weekly-audit \| monthly-backtest` | 决策记录强校验 `bench_code`/`falsification_rule`、周度工程与纪律事实审计（隐私拦截 >0 亮硬红灯、最多 2 条待拍板候选、不自动建工单）、月度 T+5 回测（`N < 10` 返回 `insufficient_sample`） |
+| `runtime_flywheel.py` | `python3.11 scripts/runtime_flywheel.py record-decision \| weekly-audit \| monthly-backtest` | 决策记录强校验 `bench_code`/`falsification_rule`、周审按盘中 4 档（`09:26`/`10:30`/`11:30`/`14:40`）核验（收盘 `15:00` 单独统计不冲抵缺档）+ `decisions` / `external_theses` 双账本物理隔离（严禁混凑 `N>=10`）、月度 T+5 回测支持自动接本地 DuckDB `v_daily_hfq` |
+| `runtime_research_ledger.py` | `python3.11 scripts/runtime_research_ledger.py write-card \| record-source \| author-scorecard \| record-thesis \| evaluate-theses` | 外源研究 4 短板确定性闭环：结构化研究卡与 T2 EGM 盲审硬闸门（未过盲审物理拒写 `03_memory/signals/`）、作者来源台账与硬伤红旗积分卡（`N<10` 不报虚假胜率）、零未来函数 `theses.jsonl`（盘后/休市强制 `next_open`，禁静态 `qfq`）、单次 `v_daily_hfq` 后复权评估（含停牌顺延、`T+0_intraday`、全 A 中位数超额、离线指数缓存诚实标注与幸存者偏差声明）；物理隔离私域持仓且不调用任何 `finagent` 写入脚本 |
 
 ## 三级能力降级
 

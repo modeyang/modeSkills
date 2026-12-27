@@ -46,13 +46,15 @@ MAX_TEXT_BYTES = 30 * 1024
 MARKER = "投递幂等键："
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-# Aligned with a-share-auction-analysis/scripts/render.py PRIVATE_FIELDS.
+# Structured private JSON keys (exact key matching only; intentionally excludes `raw` / `raw_count`).
 PRIVATE_FIELDS: tuple[str, ...] = (
     "account", "account_id", "quantity", "cost", "market_value", "pnl",
-    "profit", "liability", "broker", "raw", "cash", "position_id",
-    "hold_rate", "hold_profit",
+    "profit", "liability", "broker", "cash", "position_id",
+    "hold_rate", "hold_profit", "t1_cost", "t1_cost_est_pnl", "t1_cost_est_pnl_pct",
+    "available_cash", "total_asset", "total_assets",
 )
 
+# High-specificity technical private identifiers that never appear in public market prose.
 STATIC_FORBIDDEN_TOKENS: tuple[str, ...] = (
     "#sec-6",
     "b-ledger",
@@ -62,15 +64,42 @@ STATIC_FORBIDDEN_TOKENS: tuple[str, ...] = (
     "rzrqFundKey",
     "fund_key",
     "account_id",
+    "position_id",
+    "hold_profit",
+    "hold_rate",
+    "t1_cost",
+    "t1_cost_est_pnl",
+    "t1_cost_est_pnl_pct",
+    "available_cash",
+    "total_asset",
+    "total_assets",
 )
 
-_PRIVATE_FIELD_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(f) for f in PRIVATE_FIELDS) + r")\b",
-    re.IGNORECASE,
+# High-confidence Chinese private portfolio phrases.
+CHINESE_PRIVATE_PHRASES: tuple[str, ...] = (
+    "持仓成本",
+    "可用现金",
+    "总资产",
+    "账户浮盈",
+    "账户浮亏",
+    "融资负债",
+    "持仓市值",
+    "可用资金",
+    "持股数量",
+    "账户余额",
+    "资金账号",
+    "券商账号",
+    "持仓明细",
+    "个股浮盈",
+    "当日盈亏",
 )
+
 _PRIVATE_KEY_SET = frozenset(k.lower() for k in PRIVATE_FIELDS) | frozenset({
     "positions", "holdings", "rzrqfundkey", "fund_key",
 })
+_PRIVATE_CONTEXT_RE = re.compile(
+    r"(?:持仓|成本|股数|仓位|浮盈|浮亏|买入均价|卖出均价|持股|账户|负债|市值占比)"
+)
 
 
 class DeliveryError(Exception):
@@ -99,10 +128,18 @@ def make_idempotency_key(trade_date: str, slot: str) -> str:
     clean_date = trade_date.strip().replace("-", "")
     if not re.fullmatch(r"\d{8}", clean_date):
         raise ValueError(f"invalid trade_date for idempotency key: {trade_date!r}")
-    digits = re.sub(r"[^0-9]", "", slot.strip())
-    if len(digits) < 4:
-        raise ValueError(f"invalid slot for idempotency key: {slot!r}")
-    hhmm = digits[:4]
+    slot_clean = slot.strip().lower()
+    if slot_clean == "close":
+        hhmm = "1500"
+    else:
+        time_match = re.match(r"^(\d{1,2}):(\d{2})", slot_clean)
+        if time_match:
+            hhmm = f"{int(time_match.group(1)):02d}{int(time_match.group(2)):02d}"
+        else:
+            digits = re.sub(r"[^0-9]", "", slot_clean)
+            if len(digits) < 4:
+                raise ValueError(f"invalid slot for idempotency key: {slot!r}")
+            hhmm = digits[:4]
     return f"intraday-{clean_date}-{hhmm}"
 
 
@@ -139,10 +176,23 @@ def _iter_all_keys_and_strings(node: Any) -> Iterator[tuple[str, str]]:
         yield ("str", node)
 
 
+def _is_high_entropy_value_fp(val: str) -> bool:
+    if len(val) < 6 or not any(ch.isdigit() for ch in val):
+        return False
+    # Avoid matching round public numbers like "100000" or "500000" without decimals.
+    digits_only = val.replace(",", "")
+    if digits_only.isdigit() and digits_only.endswith("000"):
+        return False
+    return True
+
+
 def extract_dynamic_fingerprints(portfolio_db: str | Path) -> list[str]:
     """Read high-specificity private identifiers from portfolio.sqlite in read-only mode.
 
     Fingerprints are kept strictly in memory and never logged or printed.
+    Returns:
+      * Account IDs and high-precision value strings as direct fingerprints
+      * Holding code/6-digit base/name entries prefixed with `holding:` for context-window matching
     """
     db_path = Path(portfolio_db).expanduser()
     if not db_path.is_file():
@@ -156,7 +206,17 @@ def extract_dynamic_fingerprints(portfolio_db: str | Path) -> list[str]:
             }
             if "observed_snapshots" in tables:
                 rows = conn.execute(
-                    "SELECT account, payload FROM observed_snapshots ORDER BY date DESC, run_id DESC LIMIT 5"
+                    """
+                    SELECT s.account, s.payload
+                    FROM observed_snapshots s
+                    INNER JOIN (
+                        SELECT account, MAX(date || '#' || printf('%012d', run_id)) AS latest_key
+                        FROM observed_snapshots
+                        GROUP BY account
+                    ) latest
+                    ON s.account = latest.account
+                    AND (s.date || '#' || printf('%012d', s.run_id)) = latest.latest_key
+                    """
                 ).fetchall()
                 for account, payload_raw in rows:
                     if isinstance(account, str) and len(account.strip()) >= 5:
@@ -173,11 +233,38 @@ def extract_dynamic_fingerprints(portfolio_db: str | Path) -> list[str]:
                             if not isinstance(pos, dict):
                                 continue
                             val = str(pos.get("value") or "").strip()
-                            if len(val) >= 6 and any(ch.isdigit() for ch in val):
+                            if _is_high_entropy_value_fp(val):
                                 fingerprints.add(val)
+                            thscode = str(pos.get("thscode") or "").strip()
+                            if len(thscode) >= 6:
+                                fingerprints.add(f"holding:{thscode}")
+                                base6 = thscode.split(".", 1)[0]
+                                if len(base6) == 6 and base6.isdigit():
+                                    fingerprints.add(f"holding:{base6}")
+                            code = str(pos.get("code") or "").strip()
+                            if len(code) >= 6:
+                                fingerprints.add(f"holding:{code}")
+                            name = str(pos.get("name") or "").strip()
+                            if len(name) >= 2:
+                                fingerprints.add(f"holding:{name}")
     except sqlite3.Error:
         return []
     return sorted(fingerprints, key=len, reverse=True)
+
+
+def _holding_matches_with_context(text: str, holding_tok: str, window: int = 40) -> bool:
+    lower_text = text.lower()
+    lower_tok = holding_tok.lower()
+    start = 0
+    while True:
+        idx = lower_text.find(lower_tok, start)
+        if idx < 0:
+            return False
+        left = max(0, idx - window)
+        right = min(len(text), idx + len(holding_tok) + window)
+        if _PRIVATE_CONTEXT_RE.search(text[left:right]):
+            return True
+        start = idx + len(holding_tok)
 
 
 def scan_privacy(
@@ -185,22 +272,35 @@ def scan_privacy(
     *,
     dynamic_fingerprints: list[str] | None = None,
 ) -> list[str]:
-    """Scan raw payload or card for private field names, static tokens, and dynamic fingerprints."""
+    """Scan payload or card using structured JSON keys, high-confidence Chinese phrases, and dynamic fingerprints.
+
+    Intentionally avoids bare English word matches like `raw`, `cost`, `profit`, `cash`, or `broker`
+    inside free-form text so public fields such as `raw_count` or `01_sources/raw/` are never false-blocked.
+    """
     hits: list[str] = []
     for kind, text in _iter_all_keys_and_strings(payload):
-        if kind == "key" and text.lower() in _PRIVATE_KEY_SET:
-            hits.append(f"private-key:{text}")
+        if kind == "key":
+            if text.lower() in _PRIVATE_KEY_SET:
+                hits.append(f"private-key:{text}")
             continue
         lower_text = text.lower()
         for token in STATIC_FORBIDDEN_TOKENS:
             if token.lower() in lower_text:
                 hits.append(f"static-token:{token}")
-        match = _PRIVATE_FIELD_RE.search(text)
-        if match:
-            hits.append(f"private-field:{match.group(0)}")
+        for phrase in CHINESE_PRIVATE_PHRASES:
+            if phrase in text:
+                hits.append(f"private-phrase:{phrase}")
         if dynamic_fingerprints:
             for fp in dynamic_fingerprints:
-                if fp and fp in text:
+                if not fp:
+                    continue
+                if fp.startswith("holding:"):
+                    holding_tok = fp[len("holding:"):]
+                    if holding_tok and _holding_matches_with_context(text, holding_tok):
+                        # Never include the fingerprint value in any error message or log.
+                        hits.append("dynamic-holding-fingerprint-hit")
+                        break
+                elif fp.lower() in lower_text:
                     # Never include the fingerprint value in any error message or log.
                     hits.append("dynamic-fingerprint-hit")
                     break
@@ -277,9 +377,16 @@ def build_public_card(snapshot: dict[str, Any], key: str) -> dict[str, Any]:
         f"涨停 {pools.get('limit_up_count', 'N/A')} | 跌停 {pools.get('limit_down_count', 'N/A')} | "
         f"炸板 {pools.get('limit_break_count', 'N/A')} | 炸板率 {pools.get('break_rate', 'N/A')}"
     )
+    p2_display = (
+        f"{flags['promotion_2plus_rate']}"
+        if flags.get("promotion_2plus_rate") is not None
+        else flags.get("promotion_2plus_status", "unverified")
+    )
+    if flags.get("promotion_2plus_provisional"):
+        p2_display = f"{p2_display}(盘中暂定)"
     flag_line = (
-        f"宽度红灯={flags.get('red_breadth_hit')} | 炸板红灯={flags.get('red_break_hit')} | "
-        f"2+晋级率={flags.get('promotion_2plus_status', 'unverified')}"
+        f"宽度红灯={flags.get('red_breadth_hit')} | 接力红灯={flags.get('red_relay_hit', False)} | "
+        f"2+晋级率={p2_display}"
     )
 
     elements: list[dict[str, Any]] = [
@@ -589,7 +696,7 @@ def deliver_public_snapshot(
                 "artifact_digest": digest,
                 "trade_date": trade_date,
                 "message_id": message_id,
-                "delivered_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+                "delivered_at": current.astimezone(dt.UTC).isoformat(timespec="seconds"),
                 "verified": True,
             })
             return {**record, "status": "sent", "verified": True}

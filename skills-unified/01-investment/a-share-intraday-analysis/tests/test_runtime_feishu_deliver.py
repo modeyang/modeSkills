@@ -158,6 +158,60 @@ class RuntimeFeishuDeliverTest(unittest.TestCase):
         self.assertEqual(res["idempotency_key"], "intraday-20261223-1130")
         self.assertEqual(fake.calls, [])
 
+    def test_red_light_5_privacy_positive_and_negative_filters(self) -> None:
+        """Hard red-light #5: block Chinese private phrases & dynamic fingerprints; never false-positive on raw/cost prose."""
+        # Positive: Chinese private phrases MUST be blocked
+        for phrase in ("持仓成本 18.5 元", "可用现金 50万", "总资产 120万", "账户浮盈 +3.2万", "融资负债 20万"):
+            with self.subTest(private_phrase=phrase):
+                snap = _sample_public_snapshot()
+                snap["gaps"] = [f"泄漏测试: {phrase}"]
+                hits = rfd.scan_privacy(snap)
+                self.assertTrue(hits, f"expected privacy hit for {phrase}")
+
+        # Positive: structured private JSON keys MUST be blocked
+        dirty_key_snap = _sample_public_snapshot()
+        dirty_key_snap["cost"] = 12.34
+        self.assertTrue(rfd.scan_privacy(dirty_key_snap))
+
+        # Positive: dynamic holding fingerprint with private context MUST be blocked without echoing code
+        db_path = Path(self._tmp.name) / "synth_holding_fp.sqlite"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE observed_snapshots(run_id INTEGER, account TEXT, date TEXT, source_time TEXT, payload TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO observed_snapshots VALUES (1, 'ACCT_999888', '2026-12-25', '2026-12-25T15:00:00+08:00', ?)",
+                (json.dumps({
+                    "account_id": "ACCT_999888",
+                    "positions": [{"code": "300115", "thscode": "300115.SZ", "name": "示例持仓股", "value": "345678.90"}],
+                }),),
+            )
+            conn.commit()
+        fps = rfd.extract_dynamic_fingerprints(db_path)
+        leaked_holding = _sample_public_snapshot()
+        leaked_holding["gaps"] = ["300115 仓位占比过高"]
+        hits_fp = rfd.scan_privacy(leaked_holding, dynamic_fingerprints=fps)
+        self.assertIn("dynamic-holding-fingerprint-hit", hits_fp)
+        self.assertNotIn("300115", json.dumps(hits_fp))
+
+        # Negative: public raw_count / 01_sources/raw/ / English cost/profit/cash/broker prose MUST pass!
+        clean_public = _sample_public_snapshot()
+        clean_public["breadth"]["raw_count"] = 5100
+        clean_public["pools"]["raw_counts"] = {"limit_up_count": 42}
+        clean_public["gaps"] = [
+            "source path 01_sources/raw/2026-12-25.md",
+            "unit cost declined 12%, operating profit margin expanded, free cash flow strong, broker consensus",
+            "raw_count=5100 verified",
+        ]
+        self.assertEqual(rfd.scan_privacy(clean_public, dynamic_fingerprints=fps), [])
+        res = rfd.deliver_public_snapshot(
+            clean_public,
+            receipt_dir=self.receipt_dir,
+            portfolio_db=db_path,
+            dry_run=True,
+        )
+        self.assertEqual(res["status"], "dry_run")
+
 
 if __name__ == "__main__":
     unittest.main()

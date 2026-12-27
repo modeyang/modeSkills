@@ -227,7 +227,10 @@ class RuntimePublicMarketTest(unittest.TestCase):
         self.assertEqual(snap["pools"]["boards"], {"1": 2, "3": 1})
         self.assertEqual(snap["pools"]["max_board"], 3)
         self.assertTrue(snap["flags"]["red_breadth_hit"])
-        self.assertTrue(snap["flags"]["red_break_hit"])
+        self.assertTrue(snap["flags"]["break_rate_gt_35"])
+        self.assertFalse(snap["flags"]["red_relay_hit"])
+        self.assertTrue(snap["flags"]["any_red_light_hit"])
+        self.assertEqual(snap["flags"]["market_light"], "red")
         self.assertEqual(snap["flags"]["promotion_2plus_status"], "unverified")
         self.assertNotIn("green_light", snap["flags"])
         self.assertEqual(snap["source_chain"]["sectors"], "hithink-finance(index-catalog)")
@@ -511,6 +514,204 @@ class RuntimePublicMarketTest(unittest.TestCase):
         clean = rsc.sanitize_observation(snap)
         self.assertEqual(clean["sectors"]["rotation"]["snapshot_id"], "fresh20261225")
         self.assertEqual(len(clean["sectors"]["rotation"]["strengthening"]), 5)
+
+    def test_unified_ex_st_new_pools_promotion_rates_and_yesterday_median(self) -> None:
+        """T-1 pool backfill via --date-ms, unified ex_st_new filtering across 3 pools, and zero-extra-call median."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rt_dir = Path(tmpdir) / "rt"
+
+            def fake_ht(args: list[str], timeout: float = 18.0) -> dict[str, Any]:
+                if args[:2] == ["market", "snapshot"]:
+                    return {
+                        "total": 4200,
+                        "item": [
+                            {"thscode": "000001.SZ", "price_change_ratio_pct": 10.0, "turnover": 1e8},
+                            {"thscode": "000002.SZ", "price_change_ratio_pct": -2.0, "turnover": 1e8},
+                            {"thscode": "000003.SZ", "price_change_ratio_pct": 4.0, "turnover": 1e8},
+                            {"thscode": "000004.SZ", "price_change_ratio_pct": None, "turnover": 0.0},
+                            *[
+                                {"thscode": f"60{i:04d}.SH", "price_change_ratio_pct": 0.2, "turnover": 1e6}
+                                for i in range(4196)
+                            ],
+                        ],
+                    }
+                if args[:2] == ["index", "snapshot"]:
+                    return {
+                        "item": [
+                            {"thscode": code, "last_price": 3200.0, "prev_price": 3190.0, "open_price": 3195.0,
+                             "high_price": 3210.0, "low_price": 3185.0, "price_change_ratio_pct": 0.3, "turnover": 1e11}
+                            for code, _, _ in rpm.CORE_INDICES
+                        ]
+                    }
+                if args[:2] == ["special", "limit-up-pool"] and "--date-ms" in args:
+                    # T-1 pool: 3 ex_st_new (2 first-board, 1 2+-board) + 1 ST + 1 New
+                    return {
+                        "item": [
+                            {"thscode": "000001.SZ", "name": "平安银行", "is_st": False, "is_new": False, "continue_day_cnt": 1},
+                            {"thscode": "000002.SZ", "name": "万科A", "is_st": False, "is_new": False, "continue_day_cnt": 1},
+                            {"thscode": "000003.SZ", "name": "国华网安", "is_st": False, "is_new": False, "continue_day_cnt": 2},
+                            {"thscode": "000004.SZ", "name": "停牌样本", "is_st": False, "is_new": False, "continue_day_cnt": 3},
+                            {"thscode": "600136.SH", "name": "ST明诚", "is_st": True, "is_new": False, "continue_day_cnt": 2},
+                            {"thscode": "688815.SH", "name": "N羲禾", "is_st": False, "is_new": True, "continue_day_cnt": 1},
+                        ],
+                        "pagination": {"total": 6, "pages": 1},
+                    }
+                if args[:2] == ["special", "limit-up-pool"]:
+                    # Today: 000001 promoted 1->2, 000003 promoted 2->3? No, only 000001 + TCL科技 + 1 ST
+                    return {
+                        "item": [
+                            {"thscode": "000001.SZ", "name": "平安银行", "is_st": False, "is_new": False, "continue_day_cnt": 2},
+                            {"thscode": "000100.SZ", "name": "TCL科技", "is_st": False, "is_new": False, "continue_day_cnt": 1},
+                            {"thscode": "002501.SZ", "name": "*ST利源", "is_st": True, "is_new": False, "continue_day_cnt": 2},
+                        ],
+                        "pagination": {"total": 3, "pages": 1},
+                    }
+                if args[:2] == ["special", "limit-down-pool"]:
+                    # No is_st/is_new fields on limit-down-pool; ST filtered by name predicate.
+                    return {
+                        "item": [
+                            {"thscode": "002406.SZ", "name": "远东传动"},
+                            {"thscode": "600136.SH", "name": "ST明诚"},
+                            {"thscode": "002501.SZ", "name": "*ST利源"},
+                            {"thscode": "300999.SZ", "name": "某某退"},
+                        ],
+                        "pagination": {"total": 4, "pages": 1},
+                    }
+                if args[:2] == ["special", "limit-break-pool"]:
+                    return {
+                        "item": [
+                            {"thscode": "300066.SZ", "name": "三川智慧"},
+                            {"thscode": "300067.SZ", "name": "正常股B"},
+                            {"thscode": "688815.SH", "name": "N羲禾"},
+                        ],
+                        "pagination": {"total": 3, "pages": 1},
+                    }
+                raise AssertionError(f"unexpected call: {args}")
+
+            # 10:30 morning slot: provisional=True -> even with p2=0 < 0.20 & break_rate=0.5 > 0.35, MUST NOT trigger red_relay_hit
+            snap_am = rpm.collect_public_market(
+                mode="breadth",
+                slot="10:30",
+                trade_date="2026-12-25",
+                prev_trade_date="2026-12-24",
+                runtime_dir=rt_dir,
+                hithink_call=fake_ht,
+                http_get=self._make_heatmap_http({
+                    "snapshot_id": "m1",
+                    "snapshot_time": "2026-12-25T10:30:00+08:00",
+                    "stale": False,
+                    "collection_state": "ready",
+                    "coverage": {"returned": 5, "total": 5},
+                    "breadth_provenance": {"membership_partial": False},
+                    "rows": [
+                        {"code": f"88110{i}.TI", "name": f"行业{i}", "daily_change_pct": 2.0 - i * 0.2,
+                         "breadth": {"advancer_share_pct": 72.0 - i * 5.0, "coverage_pct": 100.0, "membership_partial": False}}
+                        for i in range(5)
+                    ],
+                    "summary": {"strengthening": [{"code": "881100.TI", "name": "行业0"}], "weakening": []},
+                }),
+                now=dt.datetime(2026, 12, 25, 10, 30, tzinfo=rpm.SHANGHAI),
+                sleep_fn=lambda _: None,
+            )
+            pools = snap_am["pools"]
+            self.assertEqual(pools["caliber"], "ex_st_new")
+            self.assertEqual(pools["limit_up_count"], 2)  # 000001 + TCL科技 (*ST利源 filtered)
+            self.assertEqual(pools["limit_down_count"], 1)  # only 远东传动 (3 ST/退 filtered)
+            self.assertEqual(pools["limit_break_count"], 2)  # N羲禾 filtered
+            self.assertEqual(pools["raw_counts"]["limit_down_count"], 4)
+            self.assertEqual(pools["raw_counts"]["st_or_new_filtered"]["limit_down"], 3)
+            self.assertAlmostEqual(pools["break_rate"], 0.5)
+            self.assertAlmostEqual(pools["promotion_1to2_rate"], 0.5)  # 1 of 2
+            self.assertAlmostEqual(pools["promotion_2plus_rate"], 0.0)  # 0 of 2
+            # Yesterday limit-up ex_st_new matched pcts: 000001(10.0), 000002(-2.0), 000003(4.0); 000004 suspended (None)
+            self.assertEqual(pools["yesterday_limit_up_matched_count"], 3)
+            self.assertEqual(pools["yesterday_limit_up_prev_total"], 4)
+            self.assertAlmostEqual(pools["yesterday_limit_up_median_pct"], 4.0)
+            # T-1 cache written; today's morning pool NOT written as close cache
+            self.assertTrue((rt_dir / "pools_2026-12-24.json").is_file())
+            self.assertFalse((rt_dir / "pools_2026-12-25.json").exists())
+            # Morning slot: provisional=True -> NO false red light!
+            self.assertTrue(snap_am["flags"]["promotion_2plus_provisional"])
+            self.assertFalse(snap_am["flags"]["red_relay_hit"])
+            self.assertFalse(snap_am["flags"]["any_red_light_hit"])
+            # Mainline breadth from view=matrix
+            self.assertEqual(snap_am["sectors"]["mainline_breadth_status"], "verified")
+            self.assertAlmostEqual(snap_am["sectors"]["mainline_breadth_ratio"], 0.72)
+            self.assertEqual(snap_am["sectors"]["mainline_name"], "行业0")
+
+            # 14:40 slot: non-provisional -> promotion_2plus=0.0 < 0.20 AND break_rate=0.5 > 0.35 triggers red_relay_hit!
+            snap_pm = rpm.collect_public_market(
+                mode="breadth",
+                slot="14:40",
+                trade_date="2026-12-25",
+                prev_trade_date="2026-12-24",
+                runtime_dir=rt_dir,
+                hithink_call=fake_ht,
+                http_get=self._make_heatmap_http({
+                    "snapshot_id": "m2",
+                    "snapshot_time": "2026-12-25T14:40:00+08:00",
+                    "stale": False,
+                    "collection_state": "ready",
+                    "coverage": {"returned": 5, "total": 5},
+                    "breadth_provenance": {"membership_partial": True},
+                    "rows": [],
+                    "summary": {"strengthening": [], "weakening": []},
+                }),
+                now=dt.datetime(2026, 12, 25, 14, 40, tzinfo=rpm.SHANGHAI),
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(snap_pm["pools"]["prev_pool_source"], "cache")
+            self.assertFalse(snap_pm["flags"]["promotion_2plus_provisional"])
+            self.assertTrue(snap_pm["flags"]["red_relay_hit"])
+            self.assertTrue(snap_pm["flags"]["any_red_light_hit"])
+            self.assertEqual(snap_pm["flags"]["market_light"], "red")
+            # membership_partial=True -> mainline_breadth_status must be unverified
+            self.assertEqual(snap_pm["sectors"]["mainline_breadth_status"], "unverified")
+            self.assertIsNone(snap_pm["sectors"]["mainline_breadth_ratio"])
+
+    def test_pre_market_rotation_distinguishes_prev_session_expected_from_stale(self) -> None:
+        """At 09:26 pre-market, prev_trade_date rotation is marked prev_session_expected, older date still blocked."""
+        prev_day_rot = {
+            "snapshot_id": "prev24",
+            "snapshot_time": "2026-12-24T15:00:00+08:00",
+            "stale": False,
+            "collection_state": "ready",
+            "benchmark": {"code": "883957.TI", "observed_at": "2026-12-24T07:00:05Z"},
+            "summary": {"strengthening": [{"code": "881101.TI", "name": "半导体"}], "weakening": []},
+        }
+        rot_ok, gap_ok = rpm._validate_rotation_summary(
+            prev_day_rot, trade_date="2026-12-25", slot="09:26", mode="breadth", prev_trade_date="2026-12-24"
+        )
+        self.assertIsNotNone(rot_ok)
+        self.assertIsNone(gap_ok)
+        assert rot_ok is not None
+        self.assertEqual(rot_ok["date_alignment"], "prev_session_expected")
+
+        # Older date (12-23) is still rejected as stale even at 09:26
+        older_rot = {**prev_day_rot, "snapshot_time": "2026-12-23T15:00:00+08:00", "benchmark": {"observed_at": "2026-12-23T07:00:05Z"}}
+        rot_bad, gap_bad = rpm._validate_rotation_summary(
+            older_rot, trade_date="2026-12-25", slot="09:26", mode="breadth", prev_trade_date="2026-12-24"
+        )
+        self.assertIsNone(rot_bad)
+        self.assertIsNotNone(gap_bad)
+
+    def test_hithink_sector_fallback_cap_covers_all_320_industries(self) -> None:
+        """Fallback industry cap raised to 400 so all 320 industries are covered without truncation."""
+        items = [{"thscode": f"88{i:04d}.TI", "name": f"行业{i}"} for i in range(320)]
+
+        def fake_ht(args: list[str], timeout: float = 18.0) -> dict[str, Any]:
+            if args[:2] == ["index", "catalog"]:
+                return {"item": items}
+            if args[:2] == ["index", "snapshot"]:
+                codes = args[args.index("--thscodes") + 1].split(",")
+                return {"item": [{"thscode": c, "price_change_ratio_pct": 1.0, "turnover": 1e8} for c in codes]}
+            raise AssertionError(args)
+
+        gaps: list[str] = []
+        res = rpm._collect_sectors_from_hithink(fake_ht, gaps)
+        assert res is not None
+        self.assertEqual(res["industry"]["count"], 320)
+        self.assertEqual(gaps, [])
 
 
 if __name__ == "__main__":

@@ -111,6 +111,6 @@ uncertainties: []
 
 ## Routing boundaries
 
-- 市场状态门由 `a-share-market-state` 负责；本技能接收其状态作为可选输入，不重写市场状态。
+- 市场状态门由 `a-share-market-state` / `a-share-intraday-analysis` 负责（命名隔离：市场三灯用 `market_light` / `market_tags`，本技能板块阶段用 `sector_stage`）；`build_sector_panel.py` 保留 `881*.TI` 范围并显式标注 `ma20_scope: "ths_industry_l2_90"`，本地 DuckDB 调用经 `~/.cache/hithink-finance-db.lock` 串行。
 - 新闻/公告检索由相应数据或研究技能负责；本技能只规定证据如何进入复核层。
 - 单一策略参数放在策略 reference；不要把策略阈值散落在编排层、报告模板或供应商 Adapter 中。
