@@ -265,7 +265,7 @@ class RuntimePublicMarketTest(unittest.TestCase):
                 ]
             }
         if args[:2] == ["special", "limit-up-pool"]:
-            return {"item": [{"thscode": "000001.SZ", "continue_day_cnt": 2}], "pagination": {"total": 1, "pages": 1}}
+            return {"item": [{"thscode": "000001.SZ", "name": "平安银行", "is_st": False, "is_new": False, "continue_day_cnt": 2}], "pagination": {"total": 1, "pages": 1}}
         if args[:2] == ["special", "limit-down-pool"]:
             return {"item": [], "pagination": {"total": 0, "pages": 1}}
         if args[:2] == ["special", "limit-break-pool"]:

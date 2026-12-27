@@ -569,12 +569,28 @@ class StageAResearchLedgerAndRedLightsTest(unittest.TestCase):
         self.assertEqual(rpm._infer_thscode("600519"), "600519.SH")
         self.assertEqual(rpm._infer_thscode("000001"), "000001.SZ")
 
-        # 2. SSE delisting (`退市商城`) and ex-dividend ST (`DR*ST利源`) caught without false positives
+        # 2. Enhanced NFKC ST/delisting/new regex + fail-closed empty name gap
         self.assertTrue(rpm.is_st_or_new_name("退市商城"))
         self.assertTrue(rpm.is_st_or_new_name("DR*ST利源"))
         self.assertTrue(rpm.is_st_or_new_name("XRST明诚"))
+        self.assertTrue(rpm.is_st_or_new_name("＊ＳＴ利源"))
+        self.assertTrue(rpm.is_st_or_new_name("Ｎ羲禾"))
+        self.assertTrue(rpm.is_st_or_new_name("某某退-U"))
+        self.assertFalse(rpm.is_st_or_new_name("万科Ａ"))
+        self.assertFalse(rpm.is_st_or_new_name("S佳通"))
         self.assertFalse(rpm.is_st_or_new_name("XD中国交"))
         self.assertFalse(rpm.is_st_or_new_name("TCL科技"))
+
+        # Fail-closed empty-name gap detection on limit-down-pool
+        pool_missing = rpm.collect_pools_leg(
+            hithink_call=lambda args, timeout=18.0: {
+                "item": [{"thscode": "000001.SZ", "name": None}] if args[1] == "limit-down-pool" else [],
+                "pagination": {"total": 1 if args[1] == "limit-down-pool" else 0, "pages": 1},
+            }
+        )
+        self.assertTrue(pool_missing["degraded"])
+        self.assertEqual(pool_missing["pools"]["raw_counts"]["missing_name_counts"]["limit_down"], 1)
+        self.assertTrue(any("data_gap:limit-down-pool" in g for g in pool_missing["gaps"]))
 
         # 3. Same-thread lock reentrancy must not self-deadlock; leading options do not bypass lock
         lock_file = self.root / "reentrant.lock"

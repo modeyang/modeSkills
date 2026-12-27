@@ -25,6 +25,7 @@ import statistics
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,7 +54,7 @@ UA_HEADERS = {
     "Referer": "https://quote.eastmoney.com/",
 }
 ST_OR_NEW_NAME_RE = re.compile(
-    r"^(?:(?:XD|XR|DR)\s*)?(?:\*?ST|S\*?ST)|^退市|退$|^[NC]\s*(?=[\u4e00-\u9fff])",
+    r"^(?:(?:XD|XR|DR)\s*)?(?:\*?\s*ST|S\*?\s*ST|退市|[NC]\s*(?=[\u4e00-\u9fff]))|退(?:\s*-[UW]+)?$",
     re.IGNORECASE,
 )
 MIN_SECTOR_BREADTH_COVERAGE = 0.80
@@ -152,16 +153,16 @@ def compute_breadth_stats(
 
 
 def is_st_or_new_name(name: Any) -> bool:
-    """Unified reproducible ST / delisting / newly-listed predicate by stock name.
+    """Unified reproducible ST / delisting / newly-listed predicate by NFKC-normalized stock name.
 
-    Matches:
-      * Leading ST / *ST / SST / S*ST
-      * Trailing `退` (delisting consolidation)
-      * Leading `N` or `C` immediately followed by a CJK character (avoids false positives like `TCL科技`)
+    Matches (case-insensitive after NFKC normalization for full-width ASCII):
+      * Optional XD/XR/DR prefix + ST / *ST / SST / S*ST / 退市
+      * Leading `N` or `C` immediately followed by a CJK character (avoids `TCL科技`, keeps `S佳通` excluded)
+      * Trailing `退` (optionally followed by `-U`/`-W`)
     """
     if not isinstance(name, str):
         return False
-    cleaned = name.strip()
+    cleaned = unicodedata.normalize("NFKC", name).strip()
     if not cleaned:
         return False
     return bool(ST_OR_NEW_NAME_RE.search(cleaned))
@@ -728,14 +729,27 @@ def _fetch_hithink_pool(
     return rows, reported_total, truncated
 
 
-def _normalize_pool_members(rows: list[dict[str, Any]], *, has_flags: bool) -> tuple[list[dict[str, Any]], int]:
-    """Filter ST/delisting/new stocks and return (ex_st_new_members, filtered_count)."""
+def _normalize_pool_members(
+    rows: list[dict[str, Any]],
+    *,
+    has_flags: bool,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Filter ST/delisting/new stocks and return (ex_st_new_members, filtered_count, missing_name_count).
+
+    Fail-closed accounting: any row missing a non-empty `name` (when not already flagged ST/new)
+    is counted in `missing_name_count` so callers emit an explicit data_gap instead of silently passing.
+    """
     kept: list[dict[str, Any]] = []
     filtered = 0
+    missing_name_count = 0
     for row in rows:
+        raw_name = row.get("name")
+        has_valid_name = isinstance(raw_name, str) and bool(unicodedata.normalize("NFKC", raw_name).strip())
         if _is_pool_row_st_or_new(row, has_flags=has_flags):
             filtered += 1
             continue
+        if not has_valid_name:
+            missing_name_count += 1
         code = _infer_thscode(row.get("thscode") or row.get("ticker")) or str(
             row.get("thscode") or row.get("ticker") or ""
         )
@@ -743,10 +757,10 @@ def _normalize_pool_members(rows: list[dict[str, Any]], *, has_flags: bool) -> t
         cnt = raw_cnt if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt >= 1 else None
         kept.append({
             "thscode": code,
-            "name": str(row.get("name") or ""),
+            "name": str(raw_name or ""),
             "continue_day_cnt": cnt,
         })
-    return kept, filtered
+    return kept, filtered, missing_name_count
 
 
 def _load_cached_limit_up_pool(trade_date: str, runtime_dir: str | Path | None) -> list[dict[str, Any]] | None:
@@ -809,7 +823,13 @@ def load_or_fetch_prev_limit_up_pool(
             date_ms=date_ms,
             timeout=timeout,
         )
-        ex_members, filtered_cnt = _normalize_pool_members(raw_rows, has_flags=True)
+        ex_members, filtered_cnt, missing_names = _normalize_pool_members(raw_rows, has_flags=True)
+        if missing_names > 0:
+            return (
+                None,
+                "missing_name_gap",
+                f"T-1({prev_trade_date})涨停池存在{missing_names}条空名称记录(fail-closed拒作ST过滤基线)",
+            )
         if not truncated:
             _save_limit_up_pool_cache(
                 prev_trade_date,
@@ -949,9 +969,24 @@ def collect_pools_leg(
     ld_raw = results["limit_down"]
     lb_raw = results["limit_break"]
 
-    lu_ex, lu_filtered = _normalize_pool_members(lu_raw, has_flags=True) if lu_raw is not None else (None, 0)
-    ld_ex, ld_filtered = _normalize_pool_members(ld_raw, has_flags=False) if ld_raw is not None else (None, 0)
-    lb_ex, lb_filtered = _normalize_pool_members(lb_raw, has_flags=False) if lb_raw is not None else (None, 0)
+    lu_ex, lu_filtered, lu_missing_names = (
+        _normalize_pool_members(lu_raw, has_flags=True) if lu_raw is not None else (None, 0, 0)
+    )
+    ld_ex, ld_filtered, ld_missing_names = (
+        _normalize_pool_members(ld_raw, has_flags=False) if ld_raw is not None else (None, 0, 0)
+    )
+    lb_ex, lb_filtered, lb_missing_names = (
+        _normalize_pool_members(lb_raw, has_flags=False) if lb_raw is not None else (None, 0, 0)
+    )
+    for pool_label, missing_cnt in (
+        ("limit-up-pool", lu_missing_names),
+        ("limit-down-pool", ld_missing_names),
+        ("limit-break-pool", lb_missing_names),
+    ):
+        if missing_cnt > 0:
+            gaps.append(
+                f"data_gap:{pool_label}存在{missing_cnt}条空名称记录(ST/次新过滤fail-closed告警)"
+            )
 
     if persist_today_close_cache and trade_date and lu_ex is not None and not truncated_flags["limit_up"]:
         try:
@@ -1020,6 +1055,11 @@ def collect_pools_leg(
                     "limit_up": lu_filtered if lu_raw is not None else None,
                     "limit_down": ld_filtered if ld_raw is not None else None,
                     "limit_break": lb_filtered if lb_raw is not None else None,
+                },
+                "missing_name_counts": {
+                    "limit_up": lu_missing_names if lu_raw is not None else None,
+                    "limit_down": ld_missing_names if ld_raw is not None else None,
+                    "limit_break": lb_missing_names if lb_raw is not None else None,
                 },
             },
             "ex_st_new": {
