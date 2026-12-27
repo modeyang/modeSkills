@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -97,7 +98,6 @@ class GeminiKeyResolutionTests(unittest.TestCase):
 
 class GeminiASRClientTests(unittest.TestCase):
     def test_inline_transcribe_uses_mobile_ua_ffmpeg_and_filters_thought(self) -> None:
-        client = gemini_asr.GeminiASRClient("secret-key-xyz", model="gemini-3.5-flash-lite")
         media_resp = _make_response(
             200,
             headers={"Content-Type": "video/mp4; charset=binary"},
@@ -124,14 +124,15 @@ class GeminiASRClientTests(unittest.TestCase):
             Path(cmd[-1]).write_bytes(b"fake-mp3")
             return Mock(returncode=0, stderr="")
 
-        with patch("video_parser.gemini_asr.requests.get", return_value=media_resp) as mock_get, \
-             patch("video_parser.gemini_asr.requests.post", return_value=gen_resp) as mock_post, \
+        with gemini_asr.GeminiASRClient("secret-key-xyz", model="gemini-flash-latest") as client, \
+             patch("video_parser.gemini_asr.requests.get", return_value=media_resp) as mock_get, \
+             patch.object(requests.Session, "post", return_value=gen_resp) as mock_post, \
              patch("video_parser.gemini_asr.shutil.which", return_value="/opt/homebrew/bin/ffmpeg"), \
              patch("video_parser.gemini_asr.subprocess.run", side_effect=fake_subprocess_run) as mock_run:
             text, used_model = client.transcribe_video_url("https://example.com/v.mp4")
 
         self.assertEqual(text, "第一句。第二句。")
-        self.assertEqual(used_model, "gemini-3.5-flash-lite")
+        self.assertEqual(used_model, "gemini-flash-latest")
 
         get_kwargs = mock_get.call_args.kwargs
         self.assertTrue(get_kwargs["allow_redirects"])
@@ -152,8 +153,7 @@ class GeminiASRClientTests(unittest.TestCase):
         self.assertIn("inline_data", parts[1])
 
     def test_large_audio_uses_files_api_polls_and_always_deletes(self) -> None:
-        client = gemini_asr.GeminiASRClient("secret-key-abc", inline_max_bytes=4)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient("secret-key-abc", inline_max_bytes=4) as client:
             audio = Path(tmp) / "big.mp3"
             audio.write_bytes(b"0123456789")
 
@@ -185,20 +185,23 @@ class GeminiASRClientTests(unittest.TestCase):
             )
             del_resp = _make_response(200)
 
-            with patch(
-                "video_parser.gemini_asr.requests.post",
+            with patch.object(
+                requests.Session,
+                "post",
                 side_effect=[start_resp, upload_resp, gen_ok],
-            ), patch(
-                "video_parser.gemini_asr.requests.get",
+            ), patch.object(
+                requests.Session,
+                "get",
                 return_value=poll_resp,
-            ) as mock_get, patch(
-                "video_parser.gemini_asr.requests.delete",
+            ) as mock_get, patch.object(
+                requests.Session,
+                "delete",
                 return_value=del_resp,
             ) as mock_del, patch("video_parser.gemini_asr.time.sleep"):
                 text, used_model = client.transcribe_audio_file(audio, "audio/mpeg")
 
             self.assertEqual(text, "大文件转写成功")
-            self.assertEqual(used_model, gemini_asr.DEFAULT_GEMINI_MODEL)
+            self.assertEqual(used_model, "gemini-flash-latest")
             mock_get.assert_called_once()
             mock_del.assert_called_once()
             self.assertTrue(mock_del.call_args.args[0].endswith("/v1beta/files/test123"))
@@ -207,14 +210,17 @@ class GeminiASRClientTests(unittest.TestCase):
                 403,
                 json_body={"error": {"status": "PERMISSION_DENIED", "message": "denied secret-key-abc"}},
             )
-            with patch(
-                "video_parser.gemini_asr.requests.post",
+            with patch.object(
+                requests.Session,
+                "post",
                 side_effect=[start_resp, upload_resp, gen_fail],
-            ), patch(
-                "video_parser.gemini_asr.requests.get",
+            ), patch.object(
+                requests.Session,
+                "get",
                 return_value=poll_resp,
-            ), patch(
-                "video_parser.gemini_asr.requests.delete",
+            ), patch.object(
+                requests.Session,
+                "delete",
                 return_value=del_resp,
             ) as mock_del_err, patch("video_parser.gemini_asr.time.sleep"):
                 with self.assertRaises(gemini_asr.GeminiASRError) as ctx:
@@ -224,8 +230,7 @@ class GeminiASRClientTests(unittest.TestCase):
             mock_del_err.assert_called_once()
 
     def test_model_fallback_on_404_and_429_but_fast_fail_on_401(self) -> None:
-        client = gemini_asr.GeminiASRClient("secret-401-key", inline_max_bytes=1024)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient("secret-401-key", inline_max_bytes=1024) as client:
             audio = Path(tmp) / "small.mp3"
             audio.write_bytes(b"abc")
 
@@ -233,7 +238,7 @@ class GeminiASRClientTests(unittest.TestCase):
             r429 = _make_response(429, json_body={"error": {"status": "RESOURCE_EXHAUSTED", "message": "quota"}})
             r200 = _make_response(200, json_body={"candidates": [{"content": {"parts": [{"text": "fallback ok"}]}}]})
 
-            with patch("video_parser.gemini_asr.requests.post", side_effect=[r404, r429, r200]) as mock_post:
+            with patch.object(requests.Session, "post", side_effect=[r404, r429, r200]) as mock_post:
                 text, used = client.transcribe_audio_file(
                     audio,
                     "audio/mpeg",
@@ -246,15 +251,14 @@ class GeminiASRClientTests(unittest.TestCase):
                 401,
                 json_body={"error": {"status": "UNAUTHENTICATED", "message": "bad key secret-401-key"}},
             )
-            with patch("video_parser.gemini_asr.requests.post", return_value=r401) as mock_post_401:
+            with patch.object(requests.Session, "post", return_value=r401) as mock_post_401:
                 with self.assertRaises(gemini_asr.GeminiASRError) as ctx:
                     client.transcribe_audio_file(audio, "audio/mpeg", models=["m1", "m2"])
             self.assertEqual(mock_post_401.call_count, 1)
             self.assertNotIn("secret-401-key", str(ctx.exception))
 
     def test_without_ffmpeg_errors_for_video_and_passes_through_audio(self) -> None:
-        client = gemini_asr.GeminiASRClient("k")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient("k") as client:
             media = Path(tmp) / "media.bin"
             out = Path(tmp) / "audio.mp3"
             media.write_bytes(b"data")
@@ -279,8 +283,7 @@ class GeminiASRClientTests(unittest.TestCase):
         self.assertNotIn("AQ.secret", extracted)
         self.assertIn("<REDACTED>", extracted)
 
-        client = gemini_asr.GeminiASRClient(secret, inline_max_bytes=1024)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient(secret, inline_max_bytes=1024) as client:
             audio = Path(tmp) / "a.mp3"
             audio.write_bytes(b"abc")
 
@@ -288,20 +291,21 @@ class GeminiASRClientTests(unittest.TestCase):
             bad_json_resp.json.side_effect = ValueError("not json")
             ok_resp = _make_response(200, json_body={"candidates": [{"content": {"parts": [{"text": "recovered"}]}}]})
 
-            with patch("video_parser.gemini_asr.requests.post", side_effect=[bad_json_resp, ok_resp]):
+            with patch.object(requests.Session, "post", side_effect=[bad_json_resp, ok_resp]):
                 text, used = client.transcribe_audio_file(audio, "audio/mpeg", models=["m1", "m2"])
             self.assertEqual((text, used), ("recovered", "m2"))
 
             r503 = _make_response(503, json_body={"error": {"status": "UNAVAILABLE", "message": "busy"}})
-            with patch("video_parser.gemini_asr.requests.post", side_effect=[r503, r503, ok_resp]) as mock_post, \
+            with patch.object(requests.Session, "post", side_effect=[r503, r503, ok_resp]) as mock_post, \
                  patch("video_parser.gemini_asr.time.sleep") as mock_sleep:
                 text2, used2 = client.transcribe_audio_file(audio, "audio/mpeg", models=["m1", "m2"])
             self.assertEqual((text2, used2), ("recovered", "m2"))
             self.assertEqual(mock_post.call_count, 3)
             mock_sleep.assert_called_once()
 
-            with patch(
-                "video_parser.gemini_asr.requests.post",
+            with patch.object(
+                requests.Session,
+                "post",
                 side_effect=[requests.ReadTimeout("slow"), ok_resp],
             ) as mock_rt, patch("video_parser.gemini_asr.time.sleep") as mock_sleep_rt:
                 text3, used3 = client.transcribe_audio_file(audio, "audio/mpeg", models=["m1", "m2"])
@@ -310,7 +314,6 @@ class GeminiASRClientTests(unittest.TestCase):
             mock_sleep_rt.assert_not_called()
 
     def test_upload_file_cleans_up_on_missing_uri_failed_missing_state_and_poll_error(self) -> None:
-        client = gemini_asr.GeminiASRClient("k-upload", inline_max_bytes=1)
         start_resp = _make_response(200, headers={"X-Goog-Upload-URL": "https://upload.example/s"})
         cases = [
             (
@@ -334,23 +337,22 @@ class GeminiASRClientTests(unittest.TestCase):
                 requests.ConnectionError("dropped"),
             ),
         ]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient("k-upload", inline_max_bytes=1) as client:
             audio = Path(tmp) / "big.mp3"
             audio.write_bytes(b"123456")
             for label, up_resp, poll_effect in cases:
                 with self.subTest(case=label):
                     get_kwargs = {"side_effect": poll_effect} if isinstance(poll_effect, Exception) else {"return_value": poll_effect}
-                    with patch("video_parser.gemini_asr.requests.post", side_effect=[start_resp, up_resp]), \
-                         patch("video_parser.gemini_asr.requests.get", **get_kwargs), \
-                         patch("video_parser.gemini_asr.requests.delete", return_value=_make_response(200)) as mock_del, \
+                    with patch.object(requests.Session, "post", side_effect=[start_resp, up_resp]), \
+                         patch.object(requests.Session, "get", **get_kwargs), \
+                         patch.object(requests.Session, "delete", return_value=_make_response(200)) as mock_del, \
                          patch("video_parser.gemini_asr.time.sleep"):
                         with self.assertRaises(gemini_asr.GeminiASRError):
                             client._upload_file(audio, "audio/mpeg")
                     mock_del.assert_called_once()
 
     def test_download_media_rejects_html_json_empty_and_oversized(self) -> None:
-        client = gemini_asr.GeminiASRClient("k-dl", max_media_bytes=5)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, gemini_asr.GeminiASRClient("k-dl", max_media_bytes=5) as client:
             out = Path(tmp) / "m.bin"
             for label, resp in [
                 ("html", _make_response(200, headers={"Content-Type": "text/html"}, chunks=[b"x"])),
@@ -362,6 +364,103 @@ class GeminiASRClientTests(unittest.TestCase):
                     with patch("video_parser.gemini_asr.requests.get", return_value=resp):
                         with self.assertRaises(gemini_asr.GeminiASRError):
                             client.download_media("https://example.com/v.mp4", out)
+
+    def test_ipv4_first_connection_prefers_ipv4_budget_and_preserves_timeout(self) -> None:
+        attempted: list[tuple] = []
+        created_socks: list = []
+        v6_a = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0))
+        v6_b = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::2", 443, 0, 0))
+        v4_a = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.217.1.1", 443))
+
+        class FakeSock:
+            def __init__(self, af, socktype, proto):
+                self.af = af
+                self.closed = False
+                self.timeout = None
+                created_socks.append(self)
+
+            def setsockopt(self, *args):
+                pass
+
+            def settimeout(self, t):
+                self.timeout = t
+
+            def bind(self, sa):
+                pass
+
+            def connect(self, sa):
+                attempted.append((self.af, sa[0], self.timeout))
+                if self.af == socket.AF_INET and mode == "v4_timeout_v6_ok":
+                    raise OSError("v4 unreachable")
+                if mode == "v4_timeout_v6_refused":
+                    if self.af == socket.AF_INET:
+                        raise TimeoutError("v4 timed out")
+                    raise ConnectionRefusedError("v6 refused")
+
+            def close(self):
+                self.closed = True
+
+        mode = "ok"
+        with patch("video_parser.gemini_asr.socket.getaddrinfo", return_value=[v6_a, v6_b, v4_a]), \
+             patch("video_parser.gemini_asr.socket.socket", side_effect=FakeSock):
+            sock = gemini_asr._create_ipv4_first_connection(("[generativelanguage.googleapis.com]", 443), timeout=5.0)
+        self.assertEqual(sock.af, socket.AF_INET)
+        self.assertEqual(attempted[0][:2], (socket.AF_INET, "172.217.1.1"))
+        self.assertFalse(sock.closed)
+
+        attempted.clear()
+        created_socks.clear()
+        mode = "v4_timeout_v6_ok"
+        with patch("video_parser.gemini_asr.socket.getaddrinfo", return_value=[v6_a, v4_a]), \
+             patch("video_parser.gemini_asr.socket.socket", side_effect=FakeSock):
+            sock2 = gemini_asr._create_ipv4_first_connection(("generativelanguage.googleapis.com", 443), timeout=5.0)
+        self.assertEqual(sock2.af, socket.AF_INET6)
+        self.assertTrue(created_socks[0].closed)
+        self.assertEqual([a[:2] for a in attempted], [(socket.AF_INET, "172.217.1.1"), (socket.AF_INET6, "2001:db8::1")])
+
+        attempted.clear()
+        created_socks.clear()
+        mode = "v4_timeout_v6_refused"
+        with patch("video_parser.gemini_asr.socket.getaddrinfo", return_value=[v6_a, v4_a]), \
+             patch("video_parser.gemini_asr.socket.socket", side_effect=FakeSock):
+            with self.assertRaises(TimeoutError):
+                gemini_asr._create_ipv4_first_connection(("generativelanguage.googleapis.com", 443), timeout=5.0)
+        self.assertTrue(all(s.closed for s in created_socks))
+
+        with patch("video_parser.gemini_asr.socket.getaddrinfo", return_value=[]):
+            with self.assertRaises(OSError):
+                gemini_asr._create_ipv4_first_connection(("empty.example", 443), timeout=5.0)
+
+        from urllib3.exceptions import ConnectTimeoutError
+
+        conn = gemini_asr._IPv4FirstHTTPSConnection("example.com", 443, timeout=5.0)
+        with patch("video_parser.gemini_asr._create_ipv4_first_connection", side_effect=TimeoutError("boom")):
+            with self.assertRaises(ConnectTimeoutError):
+                conn._new_conn()
+
+    def test_defaults_adapter_timeout_and_prompt_contract(self) -> None:
+        from urllib3 import poolmanager as urllib3_pm
+        from urllib3.util import connection as urllib3_conn
+
+        self.assertEqual(gemini_asr.DEFAULT_GEMINI_MODEL, "gemini-flash-latest")
+        self.assertEqual(
+            gemini_asr.GEMINI_MODEL_FALLBACK_LIST,
+            ("gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"),
+        )
+        before_fn = urllib3_conn.allowed_gai_family
+        global_pools = dict(urllib3_pm.pool_classes_by_scheme)
+        with gemini_asr.GeminiASRClient("k-cfg") as client:
+            self.assertEqual(client.timeout, (5.0, 90.0))
+            adapter = client._session.get_adapter("https://generativelanguage.googleapis.com")
+            self.assertIsInstance(adapter, gemini_asr._IPv4FirstHTTPAdapter)
+            self.assertIs(adapter.poolmanager.pool_classes_by_scheme["http"], gemini_asr._IPv4FirstHTTPConnectionPool)
+            self.assertIs(adapter.poolmanager.pool_classes_by_scheme["https"], gemini_asr._IPv4FirstHTTPSConnectionPool)
+            self.assertIs(urllib3_conn.allowed_gai_family, before_fn)
+            self.assertEqual(urllib3_pm.pool_classes_by_scheme, global_pools)
+
+        prompt = gemini_asr.DEFAULT_TRANSCRIPTION_PROMPT
+        for phrase in ("简体中文", "同音识别错误", "技术术语", "避免不必要的繁简混排", "严禁脑补"):
+            self.assertIn(phrase, prompt)
 
 
 class ProviderRoutingTests(unittest.TestCase):
@@ -468,6 +567,7 @@ class ProviderRoutingTests(unittest.TestCase):
             with patch("video_parser.gemini_asr.PROJECT_ROOT", root), \
                  patch.dict(os.environ, {"GEMINI_ASR_MODEL": "", "GEMINI_API_BASE_URL": ""}, clear=False), \
                  patch("video_parser.core.GeminiASRClient") as mock_cls:
+                mock_cls.return_value.__enter__.return_value = mock_cls.return_value
                 mock_cls.return_value.transcribe_video_url.return_value = ("ok", "gemini-3.5-flash")
                 text, used = core._transcribe_with_gemini("https://cdn.example/v.mp4", None, "g-key")
                 self.assertEqual((text, used), ("ok", "gemini-3.5-flash"))
@@ -475,8 +575,8 @@ class ProviderRoutingTests(unittest.TestCase):
                     "https://cdn.example/v.mp4",
                     models=["gemini-3.5-flash"],
                 )
-                client = gemini_asr.GeminiASRClient("g-key")
-                self.assertEqual(client.base_url, "https://proxy.example")
+                with gemini_asr.GeminiASRClient("g-key") as client:
+                    self.assertEqual(client.base_url, "https://proxy.example")
 
         output = io.StringIO()
         with patch(

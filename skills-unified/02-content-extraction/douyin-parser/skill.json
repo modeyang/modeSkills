@@ -10,7 +10,6 @@
   "env": {
     "GEMINI_API_KEY": "your-gemini-api-key-here",
     "DOUYIN_ASR_PROVIDER": "auto",
-    "GEMINI_ASR_MODEL": "gemini-3.5-flash-lite",
     "GEMINI_API_BASE_URL": "https://generativelanguage.googleapis.com",
     "DASHSCOPE_API_KEY": "your-dashscope-api-key-here"
   },

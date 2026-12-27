@@ -5,13 +5,19 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, LocationParseError, NameResolutionError, NewConnectionError
 
 from .douyin_processor import HEADERS
 
@@ -20,22 +26,23 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AGENT_ENV_PATH = Path.home() / ".config" / "agents" / "env"
 DEFAULT_GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com"
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 GEMINI_MODEL_FALLBACK_LIST = (
-    "gemini-3.5-flash-lite",
     "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
     "gemini-flash-lite-latest",
 )
 INLINE_AUDIO_MAX_BYTES = 12 * 1024 * 1024  # 12 MB（base64 后约 16 MB，低于 20 MB inline 上限）
 MAX_MEDIA_BYTES = 200 * 1024 * 1024  # 200 MB 下载硬上限，防异常流写满磁盘
+DEFAULT_CONNECT_TIMEOUT = 5.0
 TOTAL_TRANSCRIBE_BUDGET_SECONDS = 240.0
 FILES_POLL_INTERVAL_SECONDS = 2.0
 FILES_POLL_TIMEOUT_SECONDS = 60.0
 
 DEFAULT_TRANSCRIPTION_PROMPT = (
-    "请将这段音频中的口播内容忠实逐字转写为中文文本，保留原话中的英文专有名词、中英夹杂表述和数字。"
-    "请添加合理的标点符号与自然分段，不要脑补、改写、总结或遗漏内容，"
-    "不要输出任何开场白、解释、时间戳或额外客套话，只输出转写正文。"
+    "请将这段音频中的口播内容忠实逐字转写为简体中文文本，保留原话中的英文专有名词、中英夹杂表述和准确数字。"
+    "仅结合上下文修正明显的同音识别错误与技术术语，存疑时保留原话用字；避免不必要的繁简混排，添加合理的中文标点符号与自然分段。"
+    "严禁脑补、改写、总结或遗漏原话，不要输出任何开场白、解释、时间戳或额外客套话，只输出转写正文。"
     "如果音频中没有人声或无法识别出任何语音内容，只输出：未识别到文本内容"
 )
 
@@ -177,8 +184,151 @@ class GeminiASRError(RuntimeError):
         self.fallback_model = fallback_model
 
 
+def _is_numeric_timeout(timeout: Any) -> bool:
+    return isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+
+
+def _create_ipv4_first_connection(
+    address: tuple[str, int],
+    timeout: Any = None,
+    source_address: tuple[str, int] | None = None,
+    socket_options: Any = None,
+) -> socket.socket:
+    """建立 TCP 连接时优先尝试 IPv4，全部失败或仅 IPv6 时回退 IPv6（不改动全局 urllib3）。"""
+    host, port = address
+    if host.startswith("["):
+        host = host.strip("[]")
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        raise LocationParseError(f"'{host}', label empty or too long") from None
+
+    addr_infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    if not addr_infos:
+        raise OSError("getaddrinfo returns an empty list")
+
+    # 稳定排序：IPv4（AF_INET）优先，其余（如 AF_INET6）保持原顺序作为兜底。
+    ordered = sorted(addr_infos, key=lambda info: 0 if info[0] == socket.AF_INET else 1)
+
+    has_budget = _is_numeric_timeout(timeout) and timeout > 0
+    deadline = (time.monotonic() + float(timeout)) if has_budget else None
+    first_timeout_err: TimeoutError | None = None
+    last_err: OSError | None = None
+
+    for af, socktype, proto, _, sa in ordered:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if first_timeout_err is None:
+                    first_timeout_err = TimeoutError(f"Connection to {host} timed out")
+                break
+            attempt_timeout: float | None = remaining
+        elif _is_numeric_timeout(timeout) or timeout is None:
+            attempt_timeout = timeout
+        else:
+            attempt_timeout = None
+
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if socket_options:
+                for opt in socket_options:
+                    sock.setsockopt(*opt)
+            if attempt_timeout is not None or timeout is None:
+                sock.settimeout(attempt_timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            return sock
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            if isinstance(exc, TimeoutError) and first_timeout_err is None:
+                first_timeout_err = exc
+            last_err = exc
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            raise
+
+    # 优先抛出首个超时错误，避免后序地址的 ENETUNREACH/ECONNREFUSED 覆盖超时语义。
+    if first_timeout_err is not None:
+        raise first_timeout_err
+    assert last_err is not None
+    raise last_err
+
+
+class _IPv4FirstNewConnMixin:
+    def _new_conn(self) -> socket.socket:
+        try:
+            sock = _create_ipv4_first_connection(
+                (self._dns_host, self.port),
+                self.timeout,
+                source_address=self.source_address,
+                socket_options=self.socket_options,
+            )
+        except socket.gaierror as exc:
+            raise NameResolutionError(self.host, self, exc) from exc
+        except socket.timeout as exc:
+            raise ConnectTimeoutError(
+                self,
+                f"Connection to {self.host} timed out. (connect timeout={self.timeout})",
+            ) from exc
+        except OSError as exc:
+            raise NewConnectionError(
+                self, f"Failed to establish a new connection: {exc}"
+            ) from exc
+
+        sys.audit("http.client.connect", self, self.host, self.port)
+        return sock
+
+
+class _IPv4FirstHTTPConnection(_IPv4FirstNewConnMixin, HTTPConnection):
+    pass
+
+
+class _IPv4FirstHTTPSConnection(_IPv4FirstNewConnMixin, HTTPSConnection):
+    pass
+
+
+class _IPv4FirstHTTPConnectionPool(HTTPConnectionPool):
+    ConnectionCls = _IPv4FirstHTTPConnection
+
+
+class _IPv4FirstHTTPSConnectionPool(HTTPSConnectionPool):
+    ConnectionCls = _IPv4FirstHTTPSConnection
+
+
+class _IPv4FirstHTTPAdapter(HTTPAdapter):
+    def init_poolmanager(
+        self,
+        connections: int,
+        maxsize: int,
+        block: bool = False,
+        **pool_kwargs: Any,
+    ) -> None:
+        super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            **self.poolmanager.pool_classes_by_scheme,
+            "http": _IPv4FirstHTTPConnectionPool,
+            "https": _IPv4FirstHTTPSConnectionPool,
+        }
+
+
+def _build_ipv4_first_session() -> requests.Session:
+    session = requests.Session()
+    adapter = _IPv4FirstHTTPAdapter()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
 class GeminiASRClient:
-    """基于 Gemini Developer API v1beta REST 接口的音视频转写客户端。"""
+    """基于 Gemini Developer API v1beta REST 接口的音视频转写客户端。
+
+    非线程安全（持有局部 IPv4 优先 Session，仅用于直连 Gemini API）；
+    请为每次调用创建独立实例，并通过 `with GeminiASRClient(...)` 或 `close()` 释放连接池。
+    """
 
     def __init__(
         self,
@@ -188,7 +338,7 @@ class GeminiASRClient:
         base_url: str | None = None,
         inline_max_bytes: int = INLINE_AUDIO_MAX_BYTES,
         max_media_bytes: int = MAX_MEDIA_BYTES,
-        timeout: tuple[int, int] = (15, 90),
+        timeout: tuple[float, float] = (DEFAULT_CONNECT_TIMEOUT, 90.0),
     ):
         cleaned_key = (api_key or "").strip()
         if not cleaned_key:
@@ -204,6 +354,16 @@ class GeminiASRClient:
         self.inline_max_bytes = inline_max_bytes
         self.max_media_bytes = max_media_bytes
         self.timeout = timeout
+        self._session = _build_ipv4_first_session()
+
+    def close(self) -> None:
+        self._session.close()
+
+    def __enter__(self) -> GeminiASRClient:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def _auth_headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {"x-goog-api-key": self.api_key}
@@ -238,10 +398,11 @@ class GeminiASRClient:
     def download_media(self, video_url: str, output_path: Path) -> str:
         """使用移动端 UA 流式下载媒体文件（带硬字节上限），返回标准化 Content-Type。"""
         try:
+            # 媒体下载独立于 Gemini IPv4 优先会话，避免跨域名共享 Cookie 或强绑国内 CDN IPv4 策略。
             with requests.get(
                 video_url,
                 headers=HEADERS,
-                timeout=(15, 120),
+                timeout=(DEFAULT_CONNECT_TIMEOUT, 120.0),
                 allow_redirects=True,
                 stream=True,
             ) as response:
@@ -328,7 +489,7 @@ class GeminiASRClient:
         """通过 Gemini Files API Resumable Upload 上传音频并等待 ACTIVE；中途失败自动删除远端残留。"""
         file_size = audio_path.stat().st_size
         try:
-            start_resp = requests.post(
+            start_resp = self._session.post(
                 f"{self.base_url}/upload/v1beta/files",
                 headers=self._auth_headers(
                     {
@@ -362,7 +523,7 @@ class GeminiASRClient:
 
         try:
             with open(audio_path, "rb") as fp:
-                upload_resp = requests.post(
+                upload_resp = self._session.post(
                     upload_url,
                     headers={
                         "Content-Length": str(file_size),
@@ -404,10 +565,10 @@ class GeminiASRClient:
                         )
                     time.sleep(FILES_POLL_INTERVAL_SECONDS)
                     try:
-                        poll_resp = requests.get(
+                        poll_resp = self._session.get(
                             f"{self.base_url}/v1beta/{file_name}",
                             headers=self._auth_headers(),
-                            timeout=(15, 30),
+                            timeout=(DEFAULT_CONNECT_TIMEOUT, 30.0),
                         )
                     except requests.RequestException as exc:
                         raise GeminiASRError(
@@ -435,10 +596,10 @@ class GeminiASRClient:
         if not file_name:
             return
         try:
-            resp = requests.delete(
+            resp = self._session.delete(
                 f"{self.base_url}/v1beta/{file_name}",
                 headers=self._auth_headers(),
-                timeout=(15, 30),
+                timeout=(DEFAULT_CONNECT_TIMEOUT, 30.0),
             )
             if resp.status_code >= 400:
                 logger.warning(
@@ -471,7 +632,6 @@ class GeminiASRClient:
                     ]
                 }
             ],
-            "generationConfig": {"temperature": 0.0},
         }
         headers = self._auth_headers({"Content-Type": "application/json"})
 
@@ -490,7 +650,7 @@ class GeminiASRClient:
                 req_timeout = self.timeout
 
             try:
-                response = requests.post(
+                response = self._session.post(
                     url,
                     headers=headers,
                     json=payload,

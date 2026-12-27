@@ -59,7 +59,7 @@ export GEMINI_API_KEY="your-gemini-api-key-here"
 uv run --env-file .env douyin-skill --input "https://v.douyin.com/PE-eUSHiuug/" --mode transcribe
 
 # 强制指定后端与模型
-uv run --env-file .env douyin-skill --input "https://v.douyin.com/PE-eUSHiuug/" --mode auto --provider gemini --model gemini-3.5-flash-lite
+uv run --env-file .env douyin-skill --input "https://v.douyin.com/PE-eUSHiuug/" --mode auto --provider gemini --model gemini-flash-latest
 uv run --env-file .env douyin-skill --input "https://v.douyin.com/PE-eUSHiuug/" --mode auto --provider dashscope --model fun-asr
 ```
 
@@ -102,7 +102,7 @@ Douyin 结果中的主要字段包括：
 |------|------|------|
 | `GEMINI_API_KEY` | Gemini Developer API 密钥（默认主后端；自动按 环境变量 > skill `.env` > `~/.config/agents/env` 只读解析） | 仅文本转写（推荐） |
 | `DOUYIN_ASR_PROVIDER` | 后端选择：`auto`（默认）/ `gemini` / `dashscope` | 否 |
-| `GEMINI_ASR_MODEL` | 覆盖默认 Gemini 模型（未设置时按 `gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-flash-lite-latest` 降级；设置后仅使用该单模型） | 否 |
+| `GEMINI_ASR_MODEL` | 覆盖默认 Gemini 模型（未设置时按 `gemini-flash-latest` -> `gemini-3.5-flash-lite` -> `gemini-flash-lite-latest` 降级；设置后仅使用该单模型） | 否 |
 | `GEMINI_API_BASE_URL` | 覆盖 Gemini API Base URL（默认 `https://generativelanguage.googleapis.com`） | 否 |
 | `DASHSCOPE_API_KEY` | 阿里云百炼 API 密钥（可选备用后端 / 直播转写） | 仅 DashScope 或直播 |
 

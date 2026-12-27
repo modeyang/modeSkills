@@ -154,8 +154,8 @@ def _transcribe_with_gemini(
     else:
         models_to_try = list(GEMINI_MODEL_FALLBACK_LIST)
 
-    client = GeminiASRClient(api_key, model=models_to_try[0])
-    return client.transcribe_video_url(video_url, models=models_to_try)
+    with GeminiASRClient(api_key, model=models_to_try[0]) as client:
+        return client.transcribe_video_url(video_url, models=models_to_try)
 
 
 def _transcribe_with_dashscope(
