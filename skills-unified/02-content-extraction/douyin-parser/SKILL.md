@@ -76,12 +76,17 @@ Preferred user-facing fields:
 - create_time_iso
 - text
 - transcribe_status
+- asr_provider (when transcribed: `gemini` or `dashscope`)
+- model (ASR model actually used)
 
 ## Notes
 
 - Share text, short links and accessible direct post links are supported when the source returns the expected data. Image links may expire and are not guaranteed watermark-free. The caption is the post text, not OCR of the images. An incomplete gallery includes `image_warning`; a gallery with no usable links fails.
 - For image-note access limitations and the unimplemented browser fallback, see [Image note access](references/image-note-access.md).
-- `DASHSCOPE_API_KEY` is required only for transcription; parsing images needs no key.
+- **ASR backend selection (`DOUYIN_ASR_PROVIDER` / `--provider`)**: supports `auto` (default, prefers Gemini and falls back to DashScope if available), `gemini`, and `dashscope`. Explicit `--model` names (e.g. `gemini-*`, `fun-asr*`, `paraformer*`, `qwen*`) also infer the backend under `auto`.
+- **Gemini API config (default primary ASR)**: zero extra SDK dependencies (direct `v1beta` REST via `requests`, header `x-goog-api-key`). Default model fallback chain is `gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-flash-lite-latest` (setting `GEMINI_ASR_MODEL` or `--model` overrides with that single model). Media is downloaded with a mobile `User-Agent` (200 MB cap), extracted to 16kHz mono 48kbps MP3 via `ffmpeg`, sent inline when `<=12MB`, or uploaded via Gemini Files API with guaranteed remote deletion in `finally` / upload failure paths.
+- **Key lookup order**: configuration values are read lazily without mutating `os.environ`. `GEMINI_API_KEY` checks process environment -> skill `.env` -> `~/.config/agents/env` (reading only `GEMINI_API_KEY`). `DASHSCOPE_API_KEY` / `DOUYIN_ASR_PROVIDER` / `GEMINI_ASR_MODEL` / `GEMINI_API_BASE_URL` check process environment -> skill `.env`. Parsing images or video metadata needs no key.
+- `ffmpeg` is required to extract audio from video streams (e.g., `brew install ffmpeg` on macOS).
 - Prefer `uv run --env-file .env` or `uv tool install --editable .` instead of calling `.venv/bin/python` directly.
-- The runner also loads `.env` from the repository root as a fallback.
-- The underlying implementation lives in `video_parser/`.
+- The runner also loads `.env` from the skill root as a fallback.
+- The underlying implementation lives in `video_parser/` (`gemini_asr.py` handles Gemini ASR).

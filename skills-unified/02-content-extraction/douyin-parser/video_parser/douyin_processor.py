@@ -229,9 +229,16 @@ class DouyinProcessor:
                     error_code = getattr(task_response, 'code', '')
                     error_msg = getattr(task_response, 'message', '')
 
-                    # 配额/模型无效错误不重试，直接抛出让上层降级
-                    if error_code in ['AllocationQuota.FreeTierOnly', 'InvalidParameter'] or \
-                       'quota' in error_msg.lower() or 'model' in error_msg.lower():
+                    # 配额/模型/欠费/鉴权错误不重试，直接抛出让上层降级或快速失败
+                    error_msg_lower = error_msg.lower()
+                    if (
+                        error_code in ['AllocationQuota.FreeTierOnly', 'InvalidParameter', 'Arrearage', 'AccessDenied']
+                        or str(error_code).startswith('AccessDenied')
+                        or any(
+                            kw in error_msg_lower
+                            for kw in ('quota', 'model', 'arrearage', 'overdue', 'accessdenied', 'access denied', 'unpurchased')
+                        )
+                    ):
                         raise Exception(f"任务提交失败: output={task_response.output}, code={error_code}, message={error_msg}")
 
                     if attempt < max_retries - 1:
@@ -275,9 +282,22 @@ class DouyinProcessor:
 
             except Exception as e:
                 error_str = str(e).lower()
-                # 配额/模型错误不重试，直接抛出
-                if any(keyword in error_str for keyword in ['quota', 'allocation', 'invalidparameter', 'model']):
-                    logger.error(f"[抖音视频] 配额或模型错误，不重试: {e}")
+                # 配额/模型/欠费/鉴权错误不重试，直接抛出
+                if any(
+                    keyword in error_str
+                    for keyword in [
+                        'quota',
+                        'allocation',
+                        'invalidparameter',
+                        'model',
+                        'arrearage',
+                        'overdue',
+                        'accessdenied',
+                        'access denied',
+                        'unpurchased',
+                    ]
+                ):
+                    logger.error(f"[抖音视频] 配额、欠费、鉴权或模型错误，不重试: {e}")
                     raise
 
                 if attempt < max_retries - 1:

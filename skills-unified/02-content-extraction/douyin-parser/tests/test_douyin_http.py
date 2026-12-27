@@ -21,7 +21,10 @@ class DouyinHttpTests(unittest.TestCase):
              patch("video_parser.core.extract_generic_media", side_effect=RuntimeError("unavailable")), \
              patch("video_parser.douyin_processor.DouyinProcessor.extract_text_from_video_url", return_value="speech") as asr, \
              patch("video_parser.douyin_processor.DouyinProcessor._load_dashscope", return_value=Mock()), \
-             patch.dict("os.environ", {"DASHSCOPE_API_KEY": key}), redirect_stdout(output):
+             patch("video_parser.gemini_asr.PROJECT_ROOT", Path("/nonexistent-douyin-test-root")), \
+             patch("video_parser.gemini_asr.DEFAULT_AGENT_ENV_PATH", Path("/nonexistent-douyin-test-env")), \
+             patch.dict("os.environ", {"DASHSCOPE_API_KEY": key, "GEMINI_API_KEY": "", "DOUYIN_ASR_PROVIDER": "auto"}), \
+             redirect_stdout(output):
             code = main(["--input", link, "--mode", mode])
         return code, json.loads(output.getvalue()), asr
 
