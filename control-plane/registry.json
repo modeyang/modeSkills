@@ -644,15 +644,15 @@
         "display_name": "handoff-compact",
         "skill_name": "handoff-compact"
       },
-      "metadata_hash": "sha256:70cf5814a5690b9db8e9c8d477fd7feef371c52b0c2ff4c36f71cbc68ac45772",
+      "metadata_hash": "sha256:0d8e6530145c933500a133fa7cc75afbc2c99bc83fd4dd0496d9842213c82bf6",
       "source": {
         "path": "skills-unified/03-agent-framework/handoff-compact",
         "type": "local"
       },
       "status": "active",
       "trust": "first_party",
-      "version": "1.0.0",
-      "description": "上下文压缩前先落盘固定五段交接文件到 ~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md 并回复 HANDOFF_READY <path>，再触发上下文压缩（通用 4 步流程，附 Pi 自动压缩扩展副本）。",
+      "version": "1.1.0",
+      "description": "上下文压缩前强制记忆检查点门禁：先落盘带显式非原始记录标记的固定五段交接文件并校验完整（未落盘/缺段/截断禁止压缩），再回复 HANDOFF_READY <path> 并触发上下文压缩（通用 4 步流程，附带校验门禁的 Pi 扩展副本与单测）。",
       "license": "MIT",
       "tags": [
         "handoff",

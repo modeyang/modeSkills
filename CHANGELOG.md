@@ -1,5 +1,16 @@
 ## Unreleased
 
+### feat(handoff-compact): 新增压缩前记忆检查点门禁、摘要显式标记与截断不压缩防护 ([#220](https://github.com/modeyang/modeSkills/issues/220))
+
+- **需求**：借鉴 Hermes agent 长对话机制（`memory_manager.py` 的 `on_pre_compress` 检查点协议、`compression_marker.py` 的非散文标记防模仿、`context_compressor.py` 的截断/拒绝防护），补齐 `handoff-compact` 在压缩前未校验交接文件是否真实落盘/完整、交接内容缺少显式「非原始记录」标记以及截断/空段时仍触发压缩的缺口，同时保持 `handoff-<YYYYMMDD>.md`、固定五段与 `HANDOFF_READY <path>` 对外契约不变。
+- **实现**：
+  - `skills-unified/03-agent-framework/handoff-compact/references/handoff-compact.ts`：导出纯函数 `validateHandoffContent`、`validateHandoffFile`、`extractHandoffReadyPath` 与常量 `REQUIRED_SECTIONS`、`SUMMARY_MARKER_COMMENT`（`<!-- handoff-compact: summary (not original transcript) -->`）、`SUMMARY_MARKER_CALLOUT`（`> [交接摘要 · 非原始记录]`）；升级 `/handoff-compact` 提示词要求顶部带显式非原始记录标记、事实附来源且未写完/缺标记/截断禁止回复 `HANDOFF_READY`；新增 `message_end` 监听提取 `HANDOFF_READY <path>` 与 `stopReason=length` 截断信号；在 `agent_settled` 触发 `ctx.compact` 前强制校验本轮已收到 `HANDOFF_READY <path>` 回执（无回执直接取消压缩、绝不回退校验当日已有文件），并对回执路径执行检查点校验（存在、为普通文件、非空、含显式非原始记录标记、五段标题齐全且每段有实际内容，允许「无」，拒绝纯 `- ...` 占位符、代码块内假标题、未闭合代码围栏及截断残留标记），任一不通过则**取消压缩**并通过 `ctx.ui.notify(..., "warning")` 指明缺项；保留 `event.aborted` 静默跳过。
+  - `skills-unified/03-agent-framework/handoff-compact/SKILL.md`：升级版本 `1.0.0` → `1.1.0`，完善通用 4 步流程中的「未落盘/无回执不压缩」硬门禁、显式非原始记录标记强制校验与事实来源规范、截断禁止输出回执与压缩规则、Hermes 借鉴设计说明、Node 单测命令与本机 Pi 扩展同步方式；同步更新 `skills-unified/README.md` 与 `control-plane/{registry.json,skills.lock.json}`。
+  - `skills-unified/03-agent-framework/handoff-compact/tests/handoff-compact.test.mjs`（新增）：零第三方依赖 Node 内置测试套件（20 项），覆盖不存在文件、目录路径、空文件、缺段、空段/占位符、仅标记缺段、无显式摘要标记文件拒绝、未闭合代码围栏/截断标记、代码块内假标题、合法闭合代码块、带显式摘要标记五段通过、缺失回执/`stopReason=length` 拦截、当日已有有效文件但本轮无 `HANDOFF_READY` 回执不回退不压缩及 `event.aborted` 静默跳过。
+- **验证**：Node v24.15.0 下 `node --test skills-unified/03-agent-framework/handoff-compact/tests/handoff-compact.test.mjs` 20/20 全绿；`/opt/homebrew/bin/python3.11` 下 `scripts/skill_harness.py registry validate`（`ok: true`, `error_count: 0`）、`lock update --write` 后 `lock check`（`ok: true`, `diff_count: 0`）、`profile resolve project/modeskills`（`ok: true`）。
+- **限制**：本 PR 仅改动仓库内 `references/handoff-compact.ts` 权威副本，未直接修改本机 `~/.pi/agent/extensions/handoff-compact.ts` 或主仓工作区 `~/opensrc/modeSkills`；待 PR 合并到 `main` 后，主仓拉取即可同步 `~/.agents/skills/handoff-compact` 软链，Pi 用户按 `SKILL.md` 复制 `references/handoff-compact.ts` 到 `~/.pi/agent/extensions/handoff-compact.ts` 并执行 `/reload-runtime` 生效。
+- **交付**：`skills-unified/03-agent-framework/handoff-compact/{SKILL.md,references/handoff-compact.ts,tests/handoff-compact.test.mjs}`、`skills-unified/README.md`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`（关联 Issue [#220](https://github.com/modeyang/modeSkills/issues/220)）。
+
 ### feat(a-share-intraday-analysis,quant-stock-selection): Stage A 盘中底座止血、三池同口径修复与外源研究 4 短板确定性闭环
 
 - **需求**：解决多技能并发访问本地 DuckDB 冲突、三池 ST/新股跨口径失配与上午假红灯、绿灯主线宽度缺失、`scan_privacy` 假阳性、`weekly-audit` 15:00 收盘冲抵 09:26 缺档假满额，并补齐外源投资研究的结构化卡/T2 EGM 盲审硬闸门、作者信誉积分卡、零未来函数双桶观点账本与 `v_daily_hfq` 后复权评估闭环。

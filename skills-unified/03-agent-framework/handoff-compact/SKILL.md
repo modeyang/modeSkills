@@ -1,21 +1,24 @@
 ---
 name: handoff-compact
 description: >
-  上下文压缩前先落盘固定五段交接文件，再触发上下文压缩（可选 Pi 扩展自动执行）。
-  任何 agent 都能按 4 步流程照做；Pi 用户另附带自动压缩与 ≥80% 占用提醒扩展。
+  上下文压缩前强制执行记忆检查点门禁：先落盘带显式非原始记录标记的固定五段交接文件并校验完整（未落盘/缺段/截断禁止压缩），再触发上下文压缩（可选 Pi 扩展自动校验并压缩）。
+  任何 agent 都能按 4 步流程照做；Pi 用户另附带自动校验压缩与 ≥80% 占用提醒扩展。
   触发词：「交接压缩」「压缩前写交接」「handoff-compact」「上下文快满了怎么办」「/handoff-compact」。
-version: 1.0.0
+version: 1.1.0
 license: MIT
 metadata:
   hermes:
-    tags: [handoff, compact, context-management, memory, pi-extension, handoff-compact]
+    tags: [handoff, compact, context-management, memory, pi-extension, handoff-compact, checkpoint]
 ---
 
 # handoff-compact
 
-把「写交接文档」与「压缩上下文」串成固定流程：**先让模型把值得保留的事实落盘到 `~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md`，回复一行 `HANDOFF_READY <path>`，再在回合真正空闲后触发上下文压缩**。
+把「压缩前记忆检查点」「写交接文档」与「压缩上下文」串成硬门禁流程：**先让模型把值得保留的事实落盘到 `~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md`，校验文件存在、非空、带显式非原始记录标记、五段齐全且无截断后再回复一行 `HANDOFF_READY <path>`，最后在回合真正空闲（`agent_settled`）且收到本轮回执与门禁通过后触发上下文压缩**。
 
-设计取舍（源自原 Pi 扩展注释）：写交接必须由模型做（要判断哪些事实值得留），压缩必须由宿主/扩展在真正 idle（`agent_settled`）后执行（避免一轮中途压缩；用户中断则不压缩）。
+设计取舍与背景（源自 Pi 扩展注释与 Hermes 机制借鉴）：
+- **职责分离**：写交接由模型做（判断哪些事实值得留），压缩由宿主/扩展在 `agent_settled`（真正 idle）后执行（避免回合中途压缩；用户中断则跳过）。
+- **压缩前记忆检查点门禁**（借鉴 Hermes `memory_manager.py` 的 `on_pre_compress` 协议）：**未落盘不压缩**——在确认交接文件真实落盘且完整前禁止触发压缩，防止未决事项与实测数字在压缩后永久丢失。
+- **显式非散文标记 + 不写半截**（借鉴 Hermes `compression_marker.py` 与 `context_compressor.py`）：顶部加机器可读的非散文标记声明「非原始记录」，既防止后续会话把压缩摘要当成原始对话/工具输出，也避免裸散文省略符（如 `...[truncated]`）被模型模仿并写回业务文件；检测到截断、空段、缺段或缺少回执时一律禁止压缩。
 
 ## 何时使用
 
@@ -43,15 +46,18 @@ metadata:
 3. **环境变量 `ORCA_BOT_NAME`**；
 4. **回落 `master`**。
 
-> **路径只是参考，不是硬依赖**：`~/.orca/bots/<bot>/memory/` 是 Orca bot 环境里的默认落盘位置；非 Orca 环境、目录不存在或不可写时**不必照搬**——写到当前项目的 `memory/`、`$TMPDIR`（通用 `handoff` skill 的做法）或其他顺手位置，或问用户；位置可写时可先 `mkdir -p`。最终把**实际路径**写进第 3 步的 `HANDOFF_READY <path>` 即可。
+> **路径只是参考，不是硬依赖**：非 Orca 环境、目录不存在或不可写时不必照搬——可写到当前项目 `memory/`、`$TMPDIR` 或其他可写位置（可先 `mkdir -p`），最终把**实际绝对路径**写进第 3 步的 `HANDOFF_READY <path>` 即可。
 
-### 第 2 步：写交接文件（固定五段）
+### 第 2 步：写交接文件（显式标记 + 固定五段）
 
 只执行交接落盘：**不要做别的任务，不要调用 subagent**。
 
-写入以下固定五段，只写接手要用的事实，不写过程：
+写入以下顶部显式标记与固定五段，只写接手要用的事实，不写过程：
 
 ```markdown
+<!-- handoff-compact: summary (not original transcript) -->
+> [交接摘要 · 非原始记录] 本文件为上下文压缩前的事实交接摘要，引用事实需核对所附来源，不得当作原始对话记录。
+
 ## 待你拍板
 - ...
 
@@ -68,73 +74,85 @@ metadata:
 - ...
 ```
 
-写作红线：
+写作与完整性红线：
 
-- 已有产物（代码、报告、PR、diff、ADR 等）**只引用路径或 URL**，不复制正文；
-- **严禁写入密钥**（API Key、token、密码、Cookie 或其他凭据 / PII）；
-- 若存在用户指定或默认 `focus`，优先确保对应信息完整落盘；
-- 某一段确实无内容时保留标题并写 `无`，不要省略五段结构。
+- **显式标记（硬门禁）**：顶部建议同时保留 `<!-- handoff-compact: summary (not original transcript) -->` 与 `> [交接摘要 · 非原始记录]`，校验门禁强制要求至少包含其中之一以明确区分摘要与原始对话/工具输出；无显式标记的交接文件会被拒绝并取消压缩；
+- **事实带来源**：关键结论与数字必须附可追溯来源（文件路径 / commit / 实测数字 / 时间），不得把摘要当原始事实二次外推；
+- **已有产物不复制**：代码、报告、PR、diff、ADR 等**只引用路径或 URL**，不复制正文；
+- **严禁写入密钥**：禁止写入 API Key、token、密码、Cookie 或其他凭据 / PII；
+- **五段齐全、不写半截**：每段必须有实际内容（确实无内容时保留标题并写 `无`，禁止留空或保留 `- ...` 占位符），禁止留下未闭合代码块或 `...[truncated]` 截断残留；
+- 若存在用户指定或默认 `focus`，优先确保对应信息完整落盘。
 
-### 第 3 步：回复固定回执
+### 第 3 步：检查点自检并回复固定回执（未落盘不压缩）
 
-写完交接文件后，**只回复一行**：
+写入完成后，**必须先自检交接文件满足以下全部检查点**：
+
+1. 文件确实存在于目标路径且为普通文件；
+2. 文件非空，顶部包含显式非原始记录标记（`<!-- handoff-compact: summary (not original transcript) -->` 或 `> [交接摘要 · 非原始记录]`，建议同时保留两行）；
+3. 五段标题（`## 待你拍板` / `## 已上线` / `## 最近实测数字` / `## 已知坑` / `## 明确未做`）全部齐全，且每段均含实际内容或明确写 `无`（无空段、无纯占位符）；
+4. 内容完整无截断（代码块均已闭合，无截断/拒绝残留）。
+
+- **校验未通过（写入失败 / 缺标记 / 缺段 / 空段 / 被截断）**：**禁止回复 `HANDOFF_READY`**，也不得进入第 4 步压缩；必须先补写并重新确认完整。
+- **校验全部通过**：**只回复一行**：
 
 ```text
 HANDOFF_READY <path>
 ```
 
-其中 `<path>` 为实际写入的绝对路径（如 `/Users/you/.orca/bots/master/memory/handoff-20261222.md`）。
+其中 `<path>` 为实际写入的绝对路径（如 `/Users/you/.orca/bots/master/memory/handoff-20261227.md`）。
 
-### 第 4 步：触发上下文压缩
+### 第 4 步：校验通过后触发上下文压缩
 
-按当前宿主环境选择对应机制，并传入 `focus`：
+**前提**：仅当第 3 步检查点校验通过且已输出有效 `HANDOFF_READY <path>` 后，才允许触发压缩（非 Pi 宿主同样遵守「未校验通过不压缩」原则）。按当前宿主环境选择对应机制并传入 `focus`：
 
 | 宿主 / 环境 | 压缩方式 |
 | :--- | :--- |
-| **Pi（已装 `handoff-compact.ts` 扩展）** | 无需手动操作：扩展挂好 `focus` 旗标，在 `agent_settled`（真正 idle）时自动调 `ctx.compact({ customInstructions: focus })`；若本轮被中断（`aborted`）则跳过压缩 |
-| **Pi（未装扩展）** | 用户或宿主执行 `/compact <focus>` |
-| **Claude Code / Codex / Antigravity 等** | 宿主执行自带 `/compact`（附 `focus` 作为保留重点）或 summarize 流程 |
-| **无压缩能力的宿主** | 提示用户手动压缩或新开会话，首条消息引用 `HANDOFF_READY <path>` 的文件 |
+| **Pi（已装 `handoff-compact.ts` 扩展）** | 扩展挂好 `focus`，监听 `message_end` 提取本轮 `HANDOFF_READY <path>` 与截断信号；在 `agent_settled` 时必须已收到本轮 `HANDOFF_READY <path>` 回执（无回执直接取消，绝不回退校验当日已有文件），并校验回执目标文件存在、非空、含显式非原始记录标记、五段齐全且无截断——**任一失败则取消压缩并弹窗提示缺什么**；仅全部通过且非 `event.aborted` 时自动调 `ctx.compact({ customInstructions: focus })` |
+| **Pi（未装扩展）** | 先人工/工具确认交接文件通过第 3 步检查点，再执行 `/compact <focus>` |
+| **Claude Code / Codex / Antigravity 等** | 先确认交接文件已落盘完整，再执行宿主自带 `/compact`（附 `focus`）或 summarize 流程 |
+| **无压缩能力的宿主** | 校验文件完整后，提示用户手动压缩或新开会话，首条消息引用 `HANDOFF_READY <path>` 的文件 |
 
-## Pi 用户：扩展源码与可选增强
+## Pi 用户：扩展源码、测试与分发
 
-- **本机原路径**：`~/.pi/agent/extensions/handoff-compact.ts`（110 行）
-- **随技能附带副本**：[`references/handoff-compact.ts`](./references/handoff-compact.ts)（与原文件一致，供复制到其他机器/环境安装）
+- **随技能附带权威副本**：[`references/handoff-compact.ts`](./references/handoff-compact.ts)
+- **本机部署目标路径**：`~/.pi/agent/extensions/handoff-compact.ts`
+- **自动化测试**：[`tests/handoff-compact.test.mjs`](./tests/handoff-compact.test.mjs)
 
-### 注册命令
+### 注册命令与事件钩子
 
-| 命令 | 说明 |
+| 入口 | 行为 |
 | :--- | :--- |
-| `/handoff-compact [focus]` | 给 agent 发交接指令（第 1–3 步）并挂 `focus` 旗标，等本轮 `agent_settled` 后自动压缩 |
-| `/reload-runtime` | 调用 `ctx.reload()` 重载扩展/技能/提示词/主题/上下文文件（RPC 聊天模式没有内建 TUI `/reload`，用此等价入口） |
+| `/handoff-compact [focus]` | 发送含显式标记、来源与「未写完禁发回执」要求的交接指令，记录 `focus` |
+| `/reload-runtime` | 调用 `ctx.reload()` 重载扩展/技能/提示词/主题/上下文文件（RPC 聊天模式等价 `/reload`） |
+| `message_end` | 当 `state.focus` 激活时，检测 assistant 回复是否出现 `stopReason=length` 截断并提取 `HANDOFF_READY <path>` |
+| `agent_end` | 落盘 `~/.pi/agent/ctx-usage.json`；未挂 `focus` 且未提醒过时更新状态栏 `ctx <N>%`，≥80% 提醒 `/handoff-compact` |
+| `session_start` / `session_compact` | 重置 `warned = false`（`session_start` 同步清理未完成交接状态；`session_compact` 清除状态栏） |
+| `agent_settled` | 若 `event?.aborted` 则静默清空不压缩；否则执行检查点门禁（截断信号 / 缺失本轮 `HANDOFF_READY <path>` 回执时直接取消、不回退校验当日已有文件 / `validateHandoffFile` 校验存在、非空、含显式非原始记录标记、五段非空、无未闭合代码块与截断残留），任一失败**不压缩**并 `ctx.ui.notify(..., "warning")` 指明缺项；全部通过后调用 `ctx.compact` |
 
-### 自动监控与事件钩子
+### 运行自检测试
 
-| 事件 | 行为 |
-| :--- | :--- |
-| `agent_end` | 若 `ctx.getContextUsage()?.percent` 有值，落盘 `~/.pi/agent/ctx-usage.json`（含 `tokens`、`contextWindow`、`percent`、`at`、`pid`，失败静默忽略不影响告警）；若未挂 `focus` 且未提醒过，更新状态栏 `ctx <N>%`，当占用 **≥80%**（`WARN_PERCENT = 80`）时提醒一次建议 `/handoff-compact` |
-| `session_start` | 重置 `warned = false` |
-| `session_compact` | 重置 `warned = false` 并清除状态栏 `ctx` |
-| `agent_settled` | 若挂有 `focus`：若 `event?.aborted` 为真则清空旗标**不压缩**；否则清空旗标并调 `ctx.compact({ customInstructions: focus })`，完成后通知结果 |
+使用 Node.js 内置测试运行器（需 Node 22.18+ / 24+ 原生 TypeScript 擦除支持，零第三方依赖）：
 
-实现细节备注：
+```bash
+node --test skills-unified/03-agent-framework/handoff-compact/tests/handoff-compact.test.mjs
+```
 
-- 状态保存在 `globalThis.__piHandoffCompactState`（`{ focus, warned }`）。
-- 原文件第 2 行注释写着 `~/.orca/bots/master/memory/handoff-<日期>.md`，实际代码走 `handoffDir()` 动态解析 bot 名，仅在取不到时回落 `master`。
+### 同步 / 复制到本机或其他环境
 
-### 复制到其他机器 / 其他环境
-
-- **Pi 环境**：将本技能的 `references/handoff-compact.ts` 复制到目标机器的 `~/.pi/agent/extensions/handoff-compact.ts`，然后执行 `/reload` 或聊天内 `/reload-runtime` 即可生效。
-- **非 Pi agent 环境**：**不需要安装 `.ts` 扩展**，直接加载本 `SKILL.md` 并按「通用 4 步流程」执行，压缩步骤映射到该宿主自己的 compact / summarize 能力。
+- **Pi 环境**：合入 `main` 后，将仓库中的 `references/handoff-compact.ts` 复制到 `~/.pi/agent/extensions/handoff-compact.ts`，然后在聊天里执行 `/reload-runtime`（或 TUI `/reload`）生效：
+  ```bash
+  cp skills-unified/03-agent-framework/handoff-compact/references/handoff-compact.ts ~/.pi/agent/extensions/handoff-compact.ts
+  ```
+- **技能软链**：`~/.agents/skills/handoff-compact` 指向主仓 `skills-unified/03-agent-framework/handoff-compact`，主仓拉取最新 `main` 后自动生效。
+- **非 Pi agent 环境**：无需安装 `.ts` 扩展，直接加载本 `SKILL.md` 并按「通用 4 步流程」执行即可。
 
 ## 关联：与 `handoff` skill 的区别
 
-本机已有 mattpocock 的通用 [`handoff`](~/.agents/skills/handoff/SKILL.md) skill，二者定位不同，**互不替换**：
+本机已有 mattpocock 的通用 `handoff` skill，二者定位不同，**互不替换**：
 
 | 维度 | `handoff`（mattpocock） | `handoff-compact`（本技能） |
 | :--- | :--- | :--- |
-| 落盘位置 | 临时目录（`$TMPDIR` / `/tmp` / `%TEMP%`），不写 workspace | `~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md` |
-| 文档结构 | 自由摘要 + 含 `suggested skills` 段 | 固定五段（待你拍板 / 已上线 / 最近实测数字 / 已知坑 / 明确未做） |
-| 回执与压缩 | 无固定回执，不含上下文压缩 | 回复 `HANDOFF_READY <path>` + 第 4 步触发压缩（Pi 扩展自动） |
+| 落盘位置 | 临时目录（`$TMPDIR` / `/tmp` / `%TEMP%`） | `~/.orca/bots/<bot>/memory/handoff-<YYYYMMDD>.md` |
+| 文档结构与标记 | 自由摘要 + `suggested skills` | 显式「非原始记录」标记 + 固定五段 + 事实附来源 |
+| 压缩前门禁 | 无 | 检查点门禁校验收到本轮 `HANDOFF_READY <path>` 回执（无回执不回退旧文件）且文件存在/非空/带显式标记/五段齐全/无截断后才压缩 |
 | 占用监控 | 无 | Pi 扩展含 ≥80% 提醒与 `~/.pi/agent/ctx-usage.json` 落盘 |
-| 适用场景 | 跨会话/跨 agent 临时交接 | Orca bot 记忆留存 + 上下文满载瘦身 |
