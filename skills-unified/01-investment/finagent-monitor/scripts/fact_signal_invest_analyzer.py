@@ -363,7 +363,17 @@ def main(argv: list[str] | None = None) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.close()
-            print(json.dumps({"status": "busy", "reason": "another research analyzer is active"}))
+            print(json.dumps({
+                "status": "busy",
+                "reason": "another research analyzer is active",
+                "applied": persist,
+                "total_queried": 0,
+                "accepted_research": 0,
+                "completed_sources": 0,
+                "formal_promotions": 0,
+                "rejected": 0,
+                "pending_retry": 0,
+            }))
             return 2
     try:
         boundary = new_data_boundary(DB_PATH, DB_PATH.with_suffix(DB_PATH.suffix + ".research-boundary.json"), initialize=persist) if args.new_only else None

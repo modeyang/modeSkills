@@ -2,7 +2,7 @@
 # Shared defaults for the skill's shell entry points.
 
 umask 077
-FINAGENT_DATA_DIR="$HOME/.finagent"
+FINAGENT_DATA_DIR="${FINAGENT_DATA_DIR:-$HOME/.finagent}"
 FINAGENT_DB_PATH="${FINAGENT_DB_PATH:-$FINAGENT_DATA_DIR/finagent_monitor_v3.db}"
 FINAGENT_WORKFLOW_DB="${FINAGENT_WORKFLOW_DB:-$FINAGENT_DATA_DIR/finagent_research_workflow.db}"
 FINAGENT_REPORT_DIR="${FINAGENT_REPORT_DIR:-${FINAGENT_REPORTS_DIR:-$FINAGENT_DATA_DIR/reports}}"

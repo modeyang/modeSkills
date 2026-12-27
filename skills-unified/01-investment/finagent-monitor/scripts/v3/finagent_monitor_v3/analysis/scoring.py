@@ -16,7 +16,13 @@ INVEST_CATEGORIES: dict[str, tuple[str, ...]] = {
     "geopolitics": ("中东", "伊朗", "以色列", "贸易", "关税", "冲突", "战争", "制裁", "选举"),
     "a_share": ("a股", "上证", "深证", "创业板", "科创板", "沪深", "北向资金"),
     "us_equity": ("美股", "纳斯达克", "标普", "道琼斯", "apple", "tesla", "nvidia", "microsoft"),
-    "sectors": ("ai", "人工智能", "半导体", "芯片", "新能源", "光伏", "锂电", "医药", "消费", "军工"),
+    "sectors": (
+        "ai", "人工智能", "半导体", "芯片", "存储", "光刻",
+        "国产算力", "算力", "光模块", "cpo", "pcb", "铜缆", "液冷",
+        "机器人", "人形机器人", "灵巧手", "具身", "减速器", "丝杠", "工业母机",
+        "商业航天", "固态电池", "核聚变",
+        "新能源", "光伏", "锂电", "医药", "消费", "军工",
+    ),
     "crypto": ("btc", "比特币", "eth", "以太坊", "加密货币", "区块链", "web3"),
     "earnings": ("财报", "业绩", "净利润", "营收", "毛利率", "eps", "pe", "pb", "评级"),
     "strategy": ("建仓", "加仓", "减仓", "止损", "止盈", "做多", "做空", "对冲", "量化"),
@@ -25,14 +31,70 @@ INVEST_CATEGORIES: dict[str, tuple[str, ...]] = {
 # Negative patterns: content that should NOT get high investment scores
 # even if it contains investment keywords (source quality / content type penalty)
 NON_INVEST_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("阅读量|播放量|点赞|敲空格|发帖量|发帖|流量|冲量|涨粉", "social_media_ops"),
-    ("共产主义|民主党|共和党|选举|投票|总统|国会|参议院|众议院|福克斯|fox.news", "political_content"),
-    ("KTV|公主|整活|段子|翻车|笑话|调侃|😂|🤣|😅|AI荐股|尽头", "non_investment"),
-    ("x这算法|x这平台|平台算法|帖子爆了|爆款", "platform_meta"),
-    ("做空|做多|买|卖|买.*了|卖.*了|祈祷盈利|弥补.*亏损|亏麻了|回血|晒单|晒持仓|下单|仓位翻倍|仓位减半|加仓|减仓|补仓|割肉|抄底|抄底买|出了", "personal_trading"),
-    ("私信合作|提前布局|内部推荐|付费跟单|荐股服务|带你|一起上车|加入群|名额有限|付费|跟单", "promotion_funnel"),
-    ("经济危机|黑天鹅|崩盘将至|众说纷纭|该相信谁|无所适从|危机将至|大崩盘|末日|灾难性", "macro_crisis_narrative"),
+    (r"阅读量|播放量|点赞|敲空格|发帖量|发帖|流量|冲量|涨粉", "social_media_ops"),
+    (r"共产主义|民主党|共和党|选举|投票|总统|国会|参议院|众议院|福克斯|fox[.\s]news", "political_content"),
+    (r"KTV|公主|整活|段子|翻车|笑话|调侃|😂|🤣|😅|AI荐股|尽头", "non_investment"),
+    (r"x这算法|x这平台|平台算法|帖子爆了|爆款", "platform_meta"),
+    (r"做空|做多|买|卖|买.*了|卖.*了|祈祷盈利|弥补.*亏损|亏麻了|回血|晒单|晒持仓|下单|仓位翻倍|仓位减半|加仓|减仓|补仓|割肉|抄底|抄底买|出了", "personal_trading"),
+    (r"私信合作|提前布局|内部推荐|付费跟单|荐股服务|带你|一起上车|加入群|名额有限|付费|跟单", "promotion_funnel"),
+    (r"经济危机|黑天鹅|崩盘将至|众说纷纭|该相信谁|无所适从|危机将至|大崩盘|末日|灾难性", "macro_crisis_narrative"),
 )
+_COMPILED_NON_INVEST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), reason) for pattern, reason in NON_INVEST_PATTERNS
+)
+
+NOISE_LITERAL_KEYWORDS: tuple[str, ...] = (
+    "共产主义", "民主党", "共和党", "违停", "罚单", "福克斯",
+    "敲空格", "阅读量", "发帖量", "谣言", "诽谤", "ai尽头", "尽头是",
+    "译名", "卢比奥", "鲁比奥", "制裁名单", "外交", "领事馆", "大使馆",
+    "国务卿", "外交部", "台海", "习近", "习主席",
+)
+
+NOISE_REGEX_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:i won't|i don't|it is totally|it was totally|it's totally)\b", re.IGNORECASE),
+    re.compile(r"\b(?:diabolical|justified[^\n]{0,40}reply|rant)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:this is (?:crazy|insane|ridiculous|wild|absurd|nonsense|my take)|here's my|my take is|imo|imho)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_META_NOISE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"跟我亏|跟我赚|晒战绩|翻旧贴|回答问题", re.IGNORECASE),
+    re.compile(r"你说的|我说|你不懂|你错了|别问我"),
+    re.compile(r"评论区|粉丝|骂我|怼我|喷我"),
+    re.compile(r"祈祷盈利|亏麻了|今天亏|补仓了|割肉了|抄底了", re.IGNORECASE),
+    re.compile(r"首板|打板|涨停板|连板"),
+    re.compile(r"名字都有|每个都|特殊含义"),
+    re.compile(r"昨天润了|我会再加回来|帮你爹|帮爹操作|自己.*买|短线抄底|出掉了|润了", re.IGNORECASE),
+)
+
+_COMPANY_NAME_RE = re.compile(r"[一-鿿]{2,6}(?:股份|科技|光电|半导体|通信|集成|医疗|能源|互联)")
+
+# Normalized weights for base_score (strictly sum to 1.0 in both modes)
+OBJECTIVE_SCORE_WEIGHTS: dict[str, float] = {
+    "novelty": 0.15,
+    "freshness": 0.12,
+    "relevance": 0.25,
+    "objective": 0.20,
+    "enrichment": 0.12,
+    "author": 0.08,
+    "media": 0.04,
+    "sentiment": 0.04,
+    "portfolio": 0.00,
+}
+
+LEGACY_SCORE_WEIGHTS: dict[str, float] = {
+    "novelty": 0.14,
+    "freshness": 0.11,
+    "relevance": 0.23,
+    "objective": 0.18,
+    "enrichment": 0.11,
+    "author": 0.07,
+    "media": 0.04,
+    "sentiment": 0.04,
+    "portfolio": 0.08,
+}
 
 POSITIVE_WORDS = ("上涨", "利好", "看好", "买入", "突破", "强势", "opportunity", "bullish")
 NEGATIVE_WORDS = ("下跌", "利空", "看空", "卖出", "跌破", "弱势", "risk", "bearish", "警惕")
@@ -49,12 +111,13 @@ REGION_CATEGORY_MAP: dict[str, str] = {
 }
 
 SECTOR_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "AI": ("ai", "人工智能", "大模型", "算力", "服务器"),
-    "半导体": ("半导体", "芯片", "晶圆", "gpu", "先进制程"),
-    "新能源": ("新能源", "光伏", "储能", "锂电", "风电", "电车", "电池"),
+    "AI": ("ai", "人工智能", "大模型", "国产算力", "算力", "服务器", "光模块", "cpo", "pcb", "铜缆", "液冷"),
+    "半导体": ("半导体", "芯片", "晶圆", "gpu", "先进制程", "存储", "光刻"),
+    "机器人": ("机器人", "人形机器人", "灵巧手", "具身", "减速器", "丝杠", "工业母机"),
+    "新能源": ("新能源", "光伏", "储能", "锂电", "风电", "电车", "电池", "固态电池", "核聚变"),
     "医药": ("医药", "创新药", "医疗器械", "biotech"),
     "消费": ("消费", "白酒", "零售", "食品饮料"),
-    "军工": ("军工", "国防", "导弹", "航天"),
+    "军工": ("军工", "国防", "导弹", "航天", "商业航天"),
     "金融": ("银行", "券商", "保险", "金融"),
 }
 
@@ -63,7 +126,10 @@ THEME_KEYWORDS: dict[str, tuple[str, ...]] = {
     "关税冲击": ("关税", "贸易战", "制裁"),
     "业绩催化": ("财报", "业绩", "指引", "净利润", "营收"),
     "风险偏好": ("风险偏好", "情绪回暖", "risk-on", "risk off", "避险"),
-    "AI国产替代": ("国产替代", "自主可控", "国产算力", "国产芯片"),
+    "AI国产替代": ("国产替代", "自主可控", "国产算力", "国产芯片", "光刻"),
+    "具身智能": ("机器人", "人形机器人", "灵巧手", "具身", "减速器", "丝杠"),
+    "AI硬件": ("光模块", "cpo", "pcb", "铜缆", "液冷", "算力"),
+    "前沿制造": ("工业母机", "商业航天", "固态电池", "核聚变"),
 }
 
 TICKER_SECTOR_MAP: dict[str, tuple[str, ...]] = {
@@ -129,34 +195,20 @@ def compute_signal_score(
         return 0.0, 0.0
 
     # 内容质量过滤：政治/社会话题（非投资内容）
-    text_lower = post.text.lower() if post.text else ""
-    for pattern in ("共产主义", "民主党", "共和党", "违停", "罚单", "福克斯",
-                   "敲空格", "阅读量", "发帖量", "谣言", "诽谤", "ai尽头", "尽头是",
-                   "译名", "卢比奥", "鲁比奥", "制裁名单", "外交", "领事馆", "大使馆",
-                   "国务卿", "外交部", "台海", "习近", "习主席",
-                   "i won't|i don't|it is totally|it was totally|it's totally",  # 英文主观评论
-                   "diabolical|justified.*reply|rant",  # 论坛/评论区表态
-                   "this is|here's my|my take is|imo|imho"):
-        if pattern in text_lower:
-            return 0.0, 0.0
-
-    # 账号运营/自我辩解/情绪输出类内容（即使有投资关键词也不推）
-    text_for_meta = post.text or ""
-    meta_patterns = (
-        re.search(r'跟我亏|跟我赚|晒战绩|翻旧贴|回答问题', text_for_meta, re.IGNORECASE) or
-        re.search(r'你说的|我说|你不懂|你错了|别问我', text_for_meta) or
-        re.search(r'评论区|粉丝|骂我|怼我|喷我', text_for_meta) or
-        re.search(r'祈祷盈利|亏麻了|今天亏|补仓了|割肉了|抄底了', text_for_meta, re.IGNORECASE) or
-        re.search(r'首板|打板|涨停板|连板', text_for_meta) or
-        re.search(r'名字都有|每个都|特殊含义', text_for_meta) or
-        # 个人交易持仓表达（具体句式）
-        re.search(r'昨天润了|我会再加回来|帮你爹|帮爹操作|自己.*买|短线抄底|出掉了|润了', text_for_meta, re.IGNORECASE)
-    )
-    if meta_patterns:
+    text_raw = post.text or ""
+    text_lower = text_raw.lower()
+    if any(kw in text_lower for kw in NOISE_LITERAL_KEYWORDS):
+        return 0.0, 0.0
+    if any(regex.search(text_raw) for regex in NOISE_REGEX_PATTERNS):
         return 0.0, 0.0
 
-    # 超短无数据句：正文少于40字且无任何数据信号 → 直接排除
-    text_trimmed = post.text or ""
+    # 账号运营/自我辩解/情绪输出类内容（即使有投资关键词也不推）
+    text_for_meta = text_raw
+    if any(regex.search(text_for_meta) for regex in _META_NOISE_PATTERNS):
+        return 0.0, 0.0
+
+    # 超短无数据句：正文少于40字且无任何数据信号或明确标的 → 直接排除
+    text_trimmed = text_raw
     text_trimmed_stripped = text_trimmed.strip()
     if len(text_trimmed_stripped) < 40:
         has_data_signal = (
@@ -164,26 +216,27 @@ def compute_signal_score(
             re.search(r"\d+\.\d+%", text_trimmed_stripped) or
             re.search(r"[\d,]+亿", text_trimmed_stripped) or
             re.search(r"[\d,]+万", text_trimmed_stripped) or
-            re.search(r"\d{6}", text_trimmed_stripped)
+            re.search(r"\d{6}", text_trimmed_stripped) or
+            _COMPANY_NAME_RE.search(text_trimmed_stripped)
         )
         if not has_data_signal:
             return 0.0, 0.0
 
     # 信息密度检测：无具体数据点（股票代码/%/金额/公司名）的泛复盘/盘感内容降分
-    text_for_density = post.text or ""
+    text_for_density = text_raw
     density_indicators = (
         re.search(r'\$[A-Z]{1,5}', text_for_density) or           # $NVDA, $AAPL
         re.search(r'\d{4,}', text_for_density) or                # 6位股票代码/年份数字
         re.search(r'\d+\.\d+%', text_for_density) or             # 1.52%, 2.14%
         re.search(r'[\d,]+亿', text_for_density) or               # 3.36万亿, 5000亿
-        re.search(r'[一-鿿]{2,6}(股份|科技|光电|半导体|通信|集成|医疗|能源|互联)', text_for_density)  # 具体公司简称
+        _COMPANY_NAME_RE.search(text_for_density)                 # 具体公司简称
     )
     info_density_penalty = 0.0 if density_indicators else 0.25
 
     # 投资标的映射检测：若无具体股票代码或公司名，即使有数据也降分
     ticker_signal = (
         re.search(r'\$[A-Z]{1,5}', text_for_density) or
-        re.findall(r'[一-鿿]{2,6}(股份|科技|光电|半导体|通信|集成|医疗|能源|互联)', text_for_density)
+        _COMPANY_NAME_RE.findall(text_for_density)
     )
     if density_indicators and not ticker_signal:
         info_density_penalty = max(info_density_penalty, 0.20)
@@ -211,23 +264,28 @@ def compute_signal_score(
     freshness = max(0.0, 1.0 - min(age_hours / 24.0, 1.0))
     novelty = 1.0 if seen_count_before_insert == 0 else max(0.1, 1.0 / (seen_count_before_insert + 1))
     relevance = min(1.0, 0.3 + 0.2 * len([c for c in categories if c != "other"]) + 0.1 * len(tags))
-    media_boost = 0.2 if (post.image_urls or post.video_urls) else 0.0
-    sentiment_boost = min(0.2, sentiment_gap * 0.05)
+    media_norm = 1.0 if (post.image_urls or post.video_urls) else 0.0
+    sentiment_norm = min(1.0, max(0.0, sentiment_gap) / 4.0)
     enrich_boost = _enrichment_boost(enrichment or {})
+    enrich_norm = min(1.0, enrich_boost / 0.25)
     author_boost = _author_boost(author_reliability, author_history_count)
+    author_norm = min(1.0, author_boost / 0.10)
     objective_boost = _objective_boost(objective_impact or {})
+    objective_norm = min(1.0, objective_boost / 0.18)
     portfolio_boost = _portfolio_boost(portfolio_relevance_score) if scoring_mode == "legacy" else 0.0
+    portfolio_norm = min(1.0, portfolio_boost / 0.12)
 
+    weights = LEGACY_SCORE_WEIGHTS if scoring_mode == "legacy" else OBJECTIVE_SCORE_WEIGHTS
     base_score = 100.0 * (
-        0.20 * novelty
-        + 0.20 * freshness
-        + 0.30 * relevance
-        + media_boost
-        + sentiment_boost
-        + enrich_boost
-        + author_boost
-        + objective_boost
-        + portfolio_boost
+        weights["novelty"] * novelty
+        + weights["freshness"] * freshness
+        + weights["relevance"] * relevance
+        + weights["objective"] * objective_norm
+        + weights["enrichment"] * enrich_norm
+        + weights["author"] * author_norm
+        + weights["media"] * media_norm
+        + weights["sentiment"] * sentiment_norm
+        + weights["portfolio"] * portfolio_norm
     )
     # Apply info density penalty (low info density → score reduction)
     if info_density_penalty > 0:
@@ -422,11 +480,11 @@ def _author_boost(author_reliability: float, author_history_count: int) -> float
 
 def _is_non_investment_content(text: str) -> tuple[bool, str]:
     """Check if content matches non-investment patterns. Returns (is_non_invest, reason)."""
-    text_lower = text.lower()
-    for pattern, reason in NON_INVEST_PATTERNS:
-        for kw in pattern.split("|"):
-            if kw in text_lower:
-                return True, reason
+    if not text:
+        return False, ""
+    for compiled, reason in _COMPILED_NON_INVEST_PATTERNS:
+        if compiled.search(text):
+            return True, reason
     return False, ""
 
 

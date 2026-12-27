@@ -15,7 +15,7 @@
 		<string>8766</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@SKILL_DIR@</string>
+	<string>@DATA_DIR@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PYTHONUNBUFFERED</key>

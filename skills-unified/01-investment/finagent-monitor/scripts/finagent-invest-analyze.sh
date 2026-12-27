@@ -42,19 +42,58 @@ if [[ "$EXIT_CODE" != 0 && "$EXIT_CODE" != 2 ]]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_FAILED exit=$EXIT_CODE; analyze 失败，跳过 verify" >> "$LOG_FILE"
     exit "$EXIT_CODE"
 fi
-if ! SUMMARY=$(printf '%s' "$RESULT" | "$PYTHON_BIN" -c '
-import json,sys
-d=json.load(sys.stdin)
-print("accepted={accepted_research} completed_sources={completed_sources} formal_promotions={formal_promotions} pending_retry={pending_retry}".format(**d))
-'); then
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_FAILED invalid_json; analyze 失败，跳过 verify" >> "$LOG_FILE"
+ANALYZE_ELAPSED=$((SECONDS - ANALYZE_START))
+PARSED_STATUS=0
+PARSED_OUTPUT=$(printf '%s' "$RESULT" | "$PYTHON_BIN" -c '
+import json, sys
+
+try:
+    d = json.load(sys.stdin)
+except ValueError as exc:
+    print(f"invalid_json: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+if not isinstance(d, dict):
+    print("invalid_json: expected JSON object", file=sys.stderr)
+    raise SystemExit(1)
+
+if d.get("status") == "busy":
+    reason = str(d.get("reason") or "another research analyzer is active").replace("\n", " ").strip()
+    print(f"BUSY\t{reason}")
+    raise SystemExit(3)
+
+required = ("accepted_research", "completed_sources", "formal_promotions", "pending_retry")
+missing = [k for k in required if k not in d]
+if missing:
+    print("missing_keys=" + ",".join(missing), file=sys.stderr)
+    raise SystemExit(2)
+
+invalid = [k for k in required if type(d[k]) is not int]
+if invalid:
+    print("invalid_count_types=" + ",".join(invalid), file=sys.stderr)
+    raise SystemExit(2)
+
+summary = (
+    "accepted={accepted_research} completed_sources={completed_sources} "
+    "formal_promotions={formal_promotions} pending_retry={pending_retry}"
+).format(**d)
+print("OK\t{}\t{}".format(d["pending_retry"], summary))
+' 2>>"$LOG_FILE") || PARSED_STATUS=$?
+
+if [[ "$PARSED_STATUS" == 3 ]]; then
+    BUSY_REASON="${PARSED_OUTPUT#BUSY	}"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_BUSY elapsed=${ANALYZE_ELAPSED}s reason=${BUSY_REASON}; 另一分析器运行中，跳过 verify" >> "$LOG_FILE"
+    printf '%s\n' "$RESULT"
+    exit 0
+fi
+if [[ "$PARSED_STATUS" != 0 ]]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_FAILED invalid_json_or_missing_keys; analyze 失败，跳过 verify" >> "$LOG_FILE"
     exit 1
 fi
-ANALYZE_ELAPSED=$((SECONDS - ANALYZE_START))
+IFS=$'\t' read -r _ PARSED_RETRY SUMMARY <<< "$PARSED_OUTPUT"
 RETRY_LOG=""
 if [[ "$EXIT_CODE" == 2 ]]; then
-    RETRY_COUNT=$(printf '%s' "$RESULT" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["pending_retry"])')
-    RETRY_LOG=" retry=$RETRY_COUNT"
+    RETRY_LOG=" retry=$PARSED_RETRY"
 fi
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] ANALYZE_DONE${RETRY_LOG} elapsed=${ANALYZE_ELAPSED}s $SUMMARY" >> "$LOG_FILE"
 printf '%s\n' "$RESULT"
