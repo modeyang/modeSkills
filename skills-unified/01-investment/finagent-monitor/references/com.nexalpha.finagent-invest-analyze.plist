@@ -15,7 +15,7 @@
 	<key>StandardErrorPath</key>
 	<string>@DATA_DIR@/logs/invest-analyze-stderr.log</string>
 	<key>WorkingDirectory</key>
-	<string>@SKILL_DIR@</string>
+	<string>@DATA_DIR@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>

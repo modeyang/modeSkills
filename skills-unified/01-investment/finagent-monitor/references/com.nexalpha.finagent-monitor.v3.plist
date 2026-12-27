@@ -16,7 +16,7 @@
 	<key>StandardErrorPath</key>
 	<string>@DATA_DIR@/logs/finagent-monitor-v3-error.log</string>
 	<key>WorkingDirectory</key>
-	<string>@SKILL_DIR@</string>
+	<string>@DATA_DIR@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>

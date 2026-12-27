@@ -1,5 +1,17 @@
 ## Unreleased
 
+### fix(finagent-monitor): 根修快班分析器 `KeyError: 'accepted_research'`、打分三处缺陷与盘中自适应频控
+
+- **需求**：解决 `finagent-invest-analyze-fast.sh` 与大班 `flock` 撞班时的 `KeyError: 'accepted_research'` 崩溃、修复 `scoring.py` 中 A 股核心主线漏杀/正则死代码/加权溢出 `80+` 通胀三处缺陷，并落地 launchd `WorkingDirectory` 路径无关性与交易时段自适应频控门禁。
+- **实现**：
+  - `skills-unified/01-investment/finagent-monitor/scripts/fact_signal_invest_analyzer.py` & `scripts/finagent-invest-analyze.sh`：`flock` 持锁冲突（`exit 2`）返回完整零值统计字段的稳定 busy JSON 契约；包装脚本显式识别 `status="busy"` 记录 `ANALYZE_BUSY` 并跳过 `verify` 干净退出 `0`，对非 busy 契约缺键记录 `missing_keys` 报错退出 `1`（避免裸 `.format(**d)` 抛未捕获 `KeyError`）。
+  - `skills-unified/01-investment/finagent-monitor/scripts/v3/finagent_monitor_v3/analysis/scoring.py`：扩充 `INVEST_CATEGORIES["sectors"]` 及对应 `SECTOR_KEYWORDS`/`THEME_KEYWORDS` 覆盖机器人/人形机器人/灵巧手/具身/减速器/丝杠/国产算力/算力/光模块/CPO/PCB/铜缆/液冷/半导体/存储/光刻/工业母机/商业航天/固态电池/核聚变，并在 `<40` 字过滤中放行明确 A 股公司简称避免短研判误杀；将含 `|` 与正则元字符的噪声规则改为预编译 `re.compile(..., re.I)` + `.search()`（带词边界防 `grant`/`warrant`/`guarantee` 与正常 `"This is ..."` 误伤）；将 `base_score` 权重严格归一化为 `1.00`（`OBJECTIVE_SCORE_WEIGHTS` / `LEGACY_SCORE_WEIGHTS`），消除高热度水贴 `80+`/`100` 通胀并保留下游 `60/70/75/90` 阈值语义。
+  - `skills-unified/01-investment/finagent-monitor/scripts/ops/finagent-monitor-v3-ingest-only.sh`、`scripts/finagent-runtime-paths.sh` 与 `references/com.nexalpha.finagent-*.plist`：确保入口路径解析与 `WorkingDirectory` 完全解耦；在纯采集入口新增显式 `Asia/Shanghai` 交易时段自适应频控（工作日 `09:00-15:30` 每轮放行且严禁开启 `author_sync`/`longform`；非交易时段通过标准只读 URI `file:<db>?mode=ro` 查询 `ingestion_runs` 最近 `status='success'` 的 `ended_at`，`<25m` 打印 `INGEST_SKIP` 退出 `0`，异常/缺库打告警并保守放行；支持 `FINAGENT_INGEST_FORCE=1` 与测试注入 `FINAGENT_DB_PATH`/`FINAGENT_NOW_EPOCH`）；同步更新 4 份仓内 plist 模板 `WorkingDirectory=@DATA_DIR@`，并将 `v3-ingest.plist` 调整为 `StartInterval=900` + `RunAtLoad=true`。
+  - 离线测试与控制面：扩充 `scripts/tests/test_analyze_verify_wrapper.py`、`scripts/tests/test_research_ingest.py`、`scripts/v3/tests/test_scoring.py`，修复 `scripts/v3/tests/test_prefilter_gate.py` 过期硬编码日期，新增 `scripts/v3/tests/test_ingest_only_gate.py`（覆盖 WAL 未 checkpoint 可见性与任意 cwd 运行）；刷新 `control-plane/skills.lock.json` 中 `finagent-monitor` 哈希。
+- **验证**：`/opt/homebrew/bin/python3.11` 下通过 `scripts/v3/tests`（162/162）、`dashboard/tests`（54/54）、`tests`（8/8）、`scripts/tests` stdlib 子集（20 项，含 2 项既有跳过），含 PyYAML 的 `python3` 通过 `scripts/tests` 全量（55 项，含 2 项既有跳过）；4 份 plist 通过 `plutil -lint`；`skill_harness` `registry validate` / `lock check` / `profile resolve project/modeskills` 与 `tests/skill_harness` 全绿。
+- **限制**：仓内无 `watch-services.py` 文件（仅存在于本机 `~/.finagent/bin/`，未触碰）；本变更未修改本机 `~/.finagent` 或 `~/Library/LaunchAgents`；测试全量使用合成样例与临时 SQLite DB。
+- **交付**：`skills-unified/01-investment/finagent-monitor/{scripts/{fact_signal_invest_analyzer.py,finagent-invest-analyze.sh,finagent-runtime-paths.sh,ops/finagent-monitor-v3-ingest-only.sh,v3/finagent_monitor_v3/analysis/scoring.py,tests/{test_analyze_verify_wrapper.py,test_research_ingest.py},v3/tests/{test_scoring.py,test_prefilter_gate.py,test_ingest_only_gate.py}},references/com.nexalpha.finagent-*.plist}`、`control-plane/skills.lock.json`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): Stage B-1 `MarketRegimeContract` 核心引擎、盘中/盘后口径硬隔离与持仓盘前盘后对齐
 
 - **需求**：基于 Stage B-0 实测历史分位标定基线，落地 `close_only` 的 `MarketRegimeContract` 核心引擎与 8 指数离线历史缓存（同步打通 `runtime_research_ledger.py evaluate-theses --index-cache-dir`），并在盘中公共盘面采集与本地私域持仓视图中实现严格的盘中/盘后防前瞻隔离与精准前置风险预警。

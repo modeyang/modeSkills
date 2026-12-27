@@ -15,7 +15,7 @@
 	<key>StandardErrorPath</key>
 	<string>@DATA_DIR@/logs/finagent-monitor-v3-ingest-error.log</string>
 	<key>WorkingDirectory</key>
-	<string>@SKILL_DIR@</string>
+	<string>@DATA_DIR@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -27,7 +27,9 @@
 		<key>FINAGENT_REPORT_DIR</key>
 		<string>@DATA_DIR@/reports</string>
 	</dict>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>StartInterval</key>
-	<integer>1800</integer>
+	<integer>900</integer>
 </dict>
 </plist>

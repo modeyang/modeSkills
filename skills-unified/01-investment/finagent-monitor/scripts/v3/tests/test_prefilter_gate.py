@@ -2,6 +2,7 @@ import importlib.util
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,10 +28,12 @@ class PrefilterGateTests(unittest.TestCase):
                 INSERT INTO finagent_research_queue VALUES(1,11,'pending',NULL,CURRENT_TIMESTAMP);
                 INSERT INTO finagent_research_queue VALUES(2,12,'pending',NULL,CURRENT_TIMESTAMP);
                 INSERT INTO finagent_research_queue VALUES(3,13,'pending',NULL,CURRENT_TIMESTAMP);
-                INSERT INTO raw_events VALUES(1,'bird','p1','2026-11-28','{\"text\":\"market analysis\"}');
-                INSERT INTO raw_events VALUES(2,'bird','p2','2026-11-28','{\"text\":\"market opinion\"}');
-                INSERT INTO raw_events VALUES(3,'bird','p3','2026-11-28','{\"text\":\"irrelevant post\"}');
+                INSERT INTO raw_events VALUES(1,'bird','p1','2026-11-28','{"text":"market analysis"}');
+                INSERT INTO raw_events VALUES(2,'bird','p2','2026-11-28','{"text":"market opinion"}');
+                INSERT INTO raw_events VALUES(3,'bird','p3','2026-11-28','{"text":"irrelevant post"}');
             """)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE raw_events SET created_at=?", (now_iso,))
 
     def tearDown(self):
         self.temp.cleanup()

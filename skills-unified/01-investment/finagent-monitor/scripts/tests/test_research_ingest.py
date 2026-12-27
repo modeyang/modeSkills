@@ -277,6 +277,25 @@ class DurableResearchQueueTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ingest"):
                 analyzer._validate_business_artifacts(steps, kb_root=Path(folder), runtime_root=Path(folder))
 
+    def test_main_returns_complete_busy_contract_when_lock_held(self):
+        import fcntl
+        import io
+        from contextlib import redirect_stdout
+
+        lock_path = self.db.with_suffix(self.db.suffix + ".research.lock")
+        with lock_path.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            buf = io.StringIO()
+            with patch.object(analyzer, "DB_PATH", self.db), redirect_stdout(buf):
+                rc = analyzer.main(["--apply", "--json"])
+        self.assertEqual(rc, 2)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "busy")
+        self.assertEqual(payload["accepted_research"], 0)
+        self.assertEqual(payload["completed_sources"], 0)
+        self.assertEqual(payload["formal_promotions"], 0)
+        self.assertEqual(payload["pending_retry"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
