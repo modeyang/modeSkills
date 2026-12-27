@@ -1,42 +1,24 @@
 from __future__ import annotations
 
-import os
-from pathlib import Path
+import logging
 from typing import Any
-
-
-def _load_local_dotenv() -> None:
-    """Load parser project .env before reading API credentials."""
-    dotenv_path = Path(__file__).resolve().parents[1] / ".env"
-    if not dotenv_path.exists():
-        return
-    try:
-        lines = dotenv_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if not key or os.environ.get(key):
-            continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
-        os.environ[key] = value
-
-
-_load_local_dotenv()
 
 from .douyin_live_processor import DouyinLiveProcessor
 from .douyin_processor import DouyinProcessor, ImageNoteError
+from .gemini_asr import (
+    DEFAULT_GEMINI_MODEL,
+    GEMINI_MODEL_FALLBACK_LIST,
+    GeminiASRClient,
+    resolve_config_value,
+    resolve_gemini_api_key,
+)
 from .generic_extractor import extract_generic_media
 from .xiaohongshu_processor import XiaohongshuProcessor
 
 
-DEFAULT_MODEL = "fun-asr"
+DEFAULT_ASR_PROVIDER = "auto"
+SUPPORTED_ASR_PROVIDERS = ("auto", "gemini", "dashscope")
+DEFAULT_MODEL = DEFAULT_GEMINI_MODEL
 MODEL_FALLBACK_LIST = [
     "fun-asr",                       # 多语种, 任意采样率, 实测可用
     "fun-asr-mtl",                   # 多语种, 说话人分离
@@ -148,11 +130,83 @@ def parse_generic_link(share_link: str) -> dict[str, Any]:
         }
 
 
-def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) -> dict[str, Any]:
-    import logging
-    logger = logging.getLogger(__name__)
+def _infer_provider_from_model(model: str | None) -> str | None:
+    if not model:
+        return None
+    normalized = model.strip().lower()
+    if normalized.startswith("gemini"):
+        return "gemini"
+    if normalized.startswith(("fun-asr", "paraformer", "qwen")):
+        return "dashscope"
+    return None
 
-    api_key = os.getenv("DASHSCOPE_API_KEY")
+
+def _transcribe_with_gemini(
+    video_url: str,
+    model: str | None,
+    api_key: str,
+) -> tuple[str, str]:
+    env_model = resolve_config_value("GEMINI_ASR_MODEL")
+    if model and model.strip():
+        models_to_try = [model.strip()]
+    elif env_model:
+        models_to_try = [env_model]
+    else:
+        models_to_try = list(GEMINI_MODEL_FALLBACK_LIST)
+
+    with GeminiASRClient(api_key, model=models_to_try[0]) as client:
+        return client.transcribe_video_url(video_url, models=models_to_try)
+
+
+def _transcribe_with_dashscope(
+    video_url: str,
+    model: str | None,
+    api_key: str,
+) -> tuple[str, str]:
+    logger = logging.getLogger(__name__)
+    models_to_try = [model.strip()] if (model and model.strip()) else MODEL_FALLBACK_LIST
+    last_error = None
+
+    for try_model in models_to_try:
+        try:
+            processor = DouyinProcessor(api_key, try_model)
+            text = processor.extract_text_from_video_url(video_url)
+
+            if try_model != models_to_try[0]:
+                logger.info(f"[抖音视频] 使用备用模型 {try_model} 成功")
+            return text, try_model
+        except Exception as e:
+            error_msg = str(e).lower()
+            # 账户欠费或鉴权/权限拒绝时立即中止，避免盲目遍历全部模型
+            if any(
+                keyword in error_msg
+                for keyword in (
+                    "arrearage",
+                    "overdue",
+                    "accessdenied",
+                    "access denied",
+                    "unpurchased",
+                    "invalidapikey",
+                    "unauthorized",
+                )
+            ):
+                raise
+            # 检查是否是配额/模型相关错误
+            if any(keyword in error_msg for keyword in ["quota", "free", "allocation", "limit", "model", "invalidparameter"]):
+                logger.warning(f"[抖音视频] 模型 {try_model} 不可用，尝试下一个模型")
+                last_error = e
+                continue
+            raise
+
+    raise Exception(f"所有模型都不可用，最后错误: {last_error}")
+
+
+def transcribe_douyin(
+    share_link_or_video_url: str,
+    model: str | None = None,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    logger = logging.getLogger(__name__)
     input_text = share_link_or_video_url.strip()
 
     if "douyin.com" in input_text or "iesdouyin.com" in input_text:
@@ -181,54 +235,107 @@ def transcribe_douyin(share_link_or_video_url: str, model: str | None = None) ->
         create_time = None
         create_time_iso = None
 
-    if not api_key:
-        raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
+    raw_provider = (
+        provider if provider is not None else resolve_config_value("DOUYIN_ASR_PROVIDER")
+    )
+    resolved_provider = (raw_provider or DEFAULT_ASR_PROVIDER).strip().lower() or DEFAULT_ASR_PROVIDER
+    if resolved_provider not in SUPPORTED_ASR_PROVIDERS:
+        raise ValueError(
+            f"不支持的 ASR 后端: {resolved_provider}（可选: {', '.join(SUPPORTED_ASR_PROVIDERS)}）"
+        )
 
-    # 模型降级逻辑
-    models_to_try = [model] if model else MODEL_FALLBACK_LIST
-    last_error = None
+    # 按目标后端按需读取密钥，避免无意义读取无关凭据文件。
+    plan: list[tuple[str, str]]
+    if resolved_provider == "gemini":
+        gemini_key = resolve_gemini_api_key()
+        if not gemini_key:
+            raise ValueError(
+                "未设置环境变量 GEMINI_API_KEY（未在环境变量、.env 或 ~/.config/agents/env 中找到）"
+            )
+        plan = [("gemini", gemini_key)]
+    elif resolved_provider == "dashscope":
+        dashscope_key = resolve_config_value("DASHSCOPE_API_KEY")
+        if not dashscope_key:
+            raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
+        plan = [("dashscope", dashscope_key)]
+    else:
+        inferred = _infer_provider_from_model(model)
+        if inferred == "gemini":
+            gemini_key = resolve_gemini_api_key()
+            if not gemini_key:
+                raise ValueError(
+                    "指定了 Gemini 模型但未找到 GEMINI_API_KEY（未在环境变量、.env 或 ~/.config/agents/env 中找到）"
+                )
+            plan = [("gemini", gemini_key)]
+        elif inferred == "dashscope":
+            dashscope_key = resolve_config_value("DASHSCOPE_API_KEY")
+            if not dashscope_key:
+                raise ValueError("指定了 DashScope 模型但未设置环境变量 DASHSCOPE_API_KEY")
+            plan = [("dashscope", dashscope_key)]
+        else:
+            gemini_key = resolve_gemini_api_key()
+            dashscope_key = resolve_config_value("DASHSCOPE_API_KEY")
+            plan = []
+            if gemini_key:
+                plan.append(("gemini", gemini_key))
+            if dashscope_key:
+                plan.append(("dashscope", dashscope_key))
+            if not plan:
+                raise ValueError(
+                    "未配置转写 API 密钥，请设置 GEMINI_API_KEY（推荐）或 DASHSCOPE_API_KEY"
+                )
 
-    for try_model in models_to_try:
+    errors: list[str] = []
+    used_provider = ""
+    used_model = ""
+    text = ""
+
+    for idx, (cand_provider, cand_key) in enumerate(plan):
         try:
-            processor = DouyinProcessor(api_key, try_model)
-            text = processor.extract_text_from_video_url(video_url)
-
-            if try_model != models_to_try[0]:
-                logger.info(f"[抖音视频] 使用备用模型 {try_model} 成功")
-
-            return {
-                "status": "success",
-                "type": "transcription",
-                "platform": "douyin",
-                "model": try_model,
-                "video_id": video_id,
-                "title": title,
-                "caption": caption,
-                "author_nickname": author_nickname,
-                "author_uid": author_uid,
-                "author_sec_uid": author_sec_uid,
-                "create_time": create_time,
-                "create_time_iso": create_time_iso,
-                "url": video_url,
-                "text": text,
-            }
-        except Exception as e:
-            error_msg = str(e).lower()
-            # 检查是否是配额/模型相关错误
-            if any(keyword in error_msg for keyword in ["quota", "free", "allocation", "limit", "model", "invalidparameter"]):
-                logger.warning(f"[抖音视频] 模型 {try_model} 不可用，尝试下一个模型")
-                last_error = e
-                continue
+            if cand_provider == "gemini":
+                text, used_model = _transcribe_with_gemini(video_url, model, cand_key)
             else:
-                # 其他错误直接抛出
+                text, used_model = _transcribe_with_dashscope(video_url, model, cand_key)
+            used_provider = cand_provider
+            break
+        except Exception as exc:
+            errors.append(f"{cand_provider}: {exc}")
+            if idx < len(plan) - 1:
+                logger.warning(
+                    "[抖音视频] 后端 %s 转写失败，尝试回退到 %s: %s",
+                    cand_provider,
+                    plan[idx + 1][0],
+                    exc,
+                )
+                continue
+            if len(errors) == 1:
                 raise
+            raise RuntimeError(f"所有 ASR 后端均失败: {'；'.join(errors)}") from exc
 
-    # 所有模型都失败
-    raise Exception(f"所有模型都不可用，最后错误: {last_error}")
+    payload: dict[str, Any] = {
+        "status": "success",
+        "type": "transcription",
+        "platform": "douyin",
+        "asr_provider": used_provider,
+        "model": used_model,
+        "video_id": video_id,
+        "title": title,
+        "caption": caption,
+        "author_nickname": author_nickname,
+        "author_uid": author_uid,
+        "author_sec_uid": author_sec_uid,
+        "create_time": create_time,
+        "create_time_iso": create_time_iso,
+        "url": video_url,
+        "text": text,
+    }
+    if errors:
+        payload["fallback_reason"] = "；".join(errors)
+    return payload
 
 
 def transcribe_douyin_live(share_link_or_url: str, model: str | None = None, duration: int = 120) -> dict[str, Any]:
-    api_key = os.getenv("DASHSCOPE_API_KEY")
+    api_key = resolve_config_value("DASHSCOPE_API_KEY")
     if not api_key:
         raise ValueError("未设置环境变量 DASHSCOPE_API_KEY，请先配置阿里云百炼 API 密钥")
 
@@ -247,6 +354,7 @@ def transcribe_douyin_live(share_link_or_url: str, model: str | None = None, dur
         "status": "success",
         "type": "transcription",
         "platform": "douyin",
+        "asr_provider": "dashscope",
         "model": actual_model,
         "is_live": True,
         "text": result.get("text", ""),
@@ -259,6 +367,7 @@ def run_douyin_workflow(
     input_text: str,
     mode: str = "auto",
     model: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     normalized_mode = mode.strip().lower()
     if normalized_mode not in {"auto", "parse", "transcribe"}:
@@ -270,9 +379,14 @@ def run_douyin_workflow(
             "error": f"不支持的模式: {mode}",
         }
 
+    def _invoke_transcribe(target: str) -> dict[str, Any]:
+        if provider is None:
+            return transcribe_douyin(target, model)
+        return transcribe_douyin(target, model, provider=provider)
+
     if normalized_mode == "transcribe":
         try:
-            payload = transcribe_douyin(input_text, model)
+            payload = _invoke_transcribe(input_text)
             payload["workflow_mode"] = normalized_mode
             payload["transcribe_status"] = "success"
             return payload
@@ -306,9 +420,14 @@ def run_douyin_workflow(
         return parsed
 
     try:
-        transcription = transcribe_douyin(parsed["url"], model)
+        transcription = _invoke_transcribe(parsed["url"])
         parsed["text"] = transcription.get("text", "")
-        parsed["model"] = transcription.get("model", DEFAULT_MODEL)
+        if transcription.get("model"):
+            parsed["model"] = transcription["model"]
+        if transcription.get("asr_provider"):
+            parsed["asr_provider"] = transcription["asr_provider"]
+        if transcription.get("fallback_reason"):
+            parsed["fallback_reason"] = transcription["fallback_reason"]
         parsed["transcribe_status"] = "success"
         return parsed
     except Exception as error:

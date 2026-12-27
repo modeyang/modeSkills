@@ -82,6 +82,8 @@ def _print_parse_result(payload: dict[str, Any]) -> None:
 
 def _print_transcription_result(payload: dict[str, Any]) -> None:
     print(f"✅ 平台: {payload.get('platform', '')}")
+    if payload.get("asr_provider"):
+        print(f"🔌 后端: {payload['asr_provider']}")
     print(f"🧠 模型: {payload.get('model', '')}")
     if payload.get("author_nickname"):
         print(f"👤 作者: {payload['author_nickname']}")
@@ -110,7 +112,13 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe_parser = subparsers.add_parser("transcribe", help="转写视频语音")
     transcribe_parser.add_argument("platform", help="当前仅支持 douyin")
     transcribe_parser.add_argument("input", help="抖音分享链接或视频直链")
-    transcribe_parser.add_argument("--model", help="阿里云百炼 ASR 模型")
+    transcribe_parser.add_argument(
+        "--provider",
+        choices=["auto", "gemini", "dashscope"],
+        default=None,
+        help="ASR 后端（默认 auto：Gemini 优先，失败回退 DashScope）",
+    )
+    transcribe_parser.add_argument("--model", help="ASR 模型名称（Gemini 或 DashScope）")
     transcribe_parser.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     live_parser = subparsers.add_parser("live", help="实时转写抖音直播")
@@ -154,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         if platform != "douyin":
             raise ValueError("当前仅支持 douyin 转写")
 
-        payload = transcribe_douyin(args.input, args.model)
+        payload = transcribe_douyin(args.input, args.model, provider=args.provider)
         if args.json:
             _print_json(payload)
         else:

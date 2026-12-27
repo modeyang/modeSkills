@@ -1,5 +1,16 @@
 ## Unreleased
 
+### feat(douyin-parser): 接入 Gemini Developer API 语音转写作为默认优先后端
+
+- **需求**：解决阿里云百炼 DashScope 返回 `code=Arrearage` 欠费导致的抖音视频转写 `partial_success` 问题，在零新增重型 SDK 依赖前提下接入 Google Gemini API，并保留 `auto` / `gemini` / `dashscope` 可配置路由与 DashScope 回退。
+- **实现**：
+  - `skills-unified/02-content-extraction/douyin-parser/video_parser/gemini_asr.py`（新增）：复用 `requests` + stdlib 接入 Gemini Developer API `v1beta`（局部 IPv4 优先建连适配器 + IPv6 回退、5s 建连超时，避免 Google IPv6 黑洞导致 2m+ 超时；鉴权仅走 `x-goog-api-key` 请求头，杜绝 Key 进 URL/日志/异常）；支持按 环境变量 > skill `.env` > `~/.config/agents/env`（只读单键不污染 `os.environ`）解析 `GEMINI_API_KEY`；移动端 UA 流式下载、`ffmpeg -nostdin -vn -ar 16000 -ac 1 -b:a 48k` 音频提取（无 `ffmpeg` 时仅透传纯音频否则明确报错）；`<=12MB` 走 `inline_data`，更大音频走 Files API Resumable Upload 并在 `finally` 无条件删除远端文件；过滤 `thought: true` 思考片段；转写 Prompt 要求简体中文、结合上下文纠正常见同音错别字与技术术语、避免繁简混排且严禁脑补；实测 `gemini-2.5-flash*` 返回 404 且 `gemini-3.5-flash-lite` 中文同音错别字较多后，默认采用 `gemini-flash-latest` -> `gemini-3.5-flash-lite` -> `gemini-flash-lite-latest` 降级链（可用 `GEMINI_ASR_MODEL` 或 `--model` 覆盖）。
+  - `skills-unified/02-content-extraction/douyin-parser/video_parser/{core,douyin_processor,skill_runner,cli}.py`：新增 `DOUYIN_ASR_PROVIDER` 与 `--provider`（`auto`/`gemini`/`dashscope`），`auto` 默认优先 Gemini、失败可回退 DashScope，支持按 `--model` 前缀推断后端；输出保持既有 JSON 契约并新增 `asr_provider` 字段；DashScope 遇 `Arrearage`/`overdue`/`AccessDenied` 立即快速失败，不再重复重试或空跑模型列表；`load_env_file` / `_load_local_dotenv` 复用 `parse_env_assignment` 兼容 `export` 与引号。
+  - `skills-unified/02-content-extraction/douyin-parser/{tests/test_gemini_asr.py,tests/test_douyin_http.py,.env.example,SKILL.md,README.md,skill.json}`：新增 Gemini 与路由/回退/欠费快速失败离线单测并隔离既有 `test_douyin_http.py` 的宿主机 `GEMINI_API_KEY` 读取；补齐 `.env.example` 与使用文档。
+- **验证**：已过 EGM 盲审（首轮拔刺 10 条 + R2 增量 `egm-zoom-out` / `egm-codebase-details` 双路拔刺 8 条）；仓内与本机 `~/.agents/skills/douyin-parser/.venv` 离线单测均 32/32 全绿；真实抖音链接 `https://v.douyin.com/N1JOAiHaFKY/` 经 `uv run --env-file .env douyin-skill --mode auto` 端到端通过（总耗时从 2m19s 降至 **16.52s**，分段 `parse=0.53s` / `download=2.11s` / `ffmpeg=0.34s` / `gemini=19.22s`，`status=success`、`transcribe_status=success`、`asr_provider=gemini`、`model=gemini-flash-latest`、`text_len=688`，零密钥泄露；5/6 原错词精确修正，单处「闭源」采样为「开源」已如实记录）。
+- **限制**：`ffmpeg` 为从视频流提取音频的前置依赖；`transcribe_douyin_live` 直播实时转写仍沿用 DashScope。
+- **交付**：`skills-unified/02-content-extraction/douyin-parser/{video_parser/{gemini_asr,core,douyin_processor,skill_runner,cli}.py,tests/{test_gemini_asr,test_douyin_http}.py,.env.example,SKILL.md,README.md,skill.json}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 盘中零 LLM 事件哨兵、三段式防竞态队列与当日持仓 `override` CLI
 
 - **需求**：在 `a-share-intraday-analysis` 运行底座内落地零 LLM 盘中事件哨兵（持仓防线击穿、盘中切灯突变、FinAgent 突发催化与离线自检）以及当日临时持仓覆盖 CLI，解决 T-1 持仓滞后、除权日误报破成本、早盘 U 型换手误升格、队列双消费/提前锁冷却、WAL 未 checkpoint 不可见与隐私外泄风险。

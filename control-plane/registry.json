@@ -273,7 +273,7 @@
         "display_name": "douyin-parser",
         "skill_name": "douyin-parse-transcribe"
       },
-      "metadata_hash": "sha256:925cdd5bdb1fead8d9803729b64b308b8e78377daf627b42b71f1cd49e5ccffd",
+      "metadata_hash": "sha256:06034862d2abb89edde438d0169a172c6cd2c1c8b11b0f2db201d8e9438088ea",
       "source": {
         "path": "skills-unified/02-content-extraction/douyin-parser/SKILL.md",
         "type": "local"
