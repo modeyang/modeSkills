@@ -13,26 +13,29 @@ STRICT BOUNDARY:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import importlib.util
 import json
 import math
 import os
-import re
 import statistics
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo
 
 from runtime_calendar import (
     DEFAULT_HITHINK_TIMEOUT,
+    _is_inside_git_repo,
     atomic_write_text,
     check_trading_day,
+    ensure_private_dir,
+    normalize_date_str,
     resolve_runtime_dir,
 )
 from runtime_regime_context import (
@@ -59,6 +62,9 @@ CONCENTRATION_THRESHOLD_PCT = 50.0
 ACTIVE_TURNOVER_THRESHOLD_PCT = 5.0
 DRAWDOWN_ALERT_THRESHOLD_PCT = 2.5
 PCT_MOVE_ALERT_THRESHOLD_PCT = 3.0
+DEFAULT_OVERRIDES_FILENAME = "intraday_position_overrides.json"
+EX_DIVIDEND_NAME_PREFIXES: tuple[str, ...] = ("XD", "XR", "DR")
+EX_DIVIDEND_GAP_RATIO_THRESHOLD = 0.01
 
 
 def _load_portfolio_holdings_module() -> Any:
@@ -92,6 +98,13 @@ def _parse_float(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+def _parse_positive_float(value: Any) -> float | None:
+    parsed = _parse_float(value)
+    if parsed is None or parsed <= 0.0:
+        return None
+    return parsed
+
+
 def code_to_tencent_symbol(code: str, exchange: str | None = None) -> str | None:
     """Convert 6-digit code + exchange into Tencent qt symbol (sh/sz/bj + 6 digits)."""
     clean = str(code or "").strip().upper()
@@ -116,10 +129,11 @@ def code_to_tencent_symbol(code: str, exchange: str | None = None) -> str | None
 
 
 def parse_tencent_stock_quotes(raw_text: str) -> dict[str, dict[str, Any]]:
-    """Parse qt.gtimg.cn response into {thscode: {cur, prev, open, high, low, pct, turn}}.
+    """Parse qt.gtimg.cn response into {thscode: {cur, prev, open, high, low, pct, turn, limit_up_price, limit_down_price, ...}}.
 
-    Strictly parses only real snapshot fields (f[3], f[4], f[5], f[32], f[33], f[34], f[38])
-    and never invents VWAP or intraday average prices.
+    Strictly parses only real snapshot fields (f[3], f[4], f[5], f[32], f[33], f[34], f[38],
+    f[44] float market cap in 1e8 CNY, f[47] real limit-up price, f[48] real limit-down price)
+    and never invents VWAP, intraday average prices, or guessed limit prices (<=0 falls back to None).
     """
     market_suffix = {"1": "SH", "51": "SZ", "62": "BJ"}
     out: dict[str, dict[str, Any]] = {}
@@ -139,18 +153,409 @@ def parse_tencent_stock_quotes(raw_text: str) -> dict[str, dict[str, Any]]:
             if not suffix or len(code6) != 6:
                 continue
             thscode = f"{code6}.{suffix}"
+        float_mkt_cap_yi = _parse_positive_float(fields[44]) if len(fields) > 44 else None
+        limit_up_price = _parse_positive_float(fields[47]) if len(fields) > 47 else None
+        limit_down_price = _parse_positive_float(fields[48]) if len(fields) > 48 else None
+        cur_val = _parse_positive_float(fields[3])
+        prev_val = _parse_positive_float(fields[4])
+        pct_val = _parse_float(fields[32])
+        if pct_val is None and cur_val is not None and prev_val is not None:
+            pct_val = round((cur_val / prev_val - 1.0) * 100.0, 4)
         out[thscode] = {
             "name": fields[1],
-            "cur": _parse_float(fields[3]),
-            "prev": _parse_float(fields[4]),
-            "open": _parse_float(fields[5]),
-            "pct": _parse_float(fields[32]),
-            "high": _parse_float(fields[33]),
-            "low": _parse_float(fields[34]),
+            "cur": cur_val,
+            "prev": prev_val,
+            "open": _parse_positive_float(fields[5]),
+            "pct": pct_val,
+            "high": _parse_positive_float(fields[33]),
+            "low": _parse_positive_float(fields[34]),
             "turn": _parse_float(fields[38]),
+            "float_mkt_cap_yi": float_mkt_cap_yi,
+            "limit_up_price": limit_up_price,
+            "limit_down_price": limit_down_price,
+            "limit_price_source": (
+                "tencent_qt_f47_f48"
+                if (limit_up_price is not None or limit_down_price is not None)
+                else "unavailable"
+            ),
             "quote_time_raw": fields[30] if len(fields) > 30 else None,
         }
     return out
+
+
+def detect_ex_dividend_gap(
+    pos: dict[str, Any],
+    quote: dict[str, Any] | None,
+    ma_info: dict[str, Any] | None = None,
+    *,
+    snapshot_is_prev_session: bool = True,
+) -> tuple[bool, str | None]:
+    """Detect ex-dividend / ex-rights gap so unadjusted cost lines never fire false alerts.
+
+    If the user explicitly overrode today's cost (`cost_overridden=True`), cost is already
+    post-adjustment so `cost_unadjusted_ex_dividend` is False.
+    Signals (any triggers `cost_unadjusted_ex_dividend=True`):
+      1. Exchange name prefix XD / XR / DR on live quote or position name.
+      2. Explicit `ex_dividend=True` marker on quote.
+      3. Live exchange `prev` (ex-dividend reference close) drops >= 1% below prior raw close
+         (`ma_info.prev_close_for_ex_div`, or T-1 position snapshot `price` when snapshot is T-1).
+    """
+    if isinstance(pos, dict) and pos.get("cost_overridden") is True:
+        return False, None
+
+    if isinstance(quote, dict) and quote.get("ex_dividend") is True:
+        return True, "explicit_ex_dividend_flag"
+
+    for candidate_name in (
+        (quote or {}).get("name") if isinstance(quote, dict) else None,
+        pos.get("name") if isinstance(pos, dict) else None,
+    ):
+        if isinstance(candidate_name, str):
+            upper_name = candidate_name.strip().upper()
+            if upper_name.startswith(EX_DIVIDEND_NAME_PREFIXES):
+                return True, f"name_prefix:{upper_name[:2]}"
+
+    quote_prev = _parse_positive_float((quote or {}).get("prev")) if isinstance(quote, dict) else None
+    ref_prev_close: float | None = None
+    if isinstance(ma_info, dict):
+        ref_prev_close = _parse_positive_float(ma_info.get("prev_close_for_ex_div"))
+    if ref_prev_close is None and snapshot_is_prev_session and isinstance(pos, dict):
+        ref_prev_close = _parse_positive_float(pos.get("price"))
+
+    if quote_prev is not None and ref_prev_close is not None:
+        gap_ratio = (ref_prev_close - quote_prev) / ref_prev_close
+        if gap_ratio >= EX_DIVIDEND_GAP_RATIO_THRESHOLD:
+            return True, f"prev_close_drop_pct={round(gap_ratio * 100.0, 2)}"
+
+    return False, None
+
+
+def resolve_overrides_path(
+    overrides_path: str | Path | None = None,
+    *,
+    runtime_dir: str | Path | None = None,
+) -> Path:
+    """Resolve intraday position overrides JSON path (strictly outside any Git repo)."""
+    if overrides_path is not None:
+        target = Path(overrides_path).expanduser().resolve()
+        if _is_inside_git_repo(target):
+            raise ValueError(f"overrides path must be outside any git repository: {target}")
+        return target
+    return resolve_runtime_dir(runtime_dir) / DEFAULT_OVERRIDES_FILENAME
+
+
+@contextlib.contextmanager
+def _overrides_lock(path: Path) -> Iterator[None]:
+    ensure_private_dir(path.parent)
+    lock_path = path.parent / ".overrides.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _read_overrides_file_unlocked(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load_active_overrides(
+    trade_date: str,
+    *,
+    overrides_path: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Load same-day active position overrides; prior-day entries automatically expire."""
+    path = resolve_overrides_path(overrides_path, runtime_dir=runtime_dir)
+    if not path.parent.exists():
+        return {}, False
+    with _overrides_lock(path):
+        data = _read_overrides_file_unlocked(path)
+    if not isinstance(data, dict):
+        return {}, False
+    file_date = str(data.get("trade_date") or "").strip()
+    if file_date != trade_date:
+        return {}, bool(file_date)
+    raw_map = data.get("overrides")
+    if not isinstance(raw_map, dict):
+        return {}, False
+    active: dict[str, dict[str, Any]] = {}
+    for key, entry in raw_map.items():
+        if not isinstance(entry, dict):
+            continue
+        thscode = _normalize_thscode(entry.get("thscode") or key, entry.get("code"), entry.get("exchange"))
+        if thscode:
+            active[thscode] = dict(entry)
+    return active, False
+
+
+def apply_position_overrides(
+    raw_positions: list[dict[str, Any]],
+    overrides: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge same-day active overrides (clear/add/update) over T-1 positions in memory."""
+    if not overrides:
+        return [{**dict(pos), "override_applied": bool(pos.get("override_applied", False))} for pos in raw_positions]
+
+    merged: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for pos in raw_positions:
+        entry = dict(pos)
+        thscode = _normalize_thscode(entry.get("thscode"), entry.get("code"), entry.get("exchange"))
+        ov = overrides.get(thscode)
+        if ov is None:
+            entry["override_applied"] = bool(entry.get("override_applied", False))
+            merged.append(entry)
+            if thscode:
+                seen_codes.add(thscode)
+            continue
+
+        action = str(ov.get("action") or "").strip().lower()
+        if action == "clear":
+            seen_codes.add(thscode)
+            continue
+
+        if action in ("update", "add"):
+            if ov.get("quantity") is not None:
+                entry["quantity"] = ov["quantity"]
+            if ov.get("cost") is not None:
+                entry["cost"] = ov["cost"]
+                entry["cost_overridden"] = True
+            entry["thscode"] = thscode
+            if "." in thscode and not entry.get("code"):
+                entry["code"] = thscode.split(".", 1)[0]
+            if "." in thscode and not entry.get("exchange"):
+                entry["exchange"] = thscode.split(".", 1)[1]
+            entry["override_applied"] = True
+            merged.append(entry)
+            seen_codes.add(thscode)
+        else:
+            entry["override_applied"] = bool(entry.get("override_applied", False))
+            merged.append(entry)
+            if thscode:
+                seen_codes.add(thscode)
+
+    for thscode, ov in overrides.items():
+        if thscode in seen_codes:
+            continue
+        action = str(ov.get("action") or "").strip().lower()
+        if action != "add":
+            continue
+        code6, exch = thscode.split(".", 1) if "." in thscode else (thscode, "")
+        qty = ov.get("quantity")
+        cost = ov.get("cost")
+        merged.append({
+            "code": str(ov.get("code") or code6),
+            "thscode": thscode,
+            "exchange": str(ov.get("exchange") or exch),
+            "name": str(ov.get("name") or ""),
+            "quantity": qty if qty is not None else 0,
+            "cost": cost if cost is not None else 0.0,
+            "price": None,
+            "value": round(float(qty or 0) * float(cost or 0.0), 2) if (qty and cost) else 0.0,
+            "override_applied": True,
+            "cost_overridden": cost is not None,
+        })
+    return merged
+
+
+def _refresh_single_code_ma_cache(
+    thscode: str,
+    *,
+    trade_date: str,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    overrides_path: Path | None = None,
+    explicit_overrides_path: bool = False,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Best-effort single-stock ma_cache refresh via runtime_intraday_sentinel (bar_date < trade_date)."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import runtime_intraday_sentinel as ris  # noqa: PLC0415
+
+        # Priority: explicit state_dir > MODEBOT_SENTINEL_DIR > runtime_dir/sentinel > explicit overrides_path.parent/sentinel
+        if state_dir is not None:
+            resolved_state_dir: str | Path | None = state_dir
+        elif os.environ.get("MODEBOT_SENTINEL_DIR"):
+            resolved_state_dir = os.environ["MODEBOT_SENTINEL_DIR"]
+        elif runtime_dir is not None:
+            resolved_state_dir = Path(runtime_dir).expanduser().resolve() / "sentinel"
+        elif explicit_overrides_path and overrides_path is not None:
+            resolved_state_dir = overrides_path.parent / "sentinel"
+        else:
+            resolved_state_dir = None
+
+        res = ris.refresh_ma_cache(
+            trade_date=trade_date,
+            codes=[thscode],
+            state_dir=resolved_state_dir,
+            runtime_dir=runtime_dir,
+            merge_existing=True,
+            now=now,
+        )
+        gaps = res.get("gaps") or []
+        has_entry = isinstance(res.get("positions"), dict) and thscode in res["positions"]
+        return {
+            "status": "ok" if has_entry and not gaps else "partial",
+            "cache_path": res.get("cache_path"),
+            "gaps": list(gaps),
+        }
+    except Exception as exc:
+        return {"status": "failed", "gap": f"ma_cache_single_refresh_failed({thscode}): {str(exc)[:120]}"}
+
+
+def manage_position_override(
+    *,
+    action: str,
+    code: str | None = None,
+    qty: int | None = None,
+    cost: float | None = None,
+    trade_date: str | None = None,
+    overrides_path: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    now: dt.datetime | None = None,
+    ma_refresher: Callable[[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Atomic same-day position override CLI handler (never modifies portfolio.sqlite)."""
+    norm_action = str(action or "").strip().lower()
+    if norm_action not in ("clear", "add", "update", "list"):
+        raise ValueError(f"unsupported override action: {action!r}")
+
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    if trade_date is not None:
+        norm_dt = normalize_date_str(trade_date)
+        if not norm_dt:
+            raise ValueError(f"invalid trade_date: {trade_date!r}")
+        day_iso = norm_dt[0]
+    else:
+        day_iso = current.date().isoformat()
+
+    path = resolve_overrides_path(overrides_path, runtime_dir=runtime_dir)
+
+    if norm_action == "list":
+        active, expired_ignored = load_active_overrides(day_iso, overrides_path=path)
+        return {
+            "schema_version": 1,
+            "action": "list",
+            "trade_date": day_iso,
+            "overrides_path": str(path),
+            "expired_ignored": expired_ignored,
+            "count": len(active),
+            "overrides": active,
+            "gaps": [],
+        }
+
+    thscode = _normalize_thscode(code, code, None)
+    if not thscode or "." not in thscode:
+        raise ValueError(f"valid 6-digit security --code is required for action={norm_action!r}: got {code!r}")
+    code6, exch = thscode.split(".", 1)
+    if len(code6) != 6 or not code6.isdigit() or exch not in ("SH", "SZ", "BJ"):
+        raise ValueError(f"invalid A-share security code: {code!r}")
+
+    if qty is not None and (isinstance(qty, bool) or int(qty) <= 0):
+        raise ValueError(f"--qty must be a positive integer: got {qty!r}")
+    if cost is not None:
+        parsed_cost = _parse_positive_float(cost)
+        if parsed_cost is None:
+            raise ValueError(f"--cost must be a positive finite number: got {cost!r}")
+    else:
+        parsed_cost = None
+
+    if norm_action == "clear" and (qty is not None or parsed_cost is not None):
+        raise ValueError("action='clear' does not accept --qty or --cost")
+    if norm_action == "update" and qty is None and parsed_cost is None:
+        raise ValueError("action='update' requires at least one of --qty or --cost")
+
+    ts_iso = current.isoformat(timespec="seconds")
+    with _overrides_lock(path):
+        existing_data = _read_overrides_file_unlocked(path)
+        if isinstance(existing_data, dict) and str(existing_data.get("trade_date") or "").strip() == day_iso:
+            raw_ov = existing_data.get("overrides")
+            overrides_map = dict(raw_ov) if isinstance(raw_ov, dict) else {}
+        else:
+            overrides_map = {}
+
+        entry: dict[str, Any] = {
+            "action": norm_action,
+            "code": code6,
+            "thscode": thscode,
+            "exchange": exch,
+            "updated_at": ts_iso,
+        }
+        if norm_action == "update":
+            prev_entry = overrides_map.get(thscode) if isinstance(overrides_map.get(thscode), dict) else {}
+            if prev_entry.get("action") == "add":
+                entry["action"] = "add"
+            entry["quantity"] = int(qty) if qty is not None else prev_entry.get("quantity")
+            entry["cost"] = parsed_cost if parsed_cost is not None else prev_entry.get("cost")
+        elif norm_action == "add":
+            if qty is not None:
+                entry["quantity"] = int(qty)
+            if parsed_cost is not None:
+                entry["cost"] = parsed_cost
+
+        overrides_map[thscode] = entry
+        payload = {
+            "schema_version": 1,
+            "trade_date": day_iso,
+            "updated_at": ts_iso,
+            "overrides": overrides_map,
+        }
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    gaps: list[str] = []
+    ma_refresh_info: dict[str, Any] | None = None
+    if norm_action == "add":
+        if ma_refresher is not None:
+            try:
+                ma_refresh_info = ma_refresher(thscode, day_iso)
+            except Exception as exc:
+                ma_refresh_info = {"status": "failed", "gap": f"ma_cache_single_refresh_failed({thscode}): {str(exc)[:120]}"}
+        else:
+            ma_refresh_info = _refresh_single_code_ma_cache(
+                thscode,
+                trade_date=day_iso,
+                state_dir=state_dir,
+                runtime_dir=runtime_dir,
+                overrides_path=path,
+                explicit_overrides_path=overrides_path is not None,
+                now=current,
+            )
+        if isinstance(ma_refresh_info, dict):
+            if ma_refresh_info.get("gap"):
+                gaps.append(str(ma_refresh_info["gap"]))
+            for g in ma_refresh_info.get("gaps") or []:
+                gaps.append(str(g))
+
+    result: dict[str, Any] = {
+        "schema_version": 1,
+        "action": norm_action,
+        "trade_date": day_iso,
+        "thscode": thscode,
+        "overrides_path": str(path),
+        "entry": entry,
+        "count": len(overrides_map),
+        "overrides": overrides_map,
+        "gaps": gaps,
+    }
+    if ma_refresh_info is not None:
+        result["ma_cache_refresh"] = ma_refresh_info
+    return result
 
 
 def fetch_tencent_quotes(
@@ -252,15 +657,25 @@ def refresh_ma_cache(
 
 
 def load_ma_cache(trade_date: str, runtime_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
-    path = ma_cache_path(trade_date, runtime_dir=runtime_dir)
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    stocks = data.get("stocks") if isinstance(data, dict) else None
-    return stocks if isinstance(stocks, dict) else {}
+    # Merge legacy runtime_dir ma_cache with sentinel ma_cache (sentinel takes precedence).
+    merged: dict[str, dict[str, Any]] = {}
+    candidates = [
+        ma_cache_path(trade_date, runtime_dir=runtime_dir),
+        resolve_runtime_dir(runtime_dir) / "sentinel" / f"ma_cache_{trade_date}.json",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        stocks = data.get("positions") if isinstance(data.get("positions"), dict) else data.get("stocks")
+        if isinstance(stocks, dict):
+            merged.update(stocks)
+    return merged
 
 
 def _normalize_thscode(thscode: Any, code: Any, exchange: Any) -> str:
@@ -476,6 +891,7 @@ def build_private_holdings_view(
     holdings_date: str | None = None,
     allow_last_complete: bool = False,
     runtime_dir: str | Path | None = None,
+    overrides_path: str | Path | None = None,
     refresh_ma: bool = False,
     regime_context_path: str | Path | None = None,
     sector_heatmap_url: str | None = None,
@@ -535,14 +951,19 @@ def build_private_holdings_view(
             f"stale_newer_unverified: {holdings_res.get('newer_unverified_reason', 'newer snapshot unverified')}"
         )
 
-    raw_positions = holdings_res.get("positions") or []
+    active_overrides, _ = load_active_overrides(
+        trade_date,
+        overrides_path=overrides_path,
+        runtime_dir=runtime_dir,
+    )
+    raw_positions = apply_position_overrides(holdings_res.get("positions") or [], active_overrides)
     tx_symbols: list[str] = []
     thscodes: list[str] = []
     for pos in raw_positions:
-        thscode = pos.get("thscode") or ""
+        thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
         if thscode:
             thscodes.append(thscode)
-        sym = code_to_tencent_symbol(pos.get("code", ""), pos.get("exchange"))
+        sym = code_to_tencent_symbol(pos.get("code", "") or thscode, pos.get("exchange"))
         if sym:
             tx_symbols.append(sym)
 
@@ -642,9 +1063,29 @@ def build_private_holdings_view(
         thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
         q = quotes.get(thscode) or {}
         qty = float(pos.get("quantity") or 0)
-        cur = q.get("cur")
+        cur = _parse_positive_float(q.get("cur"))
         live_mv = round(qty * cur, 2) if (cur is not None and qty > 0) else float(pos.get("value") or 0.0)
         live_values.append(max(live_mv, 0.0))
+
+    # Determine whether T-1 holdings snapshot aligns with prev_trade_date (prevents T-N false ex-div gap).
+    holdings_snap_date = str(holdings_res.get("date") or "")[:10]
+    snapshot_is_prev_session = True
+    try:
+        cal_rc, cal_info = check_trading_day(trade_date, runtime_dir=runtime_dir, allow_refresh=False, now=current)
+        prev_td = cal_info.get("prev_trade_date") if cal_rc in (0, 1) else None
+        if isinstance(prev_td, str) and prev_td and holdings_snap_date and holdings_snap_date < prev_td:
+            snapshot_is_prev_session = False
+    except Exception:
+        pass
+
+    # Warn if any `update` override targeted a symbol not present in T-1 holdings.
+    present_codes = {
+        _normalize_thscode(p.get("thscode"), p.get("code"), p.get("exchange"))
+        for p in raw_positions
+    }
+    for ov_code, ov_entry in active_overrides.items():
+        if str(ov_entry.get("action") or "").lower() == "update" and ov_code not in present_codes:
+            gaps.append(f"override_update_target_not_in_holdings: {ov_code}")
 
     total_stock_mv = round(sum(live_values), 2)
     positions_out: list[dict[str, Any]] = []
@@ -660,11 +1101,11 @@ def build_private_holdings_view(
         weight_pct = round(live_mv / total_stock_mv * 100.0, 2) if total_stock_mv > 0 else None
         concentration_alert = bool(weight_pct is not None and weight_pct > CONCENTRATION_THRESHOLD_PCT)
 
-        cur = q.get("cur") if q else None
-        prev = q.get("prev") if q else None
-        open_px = q.get("open") if q else None
-        high = q.get("high") if q else None
-        low = q.get("low") if q else None
+        cur = _parse_positive_float(q.get("cur")) if q else None
+        prev = _parse_positive_float(q.get("prev")) if q else None
+        open_px = _parse_positive_float(q.get("open")) if q else None
+        high = _parse_positive_float(q.get("high")) if q else None
+        low = _parse_positive_float(q.get("low")) if q else None
         pct = q.get("pct") if q else None
         turn = q.get("turn") if q else None
 
@@ -694,6 +1135,13 @@ def build_private_holdings_view(
             t1_est_pnl_pct = round((cur / cost - 1.0) * 100.0, 4)
 
         ma_info = ma_map.get(thscode) if isinstance(ma_map, dict) else None
+        is_ex_div, ex_div_reason = detect_ex_dividend_gap(
+            pos,
+            q,
+            ma_info,
+            snapshot_is_prev_session=snapshot_is_prev_session,
+        )
+        below_cost_alert = bool(not is_ex_div and cur is not None and cur > 0 and cost > 0 and cur < cost)
         pos_alerts: list[str] = []
         if concentration_alert:
             pos_alerts.append("concentration_gt_50pct")
@@ -706,15 +1154,21 @@ def build_private_holdings_view(
             "concentration_alert": concentration_alert,
             "drawdown_alert": drawdown_alert,
             "pct_move_alert": pct_move_alert,
+            "cost_unadjusted_ex_dividend": is_ex_div,
+            "below_cost_alert": below_cost_alert,
         }
 
+        display_name = pos.get("name") or (q.get("name") if isinstance(q, dict) else "") or ""
         pos_entry: dict[str, Any] = {
             "code": pos.get("code"),
             "thscode": thscode,
             "exchange": pos.get("exchange"),
-            "name": pos.get("name"),
+            "name": display_name,
             "quantity": qty,
             "t1_cost": cost,
+            "override_applied": bool(pos.get("override_applied", False)),
+            "cost_unadjusted_ex_dividend": is_ex_div,
+            "ex_dividend_reason": ex_div_reason,
             "live_market_value": live_mv,
             "weight_of_stocks_pct": weight_pct,
             "quote": {
@@ -725,6 +1179,8 @@ def build_private_holdings_view(
                 "low": low,
                 "pct": pct,
                 "turn": turn,
+                "limit_up_price": q.get("limit_up_price") if isinstance(q, dict) else None,
+                "limit_down_price": q.get("limit_down_price") if isinstance(q, dict) else None,
             },
             "turnover_track": turnover_track,
             "drawdown_from_high_pct": drawdown_from_high_pct,
@@ -789,7 +1245,7 @@ def build_private_holdings_view(
                 pos_alerts.append("sector_quadrant_deterioration_alert")
 
         for alert_code in pos_alerts:
-            alerts.append({"thscode": thscode, "name": pos.get("name", ""), "type": alert_code})
+            alerts.append({"thscode": thscode, "name": display_name, "type": alert_code})
 
         positions_out.append(pos_entry)
 
@@ -818,7 +1274,43 @@ def build_private_holdings_view(
     return result
 
 
+def _run_override_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="runtime_private_holdings.py override",
+        description="Manage same-day intraday position overrides (auto-expires next day; never touches portfolio.sqlite)",
+    )
+    parser.add_argument("--action", choices=("clear", "add", "update", "list"), required=True)
+    parser.add_argument("--code", default=None, help="6-digit A-share code or thscode (e.g. 000001 or 000001.SZ)")
+    parser.add_argument("--qty", type=int, default=None, help="Position quantity (positive integer)")
+    parser.add_argument("--cost", type=float, default=None, help="Position cost price (positive float)")
+    parser.add_argument("--trade-date", default=None, help="Override trade date YYYY-MM-DD (default today CST)")
+    parser.add_argument("--overrides-path", default=None, help="Path to intraday_position_overrides.json")
+    parser.add_argument("--runtime-dir", default=None, help="Override runtime dir")
+    parser.add_argument("--state-dir", default=None, help="Optional sentinel state dir for single-code ma_cache refresh")
+    args = parser.parse_args(argv)
+    try:
+        res = manage_position_override(
+            action=args.action,
+            code=args.code,
+            qty=args.qty,
+            cost=args.cost,
+            trade_date=args.trade_date,
+            overrides_path=args.overrides_path,
+            runtime_dir=args.runtime_dir,
+            state_dir=args.state_dir,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "override":
+        return _run_override_cli(raw_argv[1:])
+
     parser = argparse.ArgumentParser(description="Local-only T-1 private holdings intraday/prepost view (Orca Chat only)")
     parser.add_argument("--mode", choices=("intraday", "prepost"), default="intraday", help="intraday (default silent) or prepost (regime + industry quadrant alerts)")
     parser.add_argument("--db", default=None, help="Path to portfolio.sqlite (default PORTFOLIO_DB)")
@@ -826,10 +1318,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--date", default=None, help="Optional snapshot date YYYY-MM-DD")
     parser.add_argument("--allow-last-complete", action="store_true", help="Allow fallback to prior complete snapshot")
     parser.add_argument("--runtime-dir", default=None, help="Override runtime dir for MA/regime cache")
+    parser.add_argument("--overrides-path", default=None, help="Optional explicit intraday_position_overrides.json path")
     parser.add_argument("--refresh-ma-cache", action="store_true", help="Refresh forward-adjusted MA5/MA10/MA20 cache for held stocks")
     parser.add_argument("--regime-context", default=None, help="Optional explicit regime_context_YYYY-MM-DD.json path for --mode prepost")
     parser.add_argument("--sector-heatmap-url", default=None, help="Optional loopback sector-heatmap base URL for --mode prepost")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     result = build_private_holdings_view(
         mode=args.mode,
@@ -838,6 +1331,7 @@ def main(argv: list[str] | None = None) -> int:
         holdings_date=args.date,
         allow_last_complete=args.allow_last_complete,
         runtime_dir=args.runtime_dir,
+        overrides_path=args.overrides_path,
         refresh_ma=args.refresh_ma_cache,
         regime_context_path=args.regime_context,
         sector_heatmap_url=args.sector_heatmap_url,

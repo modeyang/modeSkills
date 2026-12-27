@@ -1,0 +1,2300 @@
+#!/usr/bin/env python3
+"""Zero-LLM intraday event sentinel & 3-phase race-proof queue (local chat only).
+
+STRICT BOUNDARIES:
+  * Zero LLM calls; deterministic rule engine only.
+  * Every generated event is hard-locked to `delivery_channel="local_chat_only"`
+    and `allow_feishu=False`. Contains zero Feishu/Slack/public webhook senders.
+  * Heartbeat counters (`sentinel_stats_YYYY-MM-DD.json` and `heartbeat` output)
+    contain strictly integer counters with zero stock codes, names, costs, or PnL.
+  * State directory defaults to `~/.local/share/modebot-intraday/sentinel/`
+    (overridable via `--state-dir` / `MODEBOT_SENTINEL_DIR`, refused inside Git repos),
+    with 0700 directories, 0600 files, `fcntl.flock`, and atomic `os.replace` writes.
+
+Subcommands:
+  * refresh-ma-cache  Read-only DuckDB query (`bar_date < trade_date`) for MA10 &
+                      T-1 5-day average turnover static track classification.
+  * precheck          Zero-network calendar/session gate -> short-timeout bounded
+                      evaluation of 3 event classes -> atomic queue enqueue (no early
+                      cooldown/quota mutation). Exit 0 if consumable event exists, else 1.
+  * claim             Lease oldest pending (or expired-lease retry<1) event for 10m
+                      under flock, cleaning TTL-expired (15m) events first.
+  * ack               Mark delivered (writes 120m cooldown & daily quota) or failed
+                      (releases lease for <=1 retry or dead-letters, never locks cooldown).
+  * heartbeat         Print single-line privacy-free integer heartbeat summary.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import statistics
+import sys
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Iterator
+from zoneinfo import ZoneInfo
+
+from runtime_calendar import (
+    ENV_RUNTIME_DIR,
+    _is_inside_git_repo,
+    atomic_write_text,
+    check_trading_day,
+    ensure_private_dir,
+    normalize_date_str,
+    resolve_runtime_dir,
+)
+from runtime_duckdb_lock import query_hithink_duckdb_json
+from runtime_feishu_deliver import scan_privacy
+from runtime_private_holdings import (
+    ACTIVE_TURNOVER_THRESHOLD_PCT,
+    DRAWDOWN_ALERT_THRESHOLD_PCT,
+    _load_portfolio_holdings_module,
+    _normalize_thscode,
+    _parse_positive_float,
+    apply_position_overrides,
+    code_to_tencent_symbol,
+    detect_ex_dividend_gap,
+    fetch_tencent_quotes,
+    load_active_overrides,
+)
+from runtime_public_market import (
+    _default_hithink_call,
+    _fetch_hithink_breadth,
+)
+from runtime_regime_context import (
+    DEFAULT_SECTOR_HEATMAP_URL,
+    MIN_VALID_BREADTH_STOCKS,
+    fetch_loopback_json,
+    parse_finite_float,
+    validate_loopback_base_url,
+)
+from runtime_research_ledger import SOURCE_LEDGER_FILE, _normalize_handle
+from runtime_state_chain import _read_jsonl
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+ENV_SENTINEL_DIR = "MODEBOT_SENTINEL_DIR"
+DEFAULT_FINAGENT_DB = Path.home() / ".finagent" / "finagent_monitor_v3.db"
+CLI = "hithink-finance"
+
+# Queue & quota constants
+EVENT_TTL_SEC = 900          # 15 minutes
+EVENT_LEASE_SEC = 600        # 10 minutes
+MAX_EVENT_RETRIES = 1
+COOLDOWN_SEC = 120 * 60      # 120 minutes
+DAILY_QUOTA_LIMIT = 4
+
+# Timeout budgets (total wall-clock <= 10s < Orca --precheck-timeout 15)
+TOTAL_PRECHECK_BUDGET_SEC = 10.0
+HEATMAP_TIMEOUT_SEC = 2.5
+TENCENT_TIMEOUT_SEC = 2.5
+HITHINK_SNAPSHOT_TIMEOUT_SEC = 3.0
+SQLITE_BUSY_TIMEOUT_SEC = 2.0
+
+# Intraday active windows (CST inclusive).
+# Morning extends to 11:30 so emergency alerts (limit_down / P90 / ma_cache_missing)
+# can still bypass the 11:25-11:30 avoidance window while regular alerts stop at 11:25.
+# Slot 1 (09:26) is naturally excluded by the 09:35 start; the 3 explicit windows below
+# cover slots 2-4 (10:30, 11:30, 14:40).
+MORNING_WINDOW = (dt.time(9, 35), dt.time(11, 30))
+AFTERNOON_WINDOW = (dt.time(13, 5), dt.time(14, 50))
+
+# Explicit intraday avoidance windows for scheduled slots 2-4 (CST inclusive; only emergency events bypass)
+AVOIDANCE_WINDOWS: tuple[tuple[dt.time, dt.time], ...] = (
+    (dt.time(10, 25), dt.time(10, 35)),
+    (dt.time(11, 25), dt.time(11, 30)),
+    (dt.time(14, 35), dt.time(14, 45)),
+)
+
+MIN_STEP_BUDGET_SEC = 0.3
+EVENT_TYPE_PRIORITY: dict[str, int] = {
+    "ma_cache_missing": 0,
+    "market_light_shift": 1,
+    "position_defense": 2,
+    "catalyst_alert": 3,
+    "finagent_offline": 4,
+}
+
+# Position defense thresholds
+BOARD_RAPID_MOVE_THRESHOLDS: dict[str, float] = {
+    "main": 4.0,
+    "20cm": 6.0,
+    "bj": 8.0,
+}
+INTRADAY_PROMOTION_TURNOVER_PCT = 8.0
+
+# Event 2 thresholds (market light shift)
+HEATMAP_MIN_COVERAGE_PCT = 95.0
+HEATMAP_MAX_STALE_AGE_SEC = 180.0
+RED_DECLINER_SHARE_PCT = 70.0
+RED_MEDIAN_RETURN_PCT = -1.0
+P90_DECLINER_SHARE_PCT = 83.0
+P90_MEDIAN_RETURN_PCT = -2.1
+REPAIR_DECLINER_SHARE_PCT = 60.0
+REPAIR_MEDIAN_RETURN_PCT = 0.0
+
+# Event 3 catalyst & offline thresholds
+FINAGENT_FETCH_LOOKBACK_SEC = 60 * 60     # 60 minutes
+FINAGENT_CREATED_LOOKBACK_SEC = 6 * 3600  # 6 hours
+FINAGENT_OFFLINE_THRESHOLD_SEC = 45 * 60  # 45 minutes
+THEME_MULTI_AUTHOR_WINDOW_SEC = 30 * 60   # 30 minutes
+MAX_WATCHLIST_SYMBOLS = 50
+
+GENERIC_SECTOR_BLOCKLIST: frozenset[str] = frozenset({
+    "机器人", "软件", "汽车", "算力", "ai", "芯片", "医药", "化工",
+    "半导体", "新能源", "光伏", "军工", "消费", "金融", "地产", "银行",
+    "券商", "有色", "煤炭", "电力", "传媒", "通信", "电子", "机械",
+    "农业", "环保", "科技", "互联网", "人工智能",
+})
+
+HARD_CATALYST_VERBS: tuple[str, ...] = (
+    "发布", "签约", "中标", "获批", "涨价", "制裁", "收购", "停产",
+    "反制", "关税", "禁令", "断供", "扩产", "减产", "并购", "重整",
+    "复牌", "停牌", "暴雷", "立案", "退市", "裁员", "违约",
+)
+
+_CODE6_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_HEARTBEAT_CODE_RE = re.compile(r"(?<!\d)\d{6}(?!\d)")
+_HEARTBEAT_FORBIDDEN_WORDS: tuple[str, ...] = (
+    "持仓", "成本", "浮盈", "浮亏", "盈亏", "仓位", "账户", "positions", "holdings", "t1_cost", "pnl",
+)
+
+
+# ------------------------------------------------------------------ Common helpers
+
+def _parse_float(value: Any) -> float | None:
+    return parse_finite_float(value)
+
+
+def _parse_iso_dt(raw: Any, *, default_tz: dt.tzinfo = SHANGHAI) -> dt.datetime | None:
+    if isinstance(raw, dt.datetime):
+        return raw.replace(tzinfo=default_tz).astimezone(SHANGHAI) if raw.tzinfo is None else raw.astimezone(SHANGHAI)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%a %b %d %H:%M:%S %z %Y"):
+            try:
+                parsed = dt.datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+        else:
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=default_tz).astimezone(SHANGHAI)
+    return parsed.astimezone(SHANGHAI)
+
+
+def _is_truthy_stale(val: Any) -> bool:
+    if isinstance(val, str):
+        return val.strip().lower() not in ("", "false", "0", "no")
+    return bool(val)
+
+
+def resolve_sentinel_dir(
+    state_dir: str | Path | None = None,
+    *,
+    runtime_dir: str | Path | None = None,
+) -> Path:
+    """Resolve sentinel state directory (default ~/.local/share/modebot-intraday/sentinel)."""
+    if state_dir is not None:
+        target = Path(state_dir).expanduser().resolve()
+    elif os.environ.get(ENV_SENTINEL_DIR):
+        target = Path(os.environ[ENV_SENTINEL_DIR]).expanduser().resolve()
+    else:
+        target = resolve_runtime_dir(runtime_dir) / "sentinel"
+    if _is_inside_git_repo(target):
+        raise ValueError(f"sentinel state directory must be outside any git repository: {target}")
+    return target
+
+
+def _resolve_aux_runtime_dir(
+    runtime_dir: str | Path | None,
+    state_dir: Path,
+) -> Path:
+    if runtime_dir is not None:
+        return resolve_runtime_dir(runtime_dir)
+    if os.environ.get(ENV_RUNTIME_DIR):
+        return resolve_runtime_dir(None)
+    # If caller isolated --state-dir outside default home, prefer sibling/parent only when it looks like runtime_dir.
+    default_sentinel = (Path.home() / ".local" / "share" / "modebot-intraday" / "sentinel").resolve()
+    if state_dir != default_sentinel:
+        return state_dir
+    return resolve_runtime_dir(None)
+
+
+@contextlib.contextmanager
+def _sentinel_lock(state_dir: Path) -> Iterator[None]:
+    ensure_private_dir(state_dir)
+    lock_path = state_dir / ".sentinel.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _read_json_safe(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def sentinel_ma_cache_path(trade_date: str, state_dir: Path) -> Path:
+    return state_dir / f"ma_cache_{trade_date}.json"
+
+
+def sentinel_stats_path(trade_date: str, state_dir: Path) -> Path:
+    return state_dir / f"sentinel_stats_{trade_date}.json"
+
+
+def sentinel_state_path(trade_date: str, state_dir: Path) -> Path:
+    return state_dir / f"sentinel_state_{trade_date}.json"
+
+
+def _events_dir(state_dir: Path) -> Path:
+    return ensure_private_dir(state_dir / "events")
+
+
+def _archive_dir(state_dir: Path) -> Path:
+    return ensure_private_dir(state_dir / "archive")
+
+
+# ------------------------------------------------------------------ Time windows & privacy
+
+def is_in_intraday_window(now: dt.datetime) -> bool:
+    t = now.astimezone(SHANGHAI).timetz().replace(tzinfo=None)
+    return (MORNING_WINDOW[0] <= t <= MORNING_WINDOW[1]) or (AFTERNOON_WINDOW[0] <= t <= AFTERNOON_WINDOW[1])
+
+
+def is_in_avoidance_window(now: dt.datetime) -> bool:
+    t = now.astimezone(SHANGHAI).timetz().replace(tzinfo=None)
+    return any(start <= t <= end for start, end in AVOIDANCE_WINDOWS)
+
+
+def classify_board_tier(thscode: str) -> str:
+    """Classify A-share board tier: 'bj' (±8%), '20cm' (±6%), or 'main' (±4%)."""
+    clean = str(thscode or "").strip().upper()
+    code6 = clean.split(".", 1)[0] if "." in clean else clean
+    if clean.endswith(".BJ") or code6.startswith(("43", "83", "87", "92")):
+        return "bj"
+    if code6.startswith(("300", "301", "302", "688", "689")):
+        return "20cm"
+    return "main"
+
+
+def _assert_heartbeat_privacy(stats: dict[str, Any], line: str) -> None:
+    if scan_privacy(stats):
+        raise ValueError("heartbeat stats failed privacy gate")
+    if _HEARTBEAT_CODE_RE.search(line):
+        raise ValueError("heartbeat output must never contain 6-digit stock codes")
+    lower = line.lower()
+    for word in _HEARTBEAT_FORBIDDEN_WORDS:
+        if word in lower:
+            raise ValueError(f"heartbeat output contains forbidden word: {word}")
+
+
+def _default_stats(trade_date: str, now: dt.datetime) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "trade_date": trade_date,
+        "updated_at": now.astimezone(SHANGHAI).isoformat(timespec="seconds"),
+        "runs": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "errors": 0,
+        "degraded": 0,
+        "expired": 0,
+    }
+
+
+def _update_stats_unlocked(
+    state_dir: Path,
+    trade_date: str,
+    now: dt.datetime,
+    *,
+    runs: int = 0,
+    triggered: int = 0,
+    skipped: int = 0,
+    errors: int = 0,
+    degraded: int = 0,
+    expired: int = 0,
+) -> dict[str, Any]:
+    path = sentinel_stats_path(trade_date, state_dir)
+    existing = _read_json_safe(path)
+    stats = _default_stats(trade_date, now)
+    if isinstance(existing, dict) and existing.get("trade_date") == trade_date:
+        for key in ("runs", "triggered", "skipped", "errors", "degraded", "expired"):
+            val = existing.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                stats[key] = val
+    stats["runs"] += int(runs)
+    stats["triggered"] += int(triggered)
+    stats["skipped"] += int(skipped)
+    stats["errors"] += int(errors)
+    stats["degraded"] += int(degraded)
+    stats["expired"] += int(expired)
+    stats["updated_at"] = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+    line = format_heartbeat_line(stats)
+    _assert_heartbeat_privacy(stats, line)
+    _write_json_atomic(path, stats)
+    return stats
+
+
+def format_heartbeat_line(stats: dict[str, Any]) -> str:
+    return (
+        f"哨兵心跳：运行 {int(stats.get('runs', 0))} 轮｜"
+        f"触发 {int(stats.get('triggered', 0))}｜"
+        f"跳过 {int(stats.get('skipped', 0))}｜"
+        f"错误 {int(stats.get('errors', 0))}｜"
+        f"降级 {int(stats.get('degraded', 0))}｜"
+        f"过期 {int(stats.get('expired', 0))}"
+    )
+
+
+def get_heartbeat(
+    *,
+    trade_date: str | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    day_iso = normalize_date_str(trade_date)[0] if trade_date else current.date().isoformat()
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+    path = sentinel_stats_path(day_iso, sdir)
+    existing = _read_json_safe(path)
+    stats = _default_stats(day_iso, current)
+    if isinstance(existing, dict) and existing.get("trade_date") == day_iso:
+        for key in ("runs", "triggered", "skipped", "errors", "degraded", "expired"):
+            val = existing.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                stats[key] = val
+        if isinstance(existing.get("updated_at"), str):
+            stats["updated_at"] = existing["updated_at"]
+    line = format_heartbeat_line(stats)
+    _assert_heartbeat_privacy(stats, line)
+    return {"stats": stats, "line": line, "stats_path": str(path)}
+
+
+# ------------------------------------------------------------------ 2.1 refresh-ma-cache
+
+def _build_ma_cache_sql(thscodes: list[str], trade_date: str) -> str:
+    safe_date = dt.date.fromisoformat(trade_date).isoformat()
+    validated = []
+    for code in thscodes:
+        norm = _normalize_thscode(code, code, None)
+        if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", norm):
+            validated.append(norm)
+    if not validated:
+        raise ValueError("no valid thscodes for ma_cache SQL")
+    quoted = ", ".join(f"'{c}'" for c in validated)
+    return (
+        "WITH ranked AS ("
+        "  SELECT thscode, CAST(date AS VARCHAR) AS bar_date, close, volume, amount,"
+        "         ROW_NUMBER() OVER (PARTITION BY thscode ORDER BY date DESC) AS rn"
+        "  FROM v_daily_qfq"
+        f" WHERE thscode IN ({quoted})"
+        f"   AND date < DATE '{safe_date}'"
+        "    AND close IS NOT NULL AND close > 0"
+        ") "
+        "SELECT thscode, bar_date, close, volume, amount "
+        "FROM ranked WHERE rn <= 20 "
+        "ORDER BY thscode, bar_date ASC"
+    )
+
+
+def _extract_bar_turnover_pct(
+    bar: dict[str, Any],
+    *,
+    float_shares: float | None,
+    float_mkt_cap_yuan: float | None,
+) -> float | None:
+    """Compute single-day turnover (%) using unit- and split-invariant amount/float_mkt_cap first."""
+    amt = _parse_float(bar.get("amount"))
+    if amt is not None and amt >= 0.0 and float_mkt_cap_yuan is not None and float_mkt_cap_yuan > 0.0:
+        return (amt / float_mkt_cap_yuan) * 100.0
+    vol = _parse_float(bar.get("volume"))
+    if vol is not None and vol >= 0.0 and float_shares is not None and float_shares > 0.0:
+        return (vol / float_shares) * 100.0
+    return None
+
+
+def _resolve_active_holding_positions(
+    trade_date: str,
+    *,
+    db_path: str | Path | None = None,
+    account_id: str | None = None,
+    overrides_path: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    holdings_loader: Callable[[], dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], str | None, list[str]]:
+    gaps: list[str] = []
+    raw_positions: list[dict[str, Any]] = []
+    snapshot_date: str | None = None
+    if holdings_loader is not None:
+        holdings_res = holdings_loader()
+    else:
+        holdings_mod = _load_portfolio_holdings_module()
+        holdings_res = holdings_mod.get_latest_holdings(
+            account_id=account_id,
+            db_path=db_path,
+            include_account_id=False,
+            allow_last_complete=True,
+        )
+    if isinstance(holdings_res, dict) and holdings_res.get("status") == "observed":
+        raw_positions = list(holdings_res.get("positions") or [])
+        raw_d = str(holdings_res.get("date") or "")[:10]
+        snapshot_date = raw_d or None
+    else:
+        reason = (holdings_res or {}).get("reason") if isinstance(holdings_res, dict) else "unavailable"
+        gaps.append(f"holdings_unavailable: {reason}")
+
+    active_overrides, _ = load_active_overrides(
+        trade_date,
+        overrides_path=overrides_path,
+        runtime_dir=runtime_dir,
+    )
+    merged = apply_position_overrides(raw_positions, active_overrides)
+    return merged, snapshot_date, gaps
+
+
+def refresh_ma_cache(
+    *,
+    trade_date: str | None = None,
+    codes: list[str] | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
+    overrides_path: str | Path | None = None,
+    lock_path: str | Path | None = None,
+    merge_existing: bool = False,
+    duckdb_query_fn: Callable[[str], list[dict[str, Any]]] | None = None,
+    quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
+    holdings_loader: Callable[[], dict[str, Any]] | None = None,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Build ma_cache_YYYY-MM-DD.json strictly from bar_date < trade_date DuckDB daily bars."""
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    if trade_date is not None:
+        norm_dt = normalize_date_str(trade_date)
+        if not norm_dt:
+            raise ValueError(f"invalid trade_date: {trade_date!r}")
+        day_iso = norm_dt[0]
+    else:
+        day_iso = current.date().isoformat()
+
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+    aux_rdir = _resolve_aux_runtime_dir(runtime_dir, sdir)
+    gaps: list[str] = []
+
+    target_codes: list[str] = []
+    if codes:
+        for raw_code in codes:
+            for part in str(raw_code).split(","):
+                norm = _normalize_thscode(part, part, None)
+                if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", norm):
+                    target_codes.append(norm)
+    else:
+        positions, _, h_gaps = _resolve_active_holding_positions(
+            day_iso,
+            db_path=db_path,
+            overrides_path=overrides_path,
+            runtime_dir=aux_rdir,
+            holdings_loader=holdings_loader,
+        )
+        gaps.extend(h_gaps)
+        for pos in positions:
+            norm = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
+            if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", norm):
+                target_codes.append(norm)
+
+    # Resolve expected prev_trade_date from local calendar (zero network) to detect stale DuckDB.
+    expected_prev_trade_date: str | None = None
+    try:
+        cal_rc, cal_info = check_trading_day(day_iso, runtime_dir=aux_rdir, allow_refresh=False, now=current)
+        if cal_rc in (0, 1) and isinstance(cal_info.get("prev_trade_date"), str) and cal_info["prev_trade_date"]:
+            expected_prev_trade_date = cal_info["prev_trade_date"]
+    except Exception:
+        expected_prev_trade_date = None
+
+    unique_codes = list(dict.fromkeys(target_codes))
+    rows_by_code: dict[str, list[dict[str, Any]]] = {c: [] for c in unique_codes}
+
+    if unique_codes:
+        sql = _build_ma_cache_sql(unique_codes, day_iso)
+        try:
+            if duckdb_query_fn is not None:
+                rows = duckdb_query_fn(sql)
+            else:
+                rows = query_hithink_duckdb_json(sql, lock_path=lock_path)
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                code = _normalize_thscode(row.get("thscode"), row.get("code"), None)
+                raw_bar_date = str(row.get("bar_date") or row.get("date") or "")[:10]
+                # Hard anti-contamination guard: strictly bar_date < trade_date.
+                if not code or code not in rows_by_code or not raw_bar_date or raw_bar_date >= day_iso:
+                    continue
+                close_val = _parse_float(row.get("close"))
+                if close_val is None or close_val <= 0.0:
+                    continue
+                rows_by_code[code].append({**row, "bar_date": raw_bar_date, "close": close_val})
+        except Exception as exc:
+            gaps.append(f"duckdb_ma_query_failed: {str(exc)[:140]}")
+
+    # Fetch Tencent float_mkt_cap_yi for codes that have DuckDB bars (v_daily_qfq has no turnover_rate column).
+    codes_with_bars = [c for c in unique_codes if rows_by_code.get(c)]
+    quotes: dict[str, dict[str, Any]] = {}
+    if codes_with_bars:
+        tx_syms = [s for c in codes_with_bars if (s := code_to_tencent_symbol(c))]
+        if tx_syms:
+            q_fn = quote_fetcher or (lambda syms: fetch_tencent_quotes(syms, timeout=TENCENT_TIMEOUT_SEC))
+            try:
+                quotes = q_fn(tx_syms)
+            except Exception as exc:
+                gaps.append(f"tencent_float_cap_fetch_failed: {str(exc)[:120]}")
+
+    positions_out: dict[str, dict[str, Any]] = {}
+    for code in unique_codes:
+        bars = sorted(rows_by_code.get(code) or [], key=lambda b: b["bar_date"])
+        if not bars:
+            gaps.append(f"ma_cache_no_bars:{code}")
+            continue
+        last_bar_date = bars[-1]["bar_date"]
+        if expected_prev_trade_date is not None and last_bar_date < expected_prev_trade_date:
+            # Refuse stale DuckDB data so Red-Light #1 fires loud & prevents false ex-div avalanche.
+            gaps.append(f"ma_cache_stale_duckdb:{code}(last={last_bar_date}<prev={expected_prev_trade_date})")
+            continue
+
+        closes = [float(b["close"]) for b in bars]
+        ma5 = round(statistics.fmean(closes[-5:]), 4) if len(closes) >= 5 else None
+        ma10 = round(statistics.fmean(closes[-10:]), 4) if len(closes) >= 10 else None
+        ma20 = round(statistics.fmean(closes[-20:]), 4) if len(closes) >= 20 else None
+        ma10_status = "ok" if ma10 is not None else "insufficient_bars"
+        if ma10 is None:
+            gaps.append(f"ma10_insufficient_bars:{code}({len(closes)}/10)")
+
+        q = quotes.get(code) or {}
+        float_mkt_cap_yi = _parse_positive_float(q.get("float_mkt_cap_yi"))
+        float_mkt_cap_yuan = (float_mkt_cap_yi * 1e8) if float_mkt_cap_yi is not None else None
+        ref_px = _parse_positive_float(q.get("cur")) or _parse_positive_float(q.get("prev")) or closes[-1]
+        float_shares = (
+            (float_mkt_cap_yuan / ref_px)
+            if (float_mkt_cap_yuan is not None and ref_px is not None and ref_px > 0)
+            else None
+        )
+
+        turn_vals: list[float] = []
+        for bar in bars[-5:]:
+            t_pct = _extract_bar_turnover_pct(
+                bar,
+                float_shares=float_shares,
+                float_mkt_cap_yuan=float_mkt_cap_yuan,
+            )
+            if t_pct is not None:
+                turn_vals.append(t_pct)
+
+        avg_turn_5d = round(statistics.fmean(turn_vals), 4) if turn_vals else None
+        if avg_turn_5d is None:
+            track = "unknown"
+            gaps.append(f"avg_turn_5d_unavailable:{code}")
+        elif avg_turn_5d >= ACTIVE_TURNOVER_THRESHOLD_PCT:
+            track = "active"
+        else:
+            track = "trend"
+
+        positions_out[code] = {
+            "ma5": ma5,
+            "ma10": ma10,
+            "ma10_status": ma10_status,
+            "ma20": ma20,
+            "bars_count": len(closes),
+            "avg_turn_5d": avg_turn_5d,
+            "track": track,
+            "last_bar_date": last_bar_date,
+            "prev_close_for_ex_div": round(closes[-1], 4),
+        }
+
+    cache_file = sentinel_ma_cache_path(day_iso, sdir)
+    with _sentinel_lock(sdir):
+        merged_positions = dict(positions_out)
+        if merge_existing:
+            existing = _read_json_safe(cache_file)
+            if isinstance(existing, dict) and existing.get("trade_date") == day_iso:
+                prev_pos = existing.get("positions")
+                if isinstance(prev_pos, dict):
+                    merged_positions = {**prev_pos, **positions_out}
+        payload = {
+            "schema_version": 1,
+            "trade_date": day_iso,
+            "generated_at": current.isoformat(timespec="seconds"),
+            "positions": merged_positions,
+            "gaps": gaps,
+        }
+        _write_json_atomic(cache_file, payload)
+
+    return {"cache_path": str(cache_file), **payload}
+
+
+def load_sentinel_ma_cache(trade_date: str, state_dir: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    path = sentinel_ma_cache_path(trade_date, state_dir)
+    if not path.is_file():
+        return None, "ma_cache_file_missing"
+    data = _read_json_safe(path)
+    if not isinstance(data, dict):
+        return None, "ma_cache_corrupt"
+    if str(data.get("trade_date") or "") != trade_date:
+        return None, f"ma_cache_date_mismatch({data.get('trade_date')}!={trade_date})"
+    positions = data.get("positions")
+    if not isinstance(positions, dict):
+        return None, "ma_cache_positions_missing"
+    return positions, None
+
+
+# ------------------------------------------------------------------ State & Queue
+
+def _default_sentinel_state(trade_date: str) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "trade_date": trade_date,
+        "daily_quota_used": 0,
+        "cooldowns": {},
+        "upgrade_cooldowns": {},
+        "current_market_light": None,
+        "market_light_updated_at": None,
+        "red_streak": 0,
+        "repair_streak": 0,
+        "finagent_cursor_id": None,
+        "finagent_offline_alerted_today": False,
+        "theme_mentions": {},
+    }
+
+
+def _load_state_unlocked(state_dir: Path, trade_date: str) -> dict[str, Any]:
+    path = sentinel_state_path(trade_date, state_dir)
+    data = _read_json_safe(path)
+    state = _default_sentinel_state(trade_date)
+    if isinstance(data, dict) and data.get("trade_date") == trade_date:
+        for key in state:
+            if key in data and data[key] is not None:
+                state[key] = data[key]
+    return state
+
+
+def _save_state_unlocked(state_dir: Path, trade_date: str, state: dict[str, Any]) -> None:
+    _write_json_atomic(sentinel_state_path(trade_date, state_dir), state)
+
+
+def _build_event(
+    *,
+    trade_date: str,
+    event_type: str,
+    dedupe_key: str,
+    cooldown_key: str,
+    payload: dict[str, Any],
+    now: dt.datetime,
+    is_emergency: bool = False,
+    upgrade_cooldown_key: str | None = None,
+    consumes_quota: bool = True,
+) -> dict[str, Any]:
+    event_id = f"{trade_date.replace('-', '')}-{event_type}-{uuid.uuid4().hex[:10]}"
+    ts_iso = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+    return {
+        "schema_version": 1,
+        "event_id": event_id,
+        "trade_date": trade_date,
+        "event_type": event_type,
+        "dedupe_key": dedupe_key,
+        "cooldown_key": cooldown_key,
+        "upgrade_cooldown_key": upgrade_cooldown_key,
+        "is_emergency": bool(is_emergency),
+        "consumes_quota": bool(consumes_quota),
+        "status": "pending",
+        "created_at": ts_iso,
+        "claimed_at": None,
+        "lease_token": None,
+        "lease_expires_at": None,
+        "acked_at": None,
+        "ttl_sec": EVENT_TTL_SEC,
+        "lease_sec": EVENT_LEASE_SEC,
+        "retry_count": 0,
+        "delivery_channel": "local_chat_only",
+        "allow_feishu": False,
+        "payload": payload,
+    }
+
+
+def _is_cooldown_active(cooldowns: dict[str, Any], key: str, now: dt.datetime) -> bool:
+    exp_raw = cooldowns.get(key)
+    if not exp_raw:
+        return False
+    exp_dt = _parse_iso_dt(exp_raw)
+    return exp_dt is not None and now < exp_dt
+
+
+def _archive_event_unlocked(state_dir: Path, src_path: Path, event: dict[str, Any]) -> None:
+    archive_path = _archive_dir(state_dir) / src_path.name
+    _write_json_atomic(archive_path, event)
+    try:
+        src_path.unlink()
+    except OSError:
+        pass
+
+
+def _cleanup_and_list_events_unlocked(
+    state_dir: Path,
+    now: dt.datetime,
+    *,
+    fallback_trade_date: str,
+) -> tuple[list[tuple[Path, dict[str, Any]]], dict[str, int], dict[str, int]]:
+    """Clean TTL-expired and lease-exhausted events; bucket counts by each event's trade_date."""
+    ev_dir = _events_dir(state_dir)
+    active: list[tuple[Path, dict[str, Any]]] = []
+    expired_by_date: dict[str, int] = {}
+    dead_by_date: dict[str, int] = {}
+    for entry in sorted(ev_dir.glob("*.json")):
+        ev = _read_json_safe(entry)
+        if not isinstance(ev, dict):
+            continue
+        ev_date = str(ev.get("trade_date") or fallback_trade_date)
+        created_dt = _parse_iso_dt(ev.get("created_at"))
+        ttl_sec = int(ev.get("ttl_sec") or EVENT_TTL_SEC)
+        if created_dt is not None and (now - created_dt).total_seconds() >= ttl_sec:
+            ev["status"] = "expired"
+            ev["acked_at"] = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+            _archive_event_unlocked(state_dir, entry, ev)
+            expired_by_date[ev_date] = expired_by_date.get(ev_date, 0) + 1
+            continue
+        if ev.get("status") == "in_flight":
+            lease_exp = _parse_iso_dt(ev.get("lease_expires_at"))
+            retries = int(ev.get("retry_count") or 0)
+            if lease_exp is not None and now >= lease_exp and retries >= MAX_EVENT_RETRIES:
+                ev["status"] = "dead_letter"
+                ev["acked_at"] = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+                _archive_event_unlocked(state_dir, entry, ev)
+                dead_by_date[ev_date] = dead_by_date.get(ev_date, 0) + 1
+                continue
+        active.append((entry, ev))
+
+    active.sort(key=lambda pair: (str(pair[1].get("created_at") or ""), pair[0].name))
+    return active, expired_by_date, dead_by_date
+
+
+def _has_consumable_event(active_events: list[tuple[Path, dict[str, Any]]], now: dt.datetime) -> bool:
+    for _, ev in active_events:
+        status = ev.get("status")
+        if status == "pending":
+            return True
+        if status == "in_flight":
+            lease_exp = _parse_iso_dt(ev.get("lease_expires_at"))
+            retries = int(ev.get("retry_count") or 0)
+            if lease_exp is not None and now >= lease_exp and retries < MAX_EVENT_RETRIES:
+                return True
+    return False
+
+
+# ------------------------------------------------------------------ Event 1: Position defense
+
+def _evaluate_position_events(
+    *,
+    trade_date: str,
+    now: dt.datetime,
+    state_dir: Path,
+    aux_rdir: Path,
+    db_path: str | Path | None,
+    overrides_path: str | Path | None,
+    deadline: float,
+    holdings_loader: Callable[[], dict[str, Any]] | None,
+    quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None,
+) -> tuple[list[dict[str, Any]], set[str], int, int]:
+    """Evaluate Event 1 (position_defense & fail-loud ma_cache_missing).
+
+    Returns (events, held_codes6, error_delta, degraded_delta).
+    """
+    events: list[dict[str, Any]] = []
+    positions, snapshot_date, h_gaps = _resolve_active_holding_positions(
+        trade_date,
+        db_path=db_path,
+        overrides_path=overrides_path,
+        runtime_dir=aux_rdir,
+        holdings_loader=holdings_loader,
+    )
+    if not positions:
+        return [], set(), 0, (1 if h_gaps else 0)
+
+    snapshot_is_prev_session = True
+    try:
+        cal_rc, cal_info = check_trading_day(trade_date, runtime_dir=aux_rdir, allow_refresh=False, now=now)
+        prev_td = cal_info.get("prev_trade_date") if cal_rc in (0, 1) else None
+        if isinstance(prev_td, str) and prev_td and snapshot_date and snapshot_date < prev_td:
+            snapshot_is_prev_session = False
+    except Exception:
+        pass
+
+    held_codes6: set[str] = set()
+    for pos in positions:
+        tc = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
+        c6 = tc.split(".", 1)[0] if "." in tc else str(pos.get("code") or "")
+        if len(c6) == 6 and c6.isdigit():
+            held_codes6.add(c6)
+
+    ma_map, ma_err = load_sentinel_ma_cache(trade_date, state_dir)
+    missing_ma_codes: list[str] = []
+    for pos in positions:
+        thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
+        if not thscode:
+            continue
+        if ma_map is None:
+            missing_ma_codes.append(thscode)
+        else:
+            entry = ma_map.get(thscode)
+            if not isinstance(entry, dict):
+                missing_ma_codes.append(thscode)
+            elif entry.get("ma10") is None and entry.get("ma10_status") != "insufficient_bars":
+                # Genuine missing/uncalculated MA10 (newly listed stocks with ma10_status='insufficient_bars' don't loop).
+                missing_ma_codes.append(thscode)
+
+    # Hard Red-Light #1: fail-loud when ma_cache file or any held symbol is missing.
+    if ma_map is None or missing_ma_codes:
+        sorted_missing = sorted(set(missing_ma_codes))
+        missing_sig = hashlib.sha1(",".join(sorted_missing).encode("utf-8")).hexdigest()[:8] if sorted_missing else "all"
+        ma_key = f"ma_cache_missing:{trade_date}:{missing_sig}"
+        events.append(
+            _build_event(
+                trade_date=trade_date,
+                event_type="ma_cache_missing",
+                dedupe_key=ma_key,
+                cooldown_key=ma_key,
+                upgrade_cooldown_key=ma_key,
+                is_emergency=True,
+                consumes_quota=False,
+                now=now,
+                payload={
+                    "reason": ma_err or "held_symbols_missing_from_ma_cache",
+                    "missing_codes": sorted_missing,
+                    "cache_path": str(sentinel_ma_cache_path(trade_date, state_dir)),
+                    "action_hint": f"请先执行 refresh-ma-cache --trade-date {trade_date}",
+                },
+            )
+        )
+
+    remaining = deadline - time.monotonic()
+    if remaining <= MIN_STEP_BUDGET_SEC:
+        return events, held_codes6, 0, 1
+
+    tx_symbols = [
+        s for pos in positions
+        if (s := code_to_tencent_symbol(pos.get("code", "") or pos.get("thscode", ""), pos.get("exchange")))
+    ]
+    quotes: dict[str, dict[str, Any]] = {}
+    degraded = 0
+    if tx_symbols:
+        timeout = min(TENCENT_TIMEOUT_SEC, remaining)
+        q_fn = quote_fetcher or (lambda syms: fetch_tencent_quotes(syms, timeout=timeout))
+        try:
+            quotes = q_fn(tx_symbols)
+        except Exception:
+            return events, held_codes6, 1, 1
+
+    for pos in positions:
+        thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
+        if not thscode:
+            continue
+        q = quotes.get(thscode)
+        if not isinstance(q, dict):
+            degraded += 1
+            continue
+
+        # Suspended / unopened securities with cur<=0 MUST NOT trigger limit_down / below_MA10 / below_cost.
+        cur = _parse_positive_float(q.get("cur"))
+        prev = _parse_positive_float(q.get("prev"))
+        pct = _parse_float(q.get("pct"))
+        if pct is None and cur is not None and prev is not None:
+            pct = round((cur / prev - 1.0) * 100.0, 4)
+        high = _parse_positive_float(q.get("high"))
+        turn = _parse_float(q.get("turn"))
+        limit_up = _parse_positive_float(q.get("limit_up_price"))
+        limit_down = _parse_positive_float(q.get("limit_down_price"))
+
+        if cur is None:
+            # Suspended or unopened stock: skip defense checks safely.
+            continue
+
+        ma_info = ma_map.get(thscode) if isinstance(ma_map, dict) else None
+        is_ex_div, ex_div_reason = detect_ex_dividend_gap(
+            pos,
+            q,
+            ma_info,
+            snapshot_is_prev_session=snapshot_is_prev_session,
+        )
+
+        board_tier = classify_board_tier(thscode)
+        rapid_threshold = BOARD_RAPID_MOVE_THRESHOLDS[board_tier]
+
+        conditions: list[dict[str, Any]] = []
+        is_limit_down = False
+
+        # 1) Board-tiered rapid move
+        if pct is not None and abs(pct) >= rapid_threshold:
+            conditions.append({
+                "type": "board_rapid_move",
+                "direction": "surge" if pct > 0 else "plunge",
+                "pct": round(pct, 4),
+                "threshold_pct": rapid_threshold,
+                "board_tier": board_tier,
+            })
+
+        # 2) True limit-up / limit-down strictly from Tencent real positive limit prices
+        if limit_down is not None and cur <= limit_down + 1e-6:
+            is_limit_down = True
+            conditions.append({
+                "type": "limit_down",
+                "cur": cur,
+                "limit_down_price": limit_down,
+            })
+        elif limit_up is not None and cur >= limit_up - 1e-6:
+            conditions.append({
+                "type": "limit_up",
+                "cur": cur,
+                "limit_up_price": limit_up,
+            })
+
+        # 3) Dual-track defense (NO linear time-scaled turnover extrapolation!)
+        static_track = str((ma_info or {}).get("track") or "unknown")
+        avg_turn_5d = _parse_float((ma_info or {}).get("avg_turn_5d"))
+        ma10 = _parse_positive_float((ma_info or {}).get("ma10"))
+        intraday_promoted = False
+        if static_track == "trend":
+            if turn is not None and turn >= INTRADAY_PROMOTION_TURNOVER_PCT:
+                effective_track = "active"
+                intraday_promoted = True
+            else:
+                effective_track = "trend"
+        elif static_track == "active":
+            effective_track = "active"
+        else:
+            effective_track = "active" if (turn is not None and turn >= INTRADAY_PROMOTION_TURNOVER_PCT) else "unknown"
+
+        drawdown_from_high_pct: float | None = None
+        if high is not None and high > 0.0:
+            drawdown_from_high_pct = round(max((high - cur) / high * 100.0, 0.0), 4)
+
+        # Guard against unadjusted MA10 on ex-dividend day (including <1% cash dividends):
+        # whenever ex-div is detected, assume MA10 is unadjusted unless ma_cache prev_close matches exchange prev (<0.2%).
+        ma10_unadjusted = False
+        if is_ex_div:
+            ma_ref_prev = _parse_positive_float((ma_info or {}).get("prev_close_for_ex_div")) if isinstance(ma_info, dict) else None
+            if ma_ref_prev is not None and prev is not None:
+                if abs(ma_ref_prev - prev) / ma_ref_prev >= 0.002:
+                    ma10_unadjusted = True
+            else:
+                ma10_unadjusted = True
+
+        # Trend track (and promoted trend->active stocks) keep MA10 defense so gap-down high-volume breaks never slip.
+        if effective_track == "trend" or intraday_promoted:
+            if ma10 is not None and not ma10_unadjusted and cur < ma10:
+                conditions.append({
+                    "type": "trend_below_ma10",
+                    "cur": cur,
+                    "ma10": ma10,
+                })
+        if effective_track == "active":
+            if drawdown_from_high_pct is not None and drawdown_from_high_pct >= DRAWDOWN_ALERT_THRESHOLD_PCT:
+                conditions.append({
+                    "type": "active_drawdown_from_high",
+                    "cur": cur,
+                    "high": high,
+                    "drawdown_from_high_pct": drawdown_from_high_pct,
+                    "threshold_pct": DRAWDOWN_ALERT_THRESHOLD_PCT,
+                })
+
+        # Note: Red-Light #2 — ex-dividend gap MUST NEVER fire below-cost alerts.
+        cost = _parse_positive_float(pos.get("cost"))
+        below_cost_suppressed = bool(is_ex_div and cost is not None and cur < cost)
+
+        if not conditions:
+            continue
+
+        # Merge all conditions for the same stock in the same round into ONE event (1 quota unit).
+        dedupe_suffix = ":limit_down" if is_limit_down else ""
+        events.append(
+            _build_event(
+                trade_date=trade_date,
+                event_type="position_defense",
+                dedupe_key=f"pos:{thscode}{dedupe_suffix}",
+                cooldown_key=f"pos:{thscode}",
+                upgrade_cooldown_key=f"pos:{thscode}:limit_down" if is_limit_down else None,
+                is_emergency=is_limit_down,
+                consumes_quota=not is_limit_down,
+                now=now,
+                payload={
+                    "thscode": thscode,
+                    "name": pos.get("name") or q.get("name") or "",
+                    "board_tier": board_tier,
+                    "static_track": static_track,
+                    "effective_track": effective_track,
+                    "intraday_promoted_to_active": intraday_promoted,
+                    "avg_turn_5d": avg_turn_5d,
+                    "actual_cum_turn_pct": turn,
+                    "cur": cur,
+                    "pct": pct,
+                    "high": high,
+                    "ma10": ma10,
+                    "drawdown_from_high_pct": drawdown_from_high_pct,
+                    "limit_up_price": limit_up,
+                    "limit_down_price": limit_down,
+                    "override_applied": bool(pos.get("override_applied", False)),
+                    "cost_unadjusted_ex_dividend": is_ex_div,
+                    "ex_dividend_reason": ex_div_reason,
+                    "below_cost_alert": False if is_ex_div else bool(cost is not None and cur < cost),
+                    "below_cost_suppressed_ex_dividend": below_cost_suppressed,
+                    "ma10_unadjusted_ex_dividend": ma10_unadjusted,
+                    "conditions": conditions,
+                },
+            )
+        )
+
+    return events, held_codes6, 0, degraded
+
+
+# ------------------------------------------------------------------ Event 2: Market light shift
+
+def _default_hithink_snapshot_breadth(timeout: float = HITHINK_SNAPSHOT_TIMEOUT_SEC) -> dict[str, Any]:
+    """Reuse runtime_public_market paginated hithink breadth with truncation & min-sample gates."""
+    gaps: list[str] = []
+    stats, _total, truncated = _fetch_hithink_breadth(
+        _default_hithink_call,
+        gaps,
+        timeout=timeout,
+    )
+    if not isinstance(stats, dict) or truncated:
+        raise RuntimeError(f"hithink market snapshot truncated or unavailable ({';'.join(gaps[:2])})")
+    valid = int(stats.get("valid_count") or 0)
+    down = int(stats.get("down") or 0)
+    median_pct = _parse_float(stats.get("median_pct"))
+    if valid < MIN_VALID_BREADTH_STOCKS or median_pct is None:
+        raise RuntimeError(f"hithink market snapshot insufficient valid sample: {valid} < {MIN_VALID_BREADTH_STOCKS}")
+    return {
+        "decliner_share_pct": round(down / valid * 100.0, 4),
+        "median_daily_return_pct": round(median_pct, 4),
+        "valid_count": valid,
+        "source": "hithink_market_snapshot",
+    }
+
+
+def _fetch_intraday_market_breadth(
+    *,
+    trade_date: str,
+    now: dt.datetime,
+    deadline: float,
+    sector_heatmap_url: str | None,
+    heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None,
+    hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None,
+) -> tuple[dict[str, Any] | None, bool, str | None]:
+    """Fetch breadth preferring :18975/api/rotation/summary; degrade ONLY on strict health gates.
+
+    Explicitly does NOT degrade on `membership_partial == True`.
+    Returns (breadth_dict, degraded_bool, fallback_reason).
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= MIN_STEP_BUDGET_SEC:
+        return None, True, "budget_exhausted"
+
+    fallback_reason: str | None = None
+    try:
+        base_url = validate_loopback_base_url(
+            sector_heatmap_url or os.environ.get("SECTOR_HEATMAP_BASE_URL") or DEFAULT_SECTOR_HEATMAP_URL
+        )
+        url = f"{base_url}/api/rotation/summary"
+        hm_timeout = min(HEATMAP_TIMEOUT_SEC, remaining)
+        payload = (
+            heatmap_fetcher(url, hm_timeout)
+            if heatmap_fetcher is not None
+            else fetch_loopback_json(url, timeout=hm_timeout)
+        )
+        if not isinstance(payload, dict):
+            fallback_reason = "heatmap_non_dict"
+        elif isinstance(payload.get("http_status"), int) and payload["http_status"] >= 400:
+            fallback_reason = f"heatmap_http_{payload['http_status']}"
+        elif str(payload.get("error_category") or "").strip():
+            fallback_reason = f"heatmap_error:{payload['error_category']}"
+        elif payload.get("collection_state") is not None and str(payload.get("collection_state")).strip().lower() != "ready":
+            fallback_reason = f"heatmap_state:{payload.get('collection_state')}"
+        elif _is_truthy_stale(payload.get("stale")):
+            fallback_reason = "heatmap_stale"
+        else:
+            mb = payload.get("market_breadth")
+            if not isinstance(mb, dict):
+                fallback_reason = "market_breadth_missing"
+            elif _is_truthy_stale(mb.get("stale")):
+                fallback_reason = "market_breadth_stale"
+            else:
+                decliner = _parse_float(mb.get("decliner_share_pct"))
+                median_ret = _parse_float(mb.get("median_daily_return_pct"))
+                coverage = _parse_float(mb.get("coverage_pct"))
+                sampled_raw = mb.get("sampled_at") or payload.get("snapshot_time")
+                sampled_dt = _parse_iso_dt(sampled_raw)
+                age_sec = (now - sampled_dt).total_seconds() if sampled_dt is not None else None
+                if decliner is None or median_ret is None:
+                    fallback_reason = "missing_decliner_or_median"
+                elif coverage is None or coverage < HEATMAP_MIN_COVERAGE_PCT:
+                    fallback_reason = f"coverage_lt_95({coverage})"
+                elif sampled_dt is None:
+                    fallback_reason = "sampled_at_missing_or_invalid"
+                elif sampled_dt.date().isoformat() != trade_date:
+                    fallback_reason = f"sampled_at_date_mismatch({sampled_dt.date().isoformat()}!={trade_date})"
+                elif age_sec is not None and age_sec < -5.0:
+                    fallback_reason = f"sampled_at_future({round(age_sec, 1)}s)"
+                elif age_sec is not None and age_sec > HEATMAP_MAX_STALE_AGE_SEC:
+                    fallback_reason = f"sampled_at_lag_gt_180s({round(age_sec, 1)})"
+                else:
+                    return (
+                        {
+                            "decliner_share_pct": round(decliner, 4),
+                            "median_daily_return_pct": round(median_ret, 4),
+                            "coverage_pct": round(coverage, 4),
+                            "sampled_at": sampled_dt.isoformat(timespec="seconds"),
+                            "membership_partial": mb.get("membership_partial"),
+                            "source": "sector_heatmap_summary",
+                        },
+                        False,
+                        None,
+                    )
+    except Exception as exc:
+        fallback_reason = f"heatmap_request_failed:{str(exc)[:80]}"
+
+    # Fallback to hithink-finance market snapshot
+    rem_fb = deadline - time.monotonic()
+    if rem_fb <= MIN_STEP_BUDGET_SEC:
+        return None, True, f"{fallback_reason}|fallback_budget_exhausted"
+    fb_timeout = min(HITHINK_SNAPSHOT_TIMEOUT_SEC, rem_fb)
+    fb_fn = hithink_breadth_fetcher or _default_hithink_snapshot_breadth
+    try:
+        fb_data = fb_fn(fb_timeout)
+        decliner = _parse_float(fb_data.get("decliner_share_pct"))
+        median_ret = _parse_float(fb_data.get("median_daily_return_pct"))
+        if decliner is None or median_ret is None:
+            return None, True, f"{fallback_reason}|hithink_invalid"
+        return (
+            {
+                "decliner_share_pct": round(decliner, 4),
+                "median_daily_return_pct": round(median_ret, 4),
+                "source": str(fb_data.get("source") or "hithink_market_snapshot"),
+                "fallback_reason": fallback_reason,
+            },
+            True,
+            fallback_reason,
+        )
+    except Exception as exc:
+        return None, True, f"{fallback_reason}|hithink_failed:{str(exc)[:80]}"
+
+
+def _read_effective_market_light(
+    trade_date: str,
+    aux_rdir: Path,
+    state: dict[str, Any],
+) -> str:
+    """Read current market_light from usable runtime_state_chain records + sentinel state."""
+    chain_light: str | None = None
+    chain_ts: dt.datetime | None = None
+    chain_path = aux_rdir / f"{trade_date}.jsonl"
+    if chain_path.is_file():
+        try:
+            records = _read_jsonl(chain_path)
+        except (OSError, json.JSONDecodeError):
+            records = []
+        for rec in reversed(records):
+            if rec.get("usable_as_baseline") is False:
+                continue
+            flags = rec.get("flags")
+            if isinstance(flags, dict) and isinstance(flags.get("market_light"), str) and flags["market_light"].strip():
+                chain_light = flags["market_light"].strip().lower()
+                chain_ts = _parse_iso_dt(rec.get("captured_at"))
+                break
+
+    sentinel_light = state.get("current_market_light")
+    sentinel_ts = _parse_iso_dt(state.get("market_light_updated_at"))
+    if isinstance(sentinel_light, str) and sentinel_light.strip():
+        if chain_light is None:
+            return sentinel_light.strip().lower()
+        if sentinel_ts is not None and (chain_ts is None or sentinel_ts >= chain_ts):
+            return sentinel_light.strip().lower()
+    if chain_light is not None:
+        return chain_light
+    return "yellow"
+
+
+def _evaluate_market_light_event(
+    *,
+    trade_date: str,
+    now: dt.datetime,
+    aux_rdir: Path,
+    state: dict[str, Any],
+    deadline: float,
+    sector_heatmap_url: str | None,
+    heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None,
+    hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Evaluate Event 2 (market_light_shift). Never emits official green light intraday."""
+    breadth, degraded, fb_reason = _fetch_intraday_market_breadth(
+        trade_date=trade_date,
+        now=now,
+        deadline=deadline,
+        sector_heatmap_url=sector_heatmap_url,
+        heatmap_fetcher=heatmap_fetcher,
+        hithink_breadth_fetcher=hithink_breadth_fetcher,
+    )
+    if breadth is None:
+        return [], 1, 1
+
+    decliner = float(breadth["decliner_share_pct"])
+    median_ret = float(breadth["median_daily_return_pct"])
+    current_light = _read_effective_market_light(trade_date, aux_rdir, state)
+    events: list[dict[str, Any]] = []
+
+    if current_light in ("yellow", "yellow_intraday_repair", "green"):
+        state["repair_streak"] = 0
+        # Stage B-0 P90 single-round emergency fast-path (exempt from avoidance window)
+        if decliner > P90_DECLINER_SHARE_PCT and median_ret <= P90_MEDIAN_RETURN_PCT:
+            state["red_streak"] = int(state.get("red_streak") or 0) + 1
+            events.append(
+                _build_event(
+                    trade_date=trade_date,
+                    event_type="market_light_shift",
+                    dedupe_key=f"light:yellow_to_red:p90",
+                    cooldown_key="light:yellow_to_red",
+                    upgrade_cooldown_key="light:yellow_to_red:p90",
+                    is_emergency=True,
+                    consumes_quota=False,
+                    now=now,
+                    payload={
+                        "from_light": current_light,
+                        "to_light": "red",
+                        "trigger_reason": "p90_ice_point",
+                        "not_official_green_light": True,
+                        "decliner_share_pct": decliner,
+                        "median_daily_return_pct": median_ret,
+                        "breadth_source": breadth["source"],
+                        "fallback_reason": fb_reason,
+                    },
+                )
+            )
+        elif decliner > RED_DECLINER_SHARE_PCT and median_ret <= RED_MEDIAN_RETURN_PCT:
+            state["red_streak"] = int(state.get("red_streak") or 0) + 1
+            if state["red_streak"] >= 2:
+                events.append(
+                    _build_event(
+                        trade_date=trade_date,
+                        event_type="market_light_shift",
+                        dedupe_key="light:yellow_to_red",
+                        cooldown_key="light:yellow_to_red",
+                        is_emergency=False,
+                        consumes_quota=True,
+                        now=now,
+                        payload={
+                            "from_light": current_light,
+                            "to_light": "red",
+                            "trigger_reason": "consecutive_2_rounds_red",
+                            "consecutive_rounds": state["red_streak"],
+                            "not_official_green_light": True,
+                            "decliner_share_pct": decliner,
+                            "median_daily_return_pct": median_ret,
+                            "breadth_source": breadth["source"],
+                            "fallback_reason": fb_reason,
+                        },
+                    )
+                )
+        else:
+            state["red_streak"] = 0
+    elif current_light == "red":
+        state["red_streak"] = 0
+        if decliner < REPAIR_DECLINER_SHARE_PCT and median_ret > REPAIR_MEDIAN_RETURN_PCT:
+            state["repair_streak"] = int(state.get("repair_streak") or 0) + 1
+            if state["repair_streak"] >= 2:
+                events.append(
+                    _build_event(
+                        trade_date=trade_date,
+                        event_type="market_light_shift",
+                        dedupe_key="light:red_to_yellow_intraday_repair",
+                        cooldown_key="light:red_to_yellow_intraday_repair",
+                        is_emergency=False,
+                        consumes_quota=True,
+                        now=now,
+                        payload={
+                            "from_light": "red",
+                            "to_light": "yellow_intraday_repair",
+                            "trigger_reason": "consecutive_2_rounds_repair",
+                            "consecutive_rounds": state["repair_streak"],
+                            "not_official_green_light": True,
+                            "decliner_share_pct": decliner,
+                            "median_daily_return_pct": median_ret,
+                            "breadth_source": breadth["source"],
+                            "fallback_reason": fb_reason,
+                        },
+                    )
+                )
+        else:
+            state["repair_streak"] = 0
+
+    return events, 0, (1 if degraded else 0)
+
+
+# ------------------------------------------------------------------ Event 3: Catalyst & FinAgent offline
+
+def _load_source_red_flags(source_ledger_path: Path | None) -> dict[str, list[str]]:
+    """Index red-flag error_tags per normalized author handle from source_ledger.jsonl."""
+    if source_ledger_path is None or not source_ledger_path.is_file():
+        return {}
+    flags_by_author: dict[str, set[str]] = {}
+    try:
+        records = _read_jsonl(source_ledger_path)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    for rec in records:
+        key = _normalize_handle(str(rec.get("author_key") or rec.get("author_handle") or ""))
+        if not key:
+            continue
+        for tag in rec.get("error_tags") or []:
+            if isinstance(tag, str) and tag.strip():
+                flags_by_author.setdefault(key, set()).add(tag.strip())
+        if str(rec.get("verdict") or "").strip().lower() == "falsified":
+            flags_by_author.setdefault(key, set()).add("FALSIFIED_HISTORY")
+    return {k: sorted(v) for k, v in flags_by_author.items()}
+
+
+def _is_generic_sector_term(term: str) -> bool:
+    cleaned = str(term or "").strip().lower()
+    return not cleaned or cleaned in GENERIC_SECTOR_BLOCKLIST
+
+
+def _load_watchlist(watchlist_path: Path | None) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Load audited watchlist (<=50 symbols) & themes, stripping generic sector words from aliases."""
+    symbols: dict[str, dict[str, Any]] = {}
+    themes: list[str] = []
+    if watchlist_path is None or not watchlist_path.is_file():
+        return symbols, themes
+    data = _read_json_safe(watchlist_path)
+    if not isinstance(data, dict):
+        return symbols, themes
+
+    raw_items = data.get("symbols") or data.get("watchlist") or []
+    if isinstance(raw_items, list):
+        for item in raw_items[:MAX_WATCHLIST_SYMBOLS]:
+            if not isinstance(item, dict):
+                continue
+            thscode = _normalize_thscode(item.get("thscode"), item.get("code"), item.get("exchange"))
+            code6 = thscode.split(".", 1)[0] if "." in thscode else str(item.get("code") or "").strip()
+            if len(code6) != 6 or not code6.isdigit():
+                continue
+            clean_aliases: list[str] = []
+            for alias in item.get("aliases") or []:
+                text = str(alias or "").strip()
+                if len(text) >= 2 and not _is_generic_sector_term(text):
+                    clean_aliases.append(text)
+            symbols[code6] = {
+                "code6": code6,
+                "thscode": thscode if "." in thscode else code6,
+                "aliases": list(dict.fromkeys(clean_aliases)),
+            }
+
+    raw_themes = data.get("themes") or []
+    if isinstance(raw_themes, list):
+        for t in raw_themes:
+            text = str(t or "").strip()
+            if len(text) >= 2:
+                themes.append(text)
+    return symbols, list(dict.fromkeys(themes))
+
+
+def _extract_event_text(row: dict[str, Any]) -> str:
+    parts: list[str] = []
+    canonical_text = row.get("canonical_text")
+    if isinstance(canonical_text, str) and canonical_text.strip():
+        parts.append(canonical_text.strip())
+    raw_json_str = row.get("raw_json")
+    if isinstance(raw_json_str, str) and raw_json_str.strip():
+        try:
+            raw_obj = json.loads(raw_json_str)
+            if isinstance(raw_obj, dict):
+                for key in ("text", "full_text", "title", "content", "summary", "body"):
+                    val = raw_obj.get(key)
+                    if isinstance(val, str) and val.strip():
+                        parts.append(val.strip())
+        except json.JSONDecodeError:
+            parts.append(raw_json_str.strip())
+    for json_col in ("tags_json", "evidence_json"):
+        col_val = row.get(json_col)
+        if isinstance(col_val, str) and col_val.strip():
+            parts.append(col_val.strip())
+    return "\n".join(parts)
+
+
+def _open_readonly_sqlite(db_path: Path, *, timeout: float = SQLITE_BUSY_TIMEOUT_SEC) -> sqlite3.Connection:
+    """Open SQLite in strict read-only URI mode WITHOUT immutable=1 (WAL live visibility)."""
+    encoded = urllib.parse.quote(str(db_path.resolve()), safe="/:")
+    uri = f"file:{encoded}?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=max(0.1, timeout))
+
+
+def _evaluate_finagent_events(
+    *,
+    trade_date: str,
+    now: dt.datetime,
+    state: dict[str, Any],
+    finagent_db: Path | None,
+    watchlist_path: Path | None,
+    source_ledger_path: Path | None,
+    held_codes6: set[str],
+    deadline: float,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Evaluate Event 3 (catalyst_alert & finagent_offline) via WAL-safe read-only SQLite."""
+    if finagent_db is None or not finagent_db.is_file():
+        return [], 0, 0
+    remaining = deadline - time.monotonic()
+    if remaining <= MIN_STEP_BUDGET_SEC:
+        return [], 0, 1
+
+    events: list[dict[str, Any]] = []
+    watchlist_symbols, watchlist_themes = _load_watchlist(watchlist_path)
+    red_flags_by_author = _load_source_red_flags(source_ledger_path)
+
+    # Merge in-memory held 6-digit codes with audited watchlist (<=50 watchlist symbols preserved independently).
+    target_codes6: dict[str, list[str]] = {}
+    for c6 in sorted(held_codes6):
+        if len(c6) == 6 and c6.isdigit():
+            target_codes6[c6] = []
+    for c6, meta in watchlist_symbols.items():
+        target_codes6[c6] = list(meta.get("aliases") or [])
+
+    try:
+        conn = _open_readonly_sqlite(finagent_db, timeout=min(SQLITE_BUSY_TIMEOUT_SEC, remaining))
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return [], 1, 1
+
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+
+        # 3.1 Offline self-check on ingestion_runs (>45m without success/completed/ok, <=1/day)
+        if "ingestion_runs" in tables and not state.get("finagent_offline_alerted_today"):
+            run_rows = conn.execute(
+                "SELECT ended_at FROM ingestion_runs "
+                "WHERE lower(status) IN ('success', 'completed', 'ok') AND ended_at IS NOT NULL "
+                "ORDER BY id DESC LIMIT 50"
+            ).fetchall()
+            parsed_ends = [
+                ts for r in run_rows
+                if (ts := _parse_iso_dt(r["ended_at"], default_tz=dt.timezone.utc)) is not None
+            ]
+            last_ok_dt = max(parsed_ends) if parsed_ends else None
+            offline = (
+                last_ok_dt is None
+                or (now - last_ok_dt).total_seconds() > FINAGENT_OFFLINE_THRESHOLD_SEC
+            )
+            if offline:
+                age_min = (
+                    round((now - last_ok_dt).total_seconds() / 60.0, 1)
+                    if last_ok_dt is not None
+                    else None
+                )
+                events.append(
+                    _build_event(
+                        trade_date=trade_date,
+                        event_type="finagent_offline",
+                        dedupe_key=f"finagent_offline:{trade_date}",
+                        cooldown_key=f"finagent_offline:{trade_date}",
+                        is_emergency=False,
+                        consumes_quota=False,
+                        now=now,
+                        payload={
+                            "last_success_ended_at": last_ok_dt.isoformat(timespec="seconds") if last_ok_dt else None,
+                            "minutes_since_last_success": age_min,
+                            "threshold_minutes": 45,
+                        },
+                    )
+                )
+
+        # 3.2 Cursor-based incremental query: LIMIT 200 on raw_events BEFORE LEFT JOIN fact_signals
+        if "raw_events" not in tables:
+            return events, 0, 0
+
+        cursor_id = state.get("finagent_cursor_id")
+        if cursor_id is None:
+            max_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM raw_events").fetchone()
+            state["finagent_cursor_id"] = int(max_row["max_id"]) if max_row else 0
+            return events, 0, 0
+
+        has_signals = "fact_signals" in tables
+        has_norm = "normalized_posts" in tables
+        base_sub = (
+            "(SELECT id, source, source_post_id, author_username, author_name, "
+            "        created_at, fetched_at, raw_json "
+            " FROM raw_events WHERE id > ? ORDER BY id ASC LIMIT 200) r"
+        )
+        select_cols = [
+            "r.id, r.source, r.source_post_id, r.author_username, r.author_name",
+            "r.created_at, r.fetched_at, r.raw_json",
+        ]
+        joins: list[str] = []
+        if has_signals:
+            select_cols.append(
+                "s.id AS signal_id, s.event_key, s.signal_type, s.sentiment, "
+                "s.score, s.confidence, s.tags_json, s.evidence_json"
+            )
+            joins.append("LEFT JOIN fact_signals s ON s.raw_event_id = r.id")
+        if has_norm:
+            select_cols.append("np.canonical_text")
+            joins.append("LEFT JOIN normalized_posts np ON np.raw_event_id = r.id")
+        sql = f"SELECT {', '.join(select_cols)} FROM {base_sub} {' '.join(joins)} ORDER BY r.id ASC"
+        raw_rows = conn.execute(sql, (int(cursor_id),)).fetchall()
+    except sqlite3.Error:
+        return events, 1, 1
+    finally:
+        conn.close()
+
+    if not raw_rows:
+        return events, 0, 0
+
+    # Collapse 1:N fact_signals by raw_events.id (keeping highest-scoring signal metadata)
+    grouped: dict[int, dict[str, Any]] = {}
+    max_seen_id = int(cursor_id)
+    for r in raw_rows:
+        rec = dict(r)
+        rid = int(rec["id"])
+        if rid > max_seen_id:
+            max_seen_id = rid
+        existing = grouped.get(rid)
+        if existing is None:
+            grouped[rid] = rec
+        else:
+            prev_score = _parse_float(existing.get("score")) or -1.0
+            curr_score = _parse_float(rec.get("score")) or -1.0
+            if curr_score > prev_score:
+                grouped[rid] = rec
+
+    state["finagent_cursor_id"] = max_seen_id
+
+    # Prune theme_mentions outside 30m window (based on post created_at)
+    theme_mentions = state.get("theme_mentions")
+    if not isinstance(theme_mentions, dict):
+        theme_mentions = {}
+    pruned_mentions: dict[str, list[dict[str, str]]] = {}
+    for theme_key, entries in theme_mentions.items():
+        if not isinstance(entries, list):
+            continue
+        kept = []
+        for ent in entries:
+            if not isinstance(ent, dict):
+                continue
+            ts = _parse_iso_dt(ent.get("ts"), default_tz=dt.timezone.utc)
+            if ts is not None and (now - ts).total_seconds() <= THEME_MULTI_AUTHOR_WINDOW_SEC:
+                kept.append({"author": str(ent.get("author") or ""), "ts": ts.isoformat(timespec="seconds")})
+        if kept:
+            pruned_mentions[theme_key] = kept
+
+    for rid in sorted(grouped):
+        row = grouped[rid]
+        # FinAgent stores naive timestamps in UTC (finagent_monitor_v3/utils/time.py).
+        fetched_dt = _parse_iso_dt(row.get("fetched_at"), default_tz=dt.timezone.utc)
+        created_dt = _parse_iso_dt(row.get("created_at"), default_tz=dt.timezone.utc)
+        # Anti-backfill spam dual window: fetched <= 60m AND created <= 6h
+        if fetched_dt is None or (now - fetched_dt).total_seconds() > FINAGENT_FETCH_LOOKBACK_SEC:
+            continue
+        if created_dt is None or (now - created_dt).total_seconds() > FINAGENT_CREATED_LOOKBACK_SEC:
+            continue
+
+        text = _extract_event_text(row)
+        if not text:
+            continue
+        lower_text = text.lower()
+
+        author_raw = str(row.get("author_username") or row.get("author_name") or "").strip()
+        author_key = _normalize_handle(author_raw) or f"anon_{rid}"
+        author_red_flags = red_flags_by_author.get(author_key, [])
+        source_flag = "red_flag" if author_red_flags else ("clean" if source_ledger_path and source_ledger_path.is_file() else "unknown")
+
+        # Match 1: 6-digit code or audited unambiguous alias (with generic sector words hard-blocked)
+        found_codes6 = set(_CODE6_RE.findall(text))
+        matched_symbols: list[dict[str, Any]] = []
+        for code6, aliases in target_codes6.items():
+            matched_by: list[str] = []
+            if code6 in found_codes6:
+                matched_by.append(f"code:{code6}")
+            for alias in aliases:
+                if _is_generic_sector_term(alias):
+                    continue
+                if alias.lower() in lower_text:
+                    matched_by.append(f"alias:{alias}")
+            if matched_by:
+                matched_symbols.append({
+                    "code6": code6,
+                    "is_held": code6 in held_codes6,
+                    "matched_by": matched_by,
+                })
+
+        if matched_symbols:
+            primary_code = matched_symbols[0]["code6"]
+            sym_key = f"catalyst:sym:{primary_code}"
+            events.append(
+                _build_event(
+                    trade_date=trade_date,
+                    event_type="catalyst_alert",
+                    dedupe_key=sym_key,
+                    cooldown_key=sym_key,
+                    is_emergency=False,
+                    consumes_quota=True,
+                    now=now,
+                    payload={
+                        "match_kind": "symbol_or_alias",
+                        "raw_event_id": rid,
+                        "source": row.get("source"),
+                        "author_handle": author_raw,
+                        "author_key": author_key,
+                        "source_flag": source_flag,
+                        "author_red_flags": author_red_flags,
+                        "matched_symbols": matched_symbols,
+                        "signal_type": row.get("signal_type"),
+                        "sentiment": row.get("sentiment"),
+                        "score": _parse_float(row.get("score")),
+                        "created_at": created_dt.isoformat(timespec="seconds"),
+                        "fetched_at": fetched_dt.isoformat(timespec="seconds"),
+                        "excerpt": text[:200],
+                    },
+                )
+            )
+            continue
+
+        # Match 2: Theme keywords (NEVER fire on single generic post without >=2 authors in 30m OR hard catalyst verb)
+        hit_verbs = [v for v in HARD_CATALYST_VERBS if v in text]
+        for theme in watchlist_themes:
+            if theme.lower() not in lower_text:
+                continue
+            bucket = pruned_mentions.setdefault(theme, [])
+            # Record post created_at (only count mentions within 30m of now for multi-author resonance).
+            if (now - created_dt).total_seconds() <= THEME_MULTI_AUTHOR_WINDOW_SEC:
+                bucket.append({"author": author_key, "ts": created_dt.isoformat(timespec="seconds")})
+            distinct_authors = {
+                ent["author"] for ent in bucket
+                if ent.get("author")
+                and (ent_ts := _parse_iso_dt(ent.get("ts"), default_tz=dt.timezone.utc)) is not None
+                and abs((created_dt - ent_ts).total_seconds()) <= THEME_MULTI_AUTHOR_WINDOW_SEC
+            }
+            if len(distinct_authors) >= 2 or hit_verbs:
+                trigger_mode = "multi_author_30m" if len(distinct_authors) >= 2 else "hard_catalyst_verb"
+                theme_key = f"catalyst:theme:{theme}"
+                events.append(
+                    _build_event(
+                        trade_date=trade_date,
+                        event_type="catalyst_alert",
+                        dedupe_key=theme_key,
+                        cooldown_key=theme_key,
+                        is_emergency=False,
+                        consumes_quota=True,
+                        now=now,
+                        payload={
+                            "match_kind": "theme",
+                            "theme": theme,
+                            "trigger_mode": trigger_mode,
+                            "distinct_authors_30m": len(distinct_authors),
+                            "hard_catalyst_verbs": hit_verbs,
+                            "raw_event_id": rid,
+                            "source": row.get("source"),
+                            "author_handle": author_raw,
+                            "author_key": author_key,
+                            "source_flag": source_flag,
+                            "author_red_flags": author_red_flags,
+                            "created_at": created_dt.isoformat(timespec="seconds"),
+                            "fetched_at": fetched_dt.isoformat(timespec="seconds"),
+                            "excerpt": text[:200],
+                        },
+                    )
+                )
+                break
+
+    state["theme_mentions"] = pruned_mentions
+    return events, 0, 0
+
+
+# ------------------------------------------------------------------ 2.2 precheck / claim / ack
+
+def run_precheck(
+    *,
+    now: dt.datetime | None = None,
+    trade_date: str | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
+    overrides_path: str | Path | None = None,
+    finagent_db: str | Path | None = DEFAULT_FINAGENT_DB,
+    watchlist_path: str | Path | None = None,
+    source_ledger_path: str | Path | None = None,
+    sector_heatmap_url: str | None = None,
+    skip_positions: bool = False,
+    skip_market_light: bool = False,
+    skip_finagent: bool = False,
+    holdings_loader: Callable[[], dict[str, Any]] | None = None,
+    quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
+    heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Run one zero-LLM sentinel precheck cycle.
+
+    Returns (exit_code, summary_dict):
+      0 -> consumable event(s) in queue
+      1 -> no consumable event (or non-trading / outside session)
+    """
+    started = time.monotonic()
+    deadline = started + TOTAL_PRECHECK_BUDGET_SEC
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    day_iso = normalize_date_str(trade_date)[0] if trade_date else current.date().isoformat()
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+    aux_rdir = _resolve_aux_runtime_dir(runtime_dir, sdir)
+
+    # Gate 1: Zero-network calendar check (allow_refresh=False strictly!)
+    cal_code, cal_info = check_trading_day(
+        day_iso,
+        runtime_dir=aux_rdir,
+        allow_refresh=False,
+        now=current,
+    )
+    if cal_code != 0 or not is_in_intraday_window(current):
+        reason = (
+            "calendar_unavailable"
+            if cal_code == 2
+            else ("non_trading_day" if cal_code == 1 else "outside_intraday_window")
+        )
+        with _sentinel_lock(sdir):
+            stats = _update_stats_unlocked(
+                sdir,
+                day_iso,
+                current,
+                runs=1,
+                skipped=1,
+                errors=(1 if cal_code == 2 else 0),
+            )
+        return 1, {
+            "status": "skipped",
+            "reason": reason,
+            "trade_date": day_iso,
+            "checked_at": current.isoformat(timespec="seconds"),
+            "calendar_status": cal_info.get("status"),
+            "enqueued_count": 0,
+            "consumable_events": 0,
+            "stats": stats,
+        }
+
+    in_avoidance = is_in_avoidance_window(current)
+    candidate_events: list[dict[str, Any]] = []
+    err_delta = 0
+    deg_delta = 0
+    held_codes6: set[str] = set()
+
+    # Load state snapshot (without holding lock during short network I/O)
+    with _sentinel_lock(sdir):
+        state = _load_state_unlocked(sdir, day_iso)
+
+    # Event 1: Position defense & ma_cache_missing
+    if not skip_positions:
+        pos_events, held_codes6, e1, d1 = _evaluate_position_events(
+            trade_date=day_iso,
+            now=current,
+            state_dir=sdir,
+            aux_rdir=aux_rdir,
+            db_path=db_path,
+            overrides_path=overrides_path,
+            deadline=deadline,
+            holdings_loader=holdings_loader,
+            quote_fetcher=quote_fetcher,
+        )
+        candidate_events.extend(pos_events)
+        err_delta += e1
+        deg_delta += d1
+
+    # Event 2: Market light shift
+    if not skip_market_light:
+        light_events, e2, d2 = _evaluate_market_light_event(
+            trade_date=day_iso,
+            now=current,
+            aux_rdir=aux_rdir,
+            state=state,
+            deadline=deadline,
+            sector_heatmap_url=sector_heatmap_url,
+            heatmap_fetcher=heatmap_fetcher,
+            hithink_breadth_fetcher=hithink_breadth_fetcher,
+        )
+        candidate_events.extend(light_events)
+        err_delta += e2
+        deg_delta += d2
+
+    # Event 3: FinAgent catalyst & offline self-check
+    # Skip Event 3 during avoidance windows so non-emergency catalyst cursors are NOT swallowed.
+    finagent_scanned = False
+    if not skip_finagent and finagent_db and not in_avoidance:
+        fa_path = Path(finagent_db).expanduser()
+        wl_path = Path(watchlist_path).expanduser() if watchlist_path else (sdir / "sentinel_watchlist.json")
+        sl_path = Path(source_ledger_path).expanduser() if source_ledger_path else (aux_rdir / SOURCE_LEDGER_FILE)
+        cat_events, e3, d3 = _evaluate_finagent_events(
+            trade_date=day_iso,
+            now=current,
+            state=state,
+            finagent_db=fa_path,
+            watchlist_path=wl_path,
+            source_ledger_path=sl_path,
+            held_codes6=held_codes6,
+            deadline=deadline,
+        )
+        finagent_scanned = True
+        candidate_events.extend(cat_events)
+        err_delta += e3
+        deg_delta += d3
+
+    # Order candidates by priority: emergency first, then market_light_shift > position_defense > catalyst_alert
+    candidate_events.sort(
+        key=lambda e: (
+            0 if e.get("is_emergency") else 1,
+            EVENT_TYPE_PRIORITY.get(str(e.get("event_type") or ""), 99),
+        )
+    )
+
+    # Persist state & enqueue under flock (NEVER mutating cooldowns or daily_quota in precheck!)
+    enqueued_ids: list[str] = []
+    with _sentinel_lock(sdir):
+        latest_state = _load_state_unlocked(sdir, day_iso)
+        # Monotonic merge under lock so concurrent ack/precheck never loses updates.
+        if latest_state.get("market_light_updated_at") == state.get("market_light_updated_at"):
+            latest_state["red_streak"] = state["red_streak"]
+            latest_state["repair_streak"] = state["repair_streak"]
+        if finagent_scanned and state.get("finagent_cursor_id") is not None:
+            prev_cur = latest_state.get("finagent_cursor_id")
+            new_cur = int(state["finagent_cursor_id"])
+            latest_state["finagent_cursor_id"] = max(int(prev_cur), new_cur) if prev_cur is not None else new_cur
+            # Merge theme_mentions union
+            merged_tm: dict[str, list[dict[str, str]]] = dict(latest_state.get("theme_mentions") or {})
+            for tk, entries in (state.get("theme_mentions") or {}).items():
+                seen_pairs = {(e.get("author"), e.get("ts")) for e in merged_tm.get(tk, []) if isinstance(e, dict)}
+                bucket = list(merged_tm.get(tk, []))
+                for e in entries:
+                    pair = (e.get("author"), e.get("ts"))
+                    if pair not in seen_pairs:
+                        bucket.append(e)
+                        seen_pairs.add(pair)
+                merged_tm[tk] = bucket
+            latest_state["theme_mentions"] = merged_tm
+
+        active_events, expired_by_date, dead_by_date = _cleanup_and_list_events_unlocked(
+            sdir, current, fallback_trade_date=day_iso,
+        )
+        # Account expired/dead events from prior dates to their own trade_date stats
+        for d_key, cnt in expired_by_date.items():
+            if d_key != day_iso:
+                _update_stats_unlocked(sdir, d_key, current, expired=cnt)
+        for d_key, cnt in dead_by_date.items():
+            if d_key != day_iso:
+                _update_stats_unlocked(sdir, d_key, current, errors=cnt)
+        expired_today = expired_by_date.get(day_iso, 0)
+        dead_today = dead_by_date.get(day_iso, 0)
+
+        active_dedupe_keys = {str(ev.get("dedupe_key") or "") for _, ev in active_events}
+        active_cooldown_keys = {str(ev.get("cooldown_key") or "") for _, ev in active_events}
+        cooldowns = latest_state.get("cooldowns") or {}
+        upgrade_cooldowns = latest_state.get("upgrade_cooldowns") or {}
+        quota_used = int(latest_state.get("daily_quota_used") or 0)
+        pending_regular_count = sum(
+            1 for _, ev in active_events
+            if ev.get("consumes_quota") and not ev.get("is_emergency")
+        )
+
+        for ev in candidate_events:
+            # Physical privacy hard-lock enforcement
+            ev["delivery_channel"] = "local_chat_only"
+            ev["allow_feishu"] = False
+
+            is_emergency = bool(ev.get("is_emergency"))
+            dedupe_key = str(ev.get("dedupe_key") or "")
+            cooldown_key = str(ev.get("cooldown_key") or "")
+            upgrade_key = ev.get("upgrade_cooldown_key")
+
+            # Avoidance window suppresses non-emergency events
+            if in_avoidance and not is_emergency:
+                continue
+            if dedupe_key in active_dedupe_keys:
+                continue
+
+            if ev.get("event_type") == "finagent_offline":
+                if latest_state.get("finagent_offline_alerted_today"):
+                    continue
+            elif is_emergency:
+                # Emergency upgrades (e.g., limit_down / P90) bypass normal 120m cooldown & daily quota,
+                # but respect their own upgrade-level cooldown once delivered.
+                if upgrade_key and _is_cooldown_active(upgrade_cooldowns, str(upgrade_key), current):
+                    continue
+                # Supersede any pending non-emergency event sharing the same cooldown_key to avoid duplicate alerts.
+                remaining_active: list[tuple[Path, dict[str, Any]]] = []
+                for p_old, ev_old in active_events:
+                    if (
+                        ev_old.get("status") == "pending"
+                        and not ev_old.get("is_emergency")
+                        and str(ev_old.get("cooldown_key") or "") == cooldown_key
+                    ):
+                        ev_old["status"] = "superseded"
+                        ev_old["acked_at"] = current.isoformat(timespec="seconds")
+                        _archive_event_unlocked(sdir, p_old, ev_old)
+                        if ev_old.get("consumes_quota"):
+                            pending_regular_count = max(0, pending_regular_count - 1)
+                    else:
+                        remaining_active.append((p_old, ev_old))
+                active_events = remaining_active
+                active_dedupe_keys = {str(e.get("dedupe_key") or "") for _, e in active_events}
+                active_cooldown_keys = {str(e.get("cooldown_key") or "") for _, e in active_events}
+            else:
+                if cooldown_key in active_cooldown_keys:
+                    continue
+                if _is_cooldown_active(cooldowns, cooldown_key, current):
+                    continue
+                if ev.get("consumes_quota") and (quota_used + pending_regular_count) >= DAILY_QUOTA_LIMIT:
+                    continue
+
+            ev_path = _events_dir(sdir) / f"{ev['event_id']}.json"
+            _write_json_atomic(ev_path, ev)
+            active_events.append((ev_path, ev))
+            active_dedupe_keys.add(dedupe_key)
+            if cooldown_key:
+                active_cooldown_keys.add(cooldown_key)
+            enqueued_ids.append(ev["event_id"])
+            if ev.get("consumes_quota") and not is_emergency:
+                pending_regular_count += 1
+
+        _save_state_unlocked(sdir, day_iso, latest_state)
+        consumable = _has_consumable_event(active_events, current)
+        stats = _update_stats_unlocked(
+            sdir,
+            day_iso,
+            current,
+            runs=1,
+            triggered=(1 if enqueued_ids else 0),
+            skipped=(0 if consumable else 1),
+            errors=err_delta + dead_today,
+            degraded=deg_delta,
+            expired=expired_today,
+        )
+
+    return (0 if consumable else 1), {
+        "status": "triggered" if consumable else "idle",
+        "trade_date": day_iso,
+        "checked_at": current.isoformat(timespec="seconds"),
+        "in_avoidance_window": in_avoidance,
+        "enqueued_ids": enqueued_ids,
+        "enqueued_count": len(enqueued_ids),
+        "consumable": consumable,
+        "elapsed_ms": round((time.monotonic() - started) * 1000.0, 2),
+        "stats": stats,
+    }
+
+
+def claim_event(
+    *,
+    now: dt.datetime | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> tuple[int, dict[str, Any] | None]:
+    """Claim oldest pending or lease-expired (retry_count < 1) event under flock."""
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    day_iso = current.date().isoformat()
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+
+    with _sentinel_lock(sdir):
+        active_events, expired_by_date, dead_by_date = _cleanup_and_list_events_unlocked(
+            sdir, current, fallback_trade_date=day_iso,
+        )
+        for d_key, cnt in expired_by_date.items():
+            _update_stats_unlocked(sdir, d_key, current, expired=cnt)
+        for d_key, cnt in dead_by_date.items():
+            _update_stats_unlocked(sdir, d_key, current, errors=cnt)
+
+        chosen_path: Path | None = None
+        chosen_ev: dict[str, Any] | None = None
+        for path, ev in active_events:
+            status = ev.get("status")
+            if status == "pending":
+                chosen_path, chosen_ev = path, ev
+                break
+            if status == "in_flight":
+                lease_exp = _parse_iso_dt(ev.get("lease_expires_at"))
+                retries = int(ev.get("retry_count") or 0)
+                if lease_exp is not None and current >= lease_exp and retries < MAX_EVENT_RETRIES:
+                    ev["retry_count"] = retries + 1
+                    chosen_path, chosen_ev = path, ev
+                    break
+
+        if chosen_path is None or chosen_ev is None:
+            return 1, None
+
+        lease_sec = int(chosen_ev.get("lease_sec") or EVENT_LEASE_SEC)
+        chosen_ev["status"] = "in_flight"
+        chosen_ev["claimed_at"] = current.isoformat(timespec="seconds")
+        chosen_ev["lease_token"] = uuid.uuid4().hex[:12]
+        chosen_ev["lease_expires_at"] = (current + dt.timedelta(seconds=lease_sec)).isoformat(timespec="seconds")
+        chosen_ev["delivery_channel"] = "local_chat_only"
+        chosen_ev["allow_feishu"] = False
+        _write_json_atomic(chosen_path, chosen_ev)
+        return 0, chosen_ev
+
+
+def ack_event(
+    *,
+    event_id: str,
+    status: str,
+    lease_token: str | None = None,
+    now: dt.datetime | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Acknowledge claimed in_flight event as 'delivered' or 'failed'."""
+    norm_status = str(status or "").strip().lower()
+    if norm_status not in ("delivered", "failed"):
+        raise ValueError(f"unsupported ack status: {status!r} (expected 'delivered' or 'failed')")
+    if not event_id or "/" in event_id or ".." in event_id:
+        raise ValueError(f"invalid event_id: {event_id!r}")
+
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+
+    with _sentinel_lock(sdir):
+        ev_path = _events_dir(sdir) / f"{event_id}.json"
+        ev = _read_json_safe(ev_path)
+        if not isinstance(ev, dict):
+            return 1, {"status": "not_found", "event_id": event_id}
+        if ev.get("status") != "in_flight":
+            return 1, {
+                "status": "conflict_not_in_flight",
+                "event_id": event_id,
+                "current_status": ev.get("status"),
+            }
+        if lease_token is not None and ev.get("lease_token") != lease_token:
+            return 1, {
+                "status": "conflict_lease_token_mismatch",
+                "event_id": event_id,
+            }
+
+        day_iso = str(ev.get("trade_date") or current.date().isoformat())
+        state = _load_state_unlocked(sdir, day_iso)
+        ts_iso = current.isoformat(timespec="seconds")
+
+        if norm_status == "delivered":
+            cooldown_until = (current + dt.timedelta(seconds=COOLDOWN_SEC)).isoformat(timespec="seconds")
+            cd_key = str(ev.get("cooldown_key") or "")
+            up_key = ev.get("upgrade_cooldown_key")
+            if cd_key:
+                state.setdefault("cooldowns", {})[cd_key] = cooldown_until
+            if up_key:
+                state.setdefault("upgrade_cooldowns", {})[str(up_key)] = cooldown_until
+            if ev.get("consumes_quota"):
+                state["daily_quota_used"] = int(state.get("daily_quota_used") or 0) + 1
+            if ev.get("event_type") == "finagent_offline":
+                state["finagent_offline_alerted_today"] = True
+            if ev.get("event_type") == "market_light_shift":
+                to_light = (ev.get("payload") or {}).get("to_light")
+                if isinstance(to_light, str) and to_light in ("red", "yellow_intraday_repair"):
+                    state["current_market_light"] = to_light
+                    state["market_light_updated_at"] = ts_iso
+                    state["red_streak"] = 0
+                    state["repair_streak"] = 0
+
+            ev["status"] = "delivered"
+            ev["acked_at"] = ts_iso
+            _save_state_unlocked(sdir, day_iso, state)
+            _archive_event_unlocked(sdir, ev_path, ev)
+            return 0, {
+                "status": "delivered",
+                "event_id": event_id,
+                "trade_date": day_iso,
+                "daily_quota_used": state["daily_quota_used"],
+                "cooldown_key": cd_key,
+                "cooldown_until": cooldown_until,
+            }
+
+        # Failed delivery: NEVER lock 120m cooldown or consume daily quota.
+        retries = int(ev.get("retry_count") or 0)
+        if retries < MAX_EVENT_RETRIES:
+            ev["retry_count"] = retries + 1
+            ev["status"] = "pending"
+            ev["claimed_at"] = None
+            ev["lease_token"] = None
+            ev["lease_expires_at"] = None
+            _write_json_atomic(ev_path, ev)
+            return 0, {
+                "status": "requeued",
+                "event_id": event_id,
+                "retry_count": ev["retry_count"],
+                "cooldown_locked": False,
+            }
+
+        ev["status"] = "dead_letter"
+        ev["acked_at"] = ts_iso
+        _archive_event_unlocked(sdir, ev_path, ev)
+        _update_stats_unlocked(sdir, day_iso, current, errors=1)
+        return 0, {
+            "status": "dead_letter",
+            "event_id": event_id,
+            "retry_count": retries,
+            "cooldown_locked": False,
+        }
+
+
+# ------------------------------------------------------------------ CLI
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Zero-LLM intraday event sentinel & race-proof queue")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ma = sub.add_parser("refresh-ma-cache", help="Refresh ma_cache_YYYY-MM-DD.json from DuckDB (bar_date < trade_date)")
+    p_ma.add_argument("--trade-date", required=True, help="Target trade date YYYY-MM-DD")
+    p_ma.add_argument("--code", action="append", default=None, help="Optional thscode(s) to refresh (repeatable/comma-separated)")
+    p_ma.add_argument("--state-dir", default=None)
+    p_ma.add_argument("--runtime-dir", default=None)
+    p_ma.add_argument("--db", default=None, help="Optional portfolio.sqlite path")
+    p_ma.add_argument("--overrides-path", default=None)
+    p_ma.add_argument("--merge", action="store_true", help="Merge refreshed codes into existing same-day ma_cache")
+
+    p_pre = sub.add_parser("precheck", help="Run bounded zero-LLM event check and enqueue hits")
+    p_pre.add_argument("--now", default=None, help="Override current ISO timestamp (CST)")
+    p_pre.add_argument("--trade-date", default=None, help="Override trade date YYYY-MM-DD")
+    p_pre.add_argument("--state-dir", default=None)
+    p_pre.add_argument("--runtime-dir", default=None)
+    p_pre.add_argument("--db", default=None, help="Optional portfolio.sqlite path")
+    p_pre.add_argument("--overrides-path", default=None)
+    p_pre.add_argument("--finagent-db", default=str(DEFAULT_FINAGENT_DB))
+    p_pre.add_argument("--watchlist-path", default=None)
+    p_pre.add_argument("--source-ledger-path", default=None)
+    p_pre.add_argument("--sector-heatmap-url", default=None)
+    p_pre.add_argument("--skip-positions", action="store_true")
+    p_pre.add_argument("--skip-market-light", action="store_true")
+    p_pre.add_argument("--skip-finagent", action="store_true")
+
+    p_claim = sub.add_parser("claim", help="Lease oldest consumable event for 10m under flock")
+    p_claim.add_argument("--now", default=None)
+    p_claim.add_argument("--state-dir", default=None)
+    p_claim.add_argument("--runtime-dir", default=None)
+
+    p_ack = sub.add_parser("ack", help="Acknowledge claimed event (delivered or failed)")
+    p_ack.add_argument("--event-id", required=True)
+    p_ack.add_argument("--status", choices=("delivered", "failed"), required=True)
+    p_ack.add_argument("--lease-token", default=None, help="Optional lease token returned by claim")
+    p_ack.add_argument("--now", default=None)
+    p_ack.add_argument("--state-dir", default=None)
+    p_ack.add_argument("--runtime-dir", default=None)
+
+    p_hb = sub.add_parser("heartbeat", help="Print privacy-free integer heartbeat counters")
+    p_hb.add_argument("--trade-date", default=None)
+    p_hb.add_argument("--state-dir", default=None)
+    p_hb.add_argument("--runtime-dir", default=None)
+    p_hb.add_argument("--json", action="store_true", help="Output JSON instead of single-line text")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "refresh-ma-cache":
+            res = refresh_ma_cache(
+                trade_date=args.trade_date,
+                codes=args.code,
+                state_dir=args.state_dir,
+                runtime_dir=args.runtime_dir,
+                db_path=args.db,
+                overrides_path=args.overrides_path,
+                merge_existing=bool(args.merge or args.code),
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "precheck":
+            now_dt = _parse_iso_dt(args.now) if args.now else None
+            if args.now and now_dt is None:
+                raise ValueError(f"invalid --now ISO timestamp: {args.now!r}")
+            code, res = run_precheck(
+                now=now_dt,
+                trade_date=args.trade_date,
+                state_dir=args.state_dir,
+                runtime_dir=args.runtime_dir,
+                db_path=args.db,
+                overrides_path=args.overrides_path,
+                finagent_db=args.finagent_db,
+                watchlist_path=args.watchlist_path,
+                source_ledger_path=args.source_ledger_path,
+                sector_heatmap_url=args.sector_heatmap_url,
+                skip_positions=args.skip_positions,
+                skip_market_light=args.skip_market_light,
+                skip_finagent=args.skip_finagent,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return code
+
+        if args.command == "claim":
+            now_dt = _parse_iso_dt(args.now) if args.now else None
+            if args.now and now_dt is None:
+                raise ValueError(f"invalid --now ISO timestamp: {args.now!r}")
+            code, ev = claim_event(now=now_dt, state_dir=args.state_dir, runtime_dir=args.runtime_dir)
+            if ev is not None:
+                print(json.dumps(ev, ensure_ascii=False, indent=2))
+            return code
+
+        if args.command == "ack":
+            now_dt = _parse_iso_dt(args.now) if args.now else None
+            if args.now and now_dt is None:
+                raise ValueError(f"invalid --now ISO timestamp: {args.now!r}")
+            code, res = ack_event(
+                event_id=args.event_id,
+                status=args.status,
+                lease_token=args.lease_token,
+                now=now_dt,
+                state_dir=args.state_dir,
+                runtime_dir=args.runtime_dir,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return code
+
+        hb = get_heartbeat(
+            trade_date=args.trade_date,
+            state_dir=args.state_dir,
+            runtime_dir=args.runtime_dir,
+        )
+        if args.json:
+            print(json.dumps(hb, ensure_ascii=False, indent=2))
+        else:
+            print(hb["line"])
+        return 0
+    except Exception as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

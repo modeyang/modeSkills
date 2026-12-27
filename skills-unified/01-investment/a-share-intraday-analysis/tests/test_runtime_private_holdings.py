@@ -345,6 +345,155 @@ class RuntimePrivateHoldingsTest(unittest.TestCase):
         self.assertTrue(any("stock_boards_http_error" in g for g in res_stale["gaps"]))
         self.assertTrue(any("quadrant_stale" in g for g in res_stale["gaps"]))
 
+    def test_tencent_quote_parser_extracts_real_limit_prices_and_handles_bj_fallback(self) -> None:
+        def _make_qt_line(sym: str, mkt: str, code6: str, name: str, cur: str, prev: str, f44: str, f47: str, f48: str) -> str:
+            fields = [""] * 55
+            fields[0] = mkt
+            fields[1] = name
+            fields[2] = code6
+            fields[3] = cur
+            fields[4] = prev
+            fields[5] = prev
+            fields[30] = "20261227103000"
+            fields[32] = "1.00"
+            fields[33] = cur
+            fields[34] = prev
+            fields[38] = "2.50"
+            fields[44] = f44
+            fields[47] = f47
+            fields[48] = f48
+            return f'v_{sym}="' + "~".join(fields) + '";'
+
+        raw = "\n".join([
+            _make_qt_line("sz000001", "51", "000001", "合成主板", "12.06", "12.06", "2340.33", "13.27", "10.85"),
+            _make_qt_line("sz300001", "51", "300001", "合成双创", "26.88", "27.52", "180.50", "33.02", "22.02"),
+            _make_qt_line("bj430001", "62", "430001", "合成北交", "8.17", "8.17", "12.00", "-1", "-1"),
+        ])
+        parsed = rph.parse_tencent_stock_quotes(raw)
+        self.assertEqual(parsed["000001.SZ"]["limit_up_price"], 13.27)
+        self.assertEqual(parsed["000001.SZ"]["limit_down_price"], 10.85)
+        self.assertEqual(parsed["000001.SZ"]["float_mkt_cap_yi"], 2340.33)
+        self.assertEqual(parsed["000001.SZ"]["limit_price_source"], "tencent_qt_f47_f48")
+
+        self.assertEqual(parsed["300001.SZ"]["limit_up_price"], 33.02)
+        self.assertEqual(parsed["300001.SZ"]["limit_down_price"], 22.02)
+
+        # BJ -1 must fall back to None, never fabricate limit price
+        self.assertIsNone(parsed["430001.BJ"]["limit_up_price"])
+        self.assertIsNone(parsed["430001.BJ"]["limit_down_price"])
+        self.assertEqual(parsed["430001.BJ"]["limit_price_source"], "unavailable")
+
+    def test_override_cli_actions_expiry_and_portfolio_sqlite_immutability(self) -> None:
+        self._seed_db(complete=True)
+        db_before = self.db_path.read_bytes()
+        ov_path = self.runtime_dir / "intraday_position_overrides.json"
+        t_day1 = dt.datetime(2026, 12, 23, 10, 10, tzinfo=rph.SHANGHAI)
+
+        # 1) add + mock failing ma_refresher records gap without crashing
+        add_res = rph.manage_position_override(
+            action="add",
+            code="000001.SZ",
+            qty=500,
+            cost=12.5,
+            trade_date="2026-12-23",
+            overrides_path=ov_path,
+            now=t_day1,
+            ma_refresher=lambda code, d: {"status": "failed", "gap": f"duckdb_unavailable:{code}"},
+        )
+        self.assertEqual(add_res["thscode"], "000001.SZ")
+        self.assertEqual(add_res["count"], 1)
+        self.assertTrue(any("duckdb_unavailable" in g for g in add_res["gaps"]))
+        self.assertEqual(stat.S_IMODE(ov_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(ov_path.parent.stat().st_mode), 0o700)
+
+        # 2) update existing position & clear another
+        rph.manage_position_override(
+            action="update",
+            code="600519",
+            qty=200,
+            cost=96.0,
+            trade_date="2026-12-23",
+            overrides_path=ov_path,
+            now=t_day1,
+        )
+        rph.manage_position_override(
+            action="clear",
+            code="300750.SZ",
+            trade_date="2026-12-23",
+            overrides_path=ov_path,
+            now=t_day1,
+        )
+        listed = rph.manage_position_override(
+            action="list",
+            trade_date="2026-12-23",
+            overrides_path=ov_path,
+            now=t_day1,
+        )
+        self.assertEqual(listed["count"], 3)
+        self.assertFalse(listed["expired_ignored"])
+
+        # 3) View on same day reflects clear/add/update & marks override_applied=True
+        def mock_quotes(tx_symbols: list[str]) -> dict[str, dict[str, Any]]:
+            return {
+                "600519.SH": {"name": "样本龙头A", "cur": 100.0, "prev": 100.0, "open": 100.0, "high": 100.5, "low": 99.5, "pct": 0.0, "turn": 1.0},
+                "000001.SZ": {"name": "样本新增C", "cur": 13.0, "prev": 12.5, "open": 12.6, "high": 13.1, "low": 12.5, "pct": 4.0, "turn": 2.0},
+            }
+
+        view_day1 = rph.build_private_holdings_view(
+            db_path=self.db_path,
+            runtime_dir=self.runtime_dir,
+            overrides_path=ov_path,
+            quote_fetcher=mock_quotes,
+            now=t_day1,
+        )
+        by_code = {p["thscode"]: p for p in view_day1["positions"]}
+        self.assertNotIn("300750.SZ", by_code)
+        self.assertIn("000001.SZ", by_code)
+        self.assertTrue(by_code["000001.SZ"]["override_applied"])
+        self.assertEqual(by_code["000001.SZ"]["quantity"], 500)
+        self.assertEqual(by_code["000001.SZ"]["t1_cost"], 12.5)
+        self.assertTrue(by_code["600519.SH"]["override_applied"])
+        self.assertEqual(by_code["600519.SH"]["quantity"], 200)
+        self.assertEqual(by_code["600519.SH"]["t1_cost"], 96.0)
+
+        # 4) Next trading day: overrides auto-expire
+        listed_next = rph.manage_position_override(
+            action="list",
+            trade_date="2026-12-24",
+            overrides_path=ov_path,
+            now=dt.datetime(2026, 12, 24, 9, 40, tzinfo=rph.SHANGHAI),
+        )
+        self.assertEqual(listed_next["count"], 0)
+        self.assertTrue(listed_next["expired_ignored"])
+
+        # 5) portfolio.sqlite bytes remain bit-for-bit untouched
+        self.assertEqual(self.db_path.read_bytes(), db_before)
+
+    def test_ex_dividend_gap_marks_cost_unadjusted_and_suppresses_below_cost_alert(self) -> None:
+        self._seed_db(complete=True)
+
+        def mock_quotes(tx_symbols: list[str]) -> dict[str, dict[str, Any]]:
+            return {
+                # 600519 T-1 price=100, cost=95; ex-dividend 10-for-10 drops exchange prev to 50, cur=51
+                "600519.SH": {"name": "XR样本龙头A", "cur": 51.0, "prev": 50.0, "open": 50.5, "high": 51.5, "low": 50.0, "pct": 2.0, "turn": 1.2},
+                # 300750 normal day below cost (cost=52, prev=50, cur=49)
+                "300750.SZ": {"name": "样本成长B", "cur": 49.0, "prev": 50.0, "open": 50.0, "high": 50.2, "low": 48.8, "pct": -2.0, "turn": 2.1},
+            }
+
+        res = rph.build_private_holdings_view(
+            db_path=self.db_path,
+            runtime_dir=self.runtime_dir,
+            quote_fetcher=mock_quotes,
+            now=dt.datetime(2026, 12, 23, 10, 30, tzinfo=rph.SHANGHAI),
+        )
+        by_code = {p["thscode"]: p for p in res["positions"]}
+        self.assertTrue(by_code["600519.SH"]["cost_unadjusted_ex_dividend"])
+        self.assertTrue(by_code["600519.SH"]["flags"]["cost_unadjusted_ex_dividend"])
+        self.assertFalse(by_code["600519.SH"]["flags"]["below_cost_alert"])
+
+        self.assertFalse(by_code["300750.SZ"]["cost_unadjusted_ex_dividend"])
+        self.assertTrue(by_code["300750.SZ"]["flags"]["below_cost_alert"])
+
 
 if __name__ == "__main__":
     unittest.main()
