@@ -790,14 +790,14 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertNotEqual(ev_rep["payload"]["to_light"], "green")
         self.assertTrue(ev_rep["payload"]["not_official_green_light"])
 
-        # 3) All 4 fallback gates trigger hithink fallback: missing decliner, coverage<95, stale=True/"true", lag>180s, HTTP 503, future sampled_at
+        # 3) All 4 fallback gates trigger hithink fallback: missing decliner, coverage<95, stale=True/"true", lag>360s, HTTP 503, future sampled_at
         bad_payloads = [
             {"stale": False, "market_breadth": {"advancer_share_pct": 20.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": now.isoformat()}},
             {"stale": False, "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 90.0, "sampled_at": now.isoformat()}},
             {"stale": True, "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": now.isoformat()}},
             {"stale": "true", "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": now.isoformat()}},
             {"http_status": 503, "error_category": "warming", "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": now.isoformat()}},
-            {"stale": False, "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": (now - dt.timedelta(seconds=240)).isoformat()}},
+            {"stale": False, "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": (now - dt.timedelta(seconds=370)).isoformat()}},
             {"stale": False, "market_breadth": {"decliner_share_pct": 75.0, "median_daily_return_pct": -1.5, "coverage_pct": 99.0, "sampled_at": (now + dt.timedelta(seconds=120)).isoformat()}},
         ]
         for idx, bad in enumerate(bad_payloads):
@@ -814,6 +814,59 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertTrue(degraded)
             self.assertIsNotNone(reason)
             self.assertEqual(fallback_calls, fb_before + 1)
+
+    def test_heatmap_stale_age_threshold_360s_boundary(self) -> None:
+        now = dt.datetime(2026, 12, 25, 11, 15, tzinfo=SH)
+        fallback_calls = 0
+
+        def mock_fallback(_timeout: float) -> dict[str, Any]:
+            nonlocal fallback_calls
+            fallback_calls += 1
+            return {"decliner_share_pct": 55.0, "median_daily_return_pct": -0.3, "source": "hithink_market_snapshot"}
+
+        def make_payload(age_sec: int) -> dict[str, Any]:
+            return {
+                "stale": False,
+                "market_breadth": {
+                    "decliner_share_pct": 52.0,
+                    "median_daily_return_pct": -0.2,
+                    "coverage_pct": 99.5,
+                    "sampled_at": (now - dt.timedelta(seconds=age_sec)).isoformat(),
+                },
+            }
+
+        self.assertEqual(ris.HEATMAP_MAX_STALE_AGE_SEC, 360.0)
+
+        # age_sec = 290s (within :18975 5m refresh window) and exact 360s boundary MUST NOT degrade
+        for fresh_age in (290, 360):
+            breadth, degraded, reason = ris._fetch_intraday_market_breadth(
+                trade_date=self.trade_date,
+                now=now,
+                deadline=time.monotonic() + 5.0,
+                sector_heatmap_url=None,
+                heatmap_fetcher=lambda u, t, _a=fresh_age: make_payload(_a),
+                hithink_breadth_fetcher=mock_fallback,
+            )
+            self.assertIsNotNone(breadth, f"age={fresh_age}s should stay on heatmap")
+            assert breadth is not None
+            self.assertFalse(degraded)
+            self.assertIsNone(reason)
+            self.assertEqual(breadth["source"], "sector_heatmap_summary")
+            self.assertEqual(fallback_calls, 0)
+
+        # age_sec = 370s (> 360s) MUST degrade to hithink with dynamic sampled_at_lag_gt_360s reason
+        breadth_stale, degraded_stale, reason_stale = ris._fetch_intraday_market_breadth(
+            trade_date=self.trade_date,
+            now=now,
+            deadline=time.monotonic() + 5.0,
+            sector_heatmap_url=None,
+            heatmap_fetcher=lambda u, t: make_payload(370),
+            hithink_breadth_fetcher=mock_fallback,
+        )
+        self.assertIsNotNone(breadth_stale)
+        self.assertTrue(degraded_stale)
+        self.assertEqual(reason_stale, "sampled_at_lag_gt_360s(370.0)")
+        self.assertEqual(fallback_calls, 1)
 
     # ------------------------------------------------------------------ Event 3: Generic filter, theme, ledger, offline
     def test_event_3_generic_blocklist_theme_rules_red_flag_and_offline_daily_cap(self) -> None:
