@@ -1,5 +1,24 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): 盘中哨兵持仓行动卡片、减回撤防线、机会成本对照与 EGM 盲审加固（PR-1）
+
+- **需求**：为 `a-share-intraday-analysis` 盘中零 LLM 哨兵升级持仓行动卡片与减回撤规则（`profit_protection` / `-8%` 预警与 `-10%` 紧急深亏 / `portfolio_negative_alpha` 组合失血提醒）、在私域持仓视图补齐可选机会成本对照（`--with-opportunity-cost`），将常规日配额扩至 `8`（保留 `2.5%` 活跃轨回撤敏感度），并全量修复盲审发现的参考价位倒挂/零宽区间、隐私门禁漏字段、`render_position_action_card` 未接通、刚建仓微盈误报盈利保本及已清仓标的冷却残留问题。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`：
+    - 持仓事件 `position_defense` 补齐行动卡片结构化字段（市值、`weight_basis="holdings_mv_only"` 权重与 `>50%` 超重预警、浮盈亏、当日盈亏、同批 `sh000300` 零额外 RTT 相对 Alpha、`vs_ma10_pct`/`vs_ma20_pct`、纯规则 `reference_only` 防守位/反抽减仓区/破位失效位），以及减回撤规则（`profit_protection`、`-8%` 常规预警与 `-10%` 紧急升级 `deep_loss_alert`）与组合级 `portfolio_negative_alpha`（`-2pp` 180m 冷却与单日最多一次 `-3pp` 升级）；全部事件按严重度+亏损额排序保护配额并硬锁 `delivery_channel="local_chat_only"` 与 `allow_feishu=False`。
+    - 将 `DAILY_QUOTA_LIMIT` 扩至 `8`（保留 `DRAWDOWN_ALERT_THRESHOLD_PCT = 2.5`）；修复 `_compute_defense_levels()` 强制全局不变量 `invalidation_line < cur`、`invalidation_line <= defense_line <= cur` 与 `rebound_trim_zone` 严格高于 `cur`（无上锚返回 `None`，绝不输出 `[cur, cur]` 零宽区间或深亏倒挂价位）。
+    - `claim_event()`（含 CLI `claim`）为 `position_defense` 与 `portfolio_negative_alpha` 事件自动附加 `rendered_card`（由 `render_position_action_card()` 渲染，空价位展示 `--`），非持仓类事件保持向后兼容不附加。
+    - `profit_protection` 强制要求 `prior_profit_recorded is True`（仅采信当日/缓存内峰值 `position_peak_pnl_pct >= 2.5%` 或非当日加仓持仓昨收 `>= cost * 1.025`，并在条件中显式标注 `peak_pnl_scope: "intraday_cache_only"`），杜绝刚建仓微盈 `+0.3%` 回落误报。
+    - 新增 `clear_position_state()` 与 `run_precheck()` 自动清理机制，清仓后即时清理 `pos:<code>` 冷却键、`upgrade_cooldowns`、当日峰值缓存与未消费 `pending` 防守事件，防止同日重新建仓被旧冷却静默吞掉。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_feishu_deliver.py`：
+    - `PRIVATE_FIELDS` 补齐 `position_market_value`、`weight_pct`、`unrealized_pnl`、`unrealized_pnl_pct`、`day_pnl`、`portfolio_day_pct`、`portfolio_day_pnl`、`total_holdings_mv`、`defense_levels`、`top_draggers`；`CHINESE_PRIVATE_PHRASES` 补齐 `浮盈亏`、`持仓行动卡片`、`组合负 Alpha`、`组合当日加权`、`防守位`、`反抽减仓区`、`破位失效位`，确保哨兵载荷与渲染卡片均被飞书隐私门禁拦截且零公开盘面误杀。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_private_holdings.py`：
+    - 新增 `extract_hs300_pct()`、`compute_portfolio_day_performance()`、`build_opportunity_cost_summary()` 及 `--with-opportunity-cost` 选项（单批顺带 `sh000300` 零额外 RTT，过滤 `:18975` 一字封死板块并在异常/超时/HTTP 错误/`stale`/`warming` 下优雅降级为 `boards_status="unavailable"`）；`override --action clear` 联动调用 `clear_position_state()` 即时清理哨兵状态。
+  - 测试、文档与控制面：扩充 `tests/test_runtime_intraday_sentinel.py`、`tests/test_runtime_feishu_deliver.py`、`tests/test_runtime_private_holdings.py`，同步 `README.md` 与 `control-plane/{registry.json,skills.lock.json}`。
+- **验证**：已过 EGM 盲审（首轮拔刺 6 项 + `egm-zoom-out` / `egm-codebase-details` 双路复核拔刺 9 条，合计清零全部 P0/P1）；`/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests` 全量单测（129 项）、`tests/skill_harness`（66 项，含干净临时 `HOME` 下注册规划检查）、`registry validate`（0 错误）、`lock check`（0 差异）与 `profile resolve project/modeskills` 全绿。
+- **限制**：本次仅覆盖 PR-1（哨兵行动卡片与减回撤加固），不引入 `trade_lifecycle.jsonl` / `pre-trade-check` / `audit-week`（归 PR-2）；未修改本机运行态或宿主技能目录；测试全部使用合成数据与临时目录。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_intraday_sentinel,runtime_feishu_deliver,runtime_private_holdings}.py,tests/{test_runtime_intraday_sentinel,test_runtime_feishu_deliver,test_runtime_private_holdings}.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### fix(a-share-intraday-analysis): 对齐盘中哨兵 `:18975` 新鲜度阈值至 `360s` 并动态格式化滞后原因
 
 - **需求**：`sector-heatmap (:18975)` 按 5 分钟（`300s`）周期采集一轮（实测单轮采集耗时约 `17s`），而 `runtime_intraday_sentinel.py` 原硬编码 `HEATMAP_MAX_STALE_AGE_SEC = 180.0`，导致哨兵在刷新前 `3–5.2` 分钟窗口内连续误判 `sampled_at_lag_gt_180s` 并降级请求 `hithink-finance`。

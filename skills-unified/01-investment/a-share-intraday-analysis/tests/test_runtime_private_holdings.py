@@ -494,6 +494,112 @@ class RuntimePrivateHoldingsTest(unittest.TestCase):
         self.assertFalse(by_code["300750.SZ"]["cost_unadjusted_ex_dividend"])
         self.assertTrue(by_code["300750.SZ"]["flags"]["below_cost_alert"])
 
+    def test_opportunity_cost_summary_filters_sealed_boards_and_degrades_gracefully(self) -> None:
+        """Hard Red-Light #7: opportunity_cost_summary compares holdings vs HS300 vs top-3 non-sealed industries and degrades safely on :18975 failure."""
+        self._seed_db(complete=True)
+        seen_tx_symbols: list[list[str]] = []
+
+        def mock_quotes(tx_symbols: list[str]) -> dict[str, dict[str, Any]]:
+            seen_tx_symbols.append(list(tx_symbols))
+            return {
+                "600519.SH": {"name": "样本龙头A", "cur": 98.0, "prev": 100.0, "open": 99.5, "high": 100.0, "low": 97.5, "pct": -2.0, "turn": 1.5},
+                "300750.SZ": {"name": "样本成长B", "cur": 51.0, "prev": 50.0, "open": 50.2, "high": 51.2, "low": 50.0, "pct": 2.0, "turn": 2.0},
+                "000300.SH": {"name": "沪深300", "cur": 4040.0, "prev": 4000.0, "pct": 1.0},
+            }
+
+        def mock_boards_ok() -> dict[str, Any]:
+            return {
+                "stale": False,
+                "rows": [
+                    {"code": "881100.TI", "name": "一字封死概念", "change_pct": 9.98, "sealed_limit_up": True},
+                    {"code": "881101.TI", "name": "半导体", "change_pct": 4.2},
+                    {"code": "881102.TI", "name": "算力", "change_pct": 3.5},
+                    {"code": "881103.TI", "name": "机器人", "change_pct": 2.8},
+                    {"code": "881104.TI", "name": "电力", "change_pct": 1.1},
+                ],
+            }
+
+        # 1) Normal path with :18975 ok
+        res = rph.build_private_holdings_view(
+            db_path=self.db_path,
+            runtime_dir=self.runtime_dir,
+            with_opportunity_cost=True,
+            quote_fetcher=mock_quotes,
+            boards_fetcher=mock_boards_ok,
+            now=dt.datetime(2026, 12, 23, 10, 30, tzinfo=rph.SHANGHAI),
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertIn("sh000300", seen_tx_symbols[0])
+        opp = res["opportunity_cost_summary"]
+        self.assertEqual(opp["status"], "ok")
+        self.assertEqual(opp["weight_basis"], "holdings_mv_only")
+        # Prev MV: 600519=100*100=10000 (-2%), 300750=50*100=5000 (+2%) -> weighted = (-200+100)/15000 = -0.6667%
+        self.assertAlmostEqual(opp["portfolio_day_pct"], -0.6667, places=3)
+        self.assertAlmostEqual(opp["hs300_pct"], 1.0)
+        self.assertAlmostEqual(opp["alpha_vs_hs300_pp"], -1.6667, places=3)
+        self.assertEqual(opp["excluded_sealed_count"], 1)
+        self.assertEqual([b["name"] for b in opp["top_leading_industries"]], ["半导体", "算力", "机器人"])
+        self.assertIn("仅供机会成本对照，红灯/未脱红前禁追高", opp["disclaimer"])
+
+        # 2) :18975 unreachable/timeout -> graceful degradation with unavailable boards & gap (no exception!)
+        def mock_boards_timeout() -> dict[str, Any]:
+            raise TimeoutError("connection timed out to 127.0.0.1:18975")
+
+        res_deg = rph.build_private_holdings_view(
+            db_path=self.db_path,
+            runtime_dir=self.runtime_dir,
+            with_opportunity_cost=True,
+            quote_fetcher=mock_quotes,
+            boards_fetcher=mock_boards_timeout,
+            now=dt.datetime(2026, 12, 23, 10, 30, tzinfo=rph.SHANGHAI),
+        )
+        self.assertEqual(res_deg["status"], "ok")
+        opp_deg = res_deg["opportunity_cost_summary"]
+        self.assertEqual(opp_deg["status"], "partial")
+        self.assertEqual(opp_deg["boards_status"], "unavailable")
+        self.assertEqual(opp_deg["top_leading_industries"], [])
+        self.assertTrue(any("opportunity_cost_boards_unavailable" in g for g in opp_deg["gaps"]))
+        self.assertTrue(any("opportunity_cost_boards_unavailable" in g for g in res_deg["gaps"]))
+
+        # 2b) Stale / HTTP error / warming / prior-day observed_at :18975 payload degrades safely to boards_status=unavailable
+        for bad_label, bad_payload in (
+            ("stale_bool", {"stale": True, "rows": [{"code": "881101.TI", "name": "半导体", "change_pct": 4.2}]}),
+            ("http_503", {"http_status": 503, "rows": []}),
+            ("warming", {"stale": False, "collection_state": "warming", "rows": [{"code": "881101.TI", "name": "半导体", "change_pct": 4.2}]}),
+            ("prior_day_observed_at", {"stale": False, "observed_at": "2026-12-22T15:00:00+08:00", "rows": [{"code": "881101.TI", "name": "半导体", "change_pct": 4.2}]}),
+        ):
+            with self.subTest(bad_boards=bad_label):
+                res_bad = rph.build_private_holdings_view(
+                    db_path=self.db_path,
+                    runtime_dir=self.runtime_dir,
+                    with_opportunity_cost=True,
+                    quote_fetcher=mock_quotes,
+                    boards_fetcher=lambda _p=bad_payload: _p,
+                    now=dt.datetime(2026, 12, 23, 10, 30, tzinfo=rph.SHANGHAI),
+                )
+                self.assertEqual(res_bad["status"], "ok")
+                self.assertEqual(res_bad["opportunity_cost_summary"]["boards_status"], "unavailable")
+                self.assertEqual(res_bad["opportunity_cost_summary"]["top_leading_industries"], [])
+
+        # 3) Backward compatibility: default with_opportunity_cost=False omits key and does not fetch sh000300
+        seen_compat: list[list[str]] = []
+
+        def mock_quotes_compat(tx_symbols: list[str]) -> dict[str, dict[str, Any]]:
+            seen_compat.append(list(tx_symbols))
+            return {
+                "600519.SH": {"name": "样本龙头A", "cur": 98.0, "prev": 100.0, "pct": -2.0, "turn": 1.5},
+                "300750.SZ": {"name": "样本成长B", "cur": 51.0, "prev": 50.0, "pct": 2.0, "turn": 2.0},
+            }
+
+        res_compat = rph.build_private_holdings_view(
+            db_path=self.db_path,
+            runtime_dir=self.runtime_dir,
+            quote_fetcher=mock_quotes_compat,
+            now=dt.datetime(2026, 12, 23, 10, 30, tzinfo=rph.SHANGHAI),
+        )
+        self.assertNotIn("opportunity_cost_summary", res_compat)
+        self.assertEqual(seen_compat[0], ["sh600519", "sz300750"])
+
 
 if __name__ == "__main__":
     unittest.main()

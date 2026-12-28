@@ -212,6 +212,68 @@ class RuntimeFeishuDeliverTest(unittest.TestCase):
         )
         self.assertEqual(res["status"], "dry_run")
 
+    def test_p0_2_action_card_private_fields_and_chinese_phrases_blocked(self) -> None:
+        """P0-2 regression: scan_privacy MUST block all action-card structured keys and Chinese phrases."""
+        new_fields = (
+            "position_market_value",
+            "weight_pct",
+            "unrealized_pnl",
+            "unrealized_pnl_pct",
+            "day_pnl",
+            "portfolio_day_pct",
+            "portfolio_day_pnl",
+            "total_holdings_mv",
+            "defense_levels",
+            "top_draggers",
+        )
+        for field in new_fields:
+            with self.subTest(private_field=field):
+                snap = _sample_public_snapshot()
+                snap[field] = 123.45
+                hits = rfd.scan_privacy(snap)
+                self.assertIn(f"private-key:{field}", hits)
+
+        new_phrases = (
+            "浮盈亏",
+            "持仓行动卡片",
+            "组合负 Alpha",
+            "组合当日加权",
+            "防守位",
+            "反抽减仓区",
+            "破位失效位",
+        )
+        for phrase in new_phrases:
+            with self.subTest(private_phrase=phrase):
+                snap = _sample_public_snapshot()
+                snap["gaps"] = [f"泄漏测试 {phrase} 12.34"]
+                hits = rfd.scan_privacy(snap)
+                self.assertIn(f"private-phrase:{phrase}", hits)
+                res = rfd.deliver_public_snapshot(
+                    snap,
+                    chat_id="oc_synthetic_chat_0000000000000001",
+                    receipt_dir=self.receipt_dir,
+                    dry_run=True,
+                )
+                self.assertEqual(res["status"], "failed")
+                self.assertEqual(res["reason"], "privacy-refused")
+
+        # Inline English action-card field tokens embedded inside text MUST also be blocked!
+        for inline_tok in (
+            "position_market_value=50000",
+            "unrealized_pnl=-8500",
+            "unrealized_pnl_pct=-8.5",
+            "day_pnl=-2100",
+            "portfolio_day_pct=-2.5",
+            "portfolio_day_pnl=-5000",
+            "total_holdings_mv=120000",
+            "defense_levels={}",
+            "top_draggers=[]",
+        ):
+            with self.subTest(inline_token=inline_tok):
+                snap = _sample_public_snapshot()
+                snap["gaps"] = [f"debug leak {inline_tok}"]
+                self.assertTrue(rfd.scan_privacy(snap))
+
 
 if __name__ == "__main__":
     unittest.main()
