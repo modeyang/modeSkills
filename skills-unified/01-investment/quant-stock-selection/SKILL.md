@@ -16,6 +16,7 @@ description: "可复用A股量化选股管线：固定股票池与时间锚，�
 - 板块相对强度/龙头筛选：[`references/sector-relative-strength-v1.md`](references/sector-relative-strength-v1.md)
 - 康希诺式先脉冲后回收策略：[`references/post-pulse-recovery-v1.md`](references/post-pulse-recovery-v1.md)
 - 康希诺式短期单波加速策略：[`references/single-wave-acceleration-v1.md`](references/single-wave-acceleration-v1.md)
+- 右侧多头并进（纯 K 线初筛）：[`references/right-side-bull-alignment-v1.md`](references/right-side-bull-alignment-v1.md)
 - 基本面、板块和消息复核：[`references/research-overlay.md`](references/research-overlay.md)
 - 数据质量、回测和失效规则：[`references/verification.md`](references/verification.md)
 - 扫描/评估脚本：[`scripts/quant_pattern_scan.py`](scripts/quant_pattern_scan.py)、[`scripts/kangxinuo_prebreak.py`](scripts/kangxinuo_prebreak.py)、[`scripts/single_wave_acceleration.py`](scripts/single_wave_acceleration.py)，以及突破回踩、MA20回踩、板块相对强度三个右侧评估器；板块面板由 [`scripts/build_sector_panel.py`](scripts/build_sector_panel.py) 组装，入口见对应参考文档。
