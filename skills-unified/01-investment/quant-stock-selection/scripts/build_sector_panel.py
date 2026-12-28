@@ -5,22 +5,36 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import contextlib
 import csv
 import datetime as dt
-import errno
-import fcntl
 import json
 import math
 import os
-import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 from zoneinfo import ZoneInfo
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _duckdb_lock import (
+    DUCKDB_LOCK_BASE_BACKOFF,
+    DUCKDB_LOCK_MAX_RETRIES,
+    DUCKDB_LOCK_PATH,
+    DUCKDB_SUBCOMMANDS,
+    ENV_DUCKDB_LOCK_PATH,
+    QFQ_CHECK_CMD,
+    QFQ_SYNC_CMD,
+    REMOTE_CMD_TIMEOUT,
+    duckdb_file_lock as _duckdb_file_lock,
+    is_transient_lock_error as _is_transient_lock_error,
+    needs_duckdb_lock as _needs_duckdb_lock,
+    resolve_duckdb_lock_path as _resolve_duckdb_lock_path,
+    run_hithink_cmd,
+)
 
 SH = ZoneInfo("Asia/Shanghai")
 BENCHMARK = "883957.TI"  # 同花顺全A(沪深京)
@@ -29,169 +43,20 @@ MEMBERS_TTL_DAYS = 7
 INDUSTRY_PREFIX = "881"
 MA20_SCOPE = "ths_industry_l2_90"
 MARKET_CLOSE = dt.time(15, 0)
-DUCKDB_LOCK_PATH = Path.home() / ".cache" / "hithink-finance-db.lock"
-ENV_DUCKDB_LOCK_PATH = "HITHINK_DUCKDB_LOCK_PATH"
-DUCKDB_SUBCOMMANDS = frozenset({"db", "data"})
-_OPTIONS_WITH_VALUE = frozenset({"--format", "--config", "--output", "--env", "--profile", "-c", "-o"})
-DUCKDB_LOCK_MAX_RETRIES = 3
-DUCKDB_LOCK_BASE_BACKOFF = 0.2
 DUCKDB_CMD_TIMEOUT = 60.0
-REMOTE_CMD_TIMEOUT = 30.0
-_DUCKDB_THREAD_LOCKS_GUARD = threading.Lock()
-_DUCKDB_THREAD_LOCKS: dict[str, threading.Lock] = {}
-_DUCKDB_THREAD_LOCAL = threading.local()
-QFQ_SYNC_CMD = "hithink-finance data sync --format json"
-QFQ_CHECK_CMD = (
-    'hithink-finance db query --sql "SELECT MAX(date) AS latest_date, COUNT(*) AS rows FROM v_daily_qfq" --format json'
-)
 
 
 def _now() -> dt.datetime:
     return dt.datetime.now(SH)
 
 
-def _needs_duckdb_lock(args: tuple[str, ...]) -> bool:
-    skip_next = False
-    for tok in args:
-        stripped = str(tok).strip()
-        if not stripped:
-            continue
-        if skip_next:
-            skip_next = False
-            continue
-        if stripped.startswith("-"):
-            if "=" not in stripped and stripped in _OPTIONS_WITH_VALUE:
-                skip_next = True
-            continue
-        return stripped.lower() in DUCKDB_SUBCOMMANDS
-    return False
-
-
-def _resolve_duckdb_lock_path() -> Path:
-    env_val = os.environ.get(ENV_DUCKDB_LOCK_PATH)
-    if env_val and env_val.strip():
-        return Path(env_val.strip()).expanduser().resolve()
-    return DUCKDB_LOCK_PATH
-
-
-@contextlib.contextmanager
-def _duckdb_file_lock(
-    lock_path: Path | None = None,
-    *,
-    max_retries: int = DUCKDB_LOCK_MAX_RETRIES,
-    base_backoff: float = DUCKDB_LOCK_BASE_BACKOFF,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> Iterator[Path]:
-    resolved = (lock_path or _resolve_duckdb_lock_path()).expanduser().resolve()
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    key = str(resolved)
-    held: dict[str, int] | None = getattr(_DUCKDB_THREAD_LOCAL, "held", None)
-    if held is None:
-        held = {}
-        _DUCKDB_THREAD_LOCAL.held = held
-    if held.get(key, 0) > 0:
-        held[key] += 1
-        try:
-            yield resolved
-        finally:
-            held[key] -= 1
-        return
-    with _DUCKDB_THREAD_LOCKS_GUARD:
-        tlock = _DUCKDB_THREAD_LOCKS.get(key)
-        if tlock is None:
-            tlock = threading.Lock()
-            _DUCKDB_THREAD_LOCKS[key] = tlock
-    tlock.acquire()
-    fd: int | None = None
-    locked = False
-    try:
-        fd = os.open(resolved, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-        except OSError:
-            pass
-        attempts = max(int(max_retries), 0) + 1
-        last_exc: OSError | None = None
-        for attempt in range(attempts):
-            try:
-                flags = fcntl.LOCK_EX if attempt == attempts - 1 else (fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd, flags)
-                locked = True
-                break
-            except OSError as exc:
-                last_exc = exc
-                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR, errno.EWOULDBLOCK):
-                    raise
-                if attempt + 1 < attempts:
-                    sleep_fn(base_backoff * (2 ** attempt))
-        if not locked:
-            raise RuntimeError(f"failed to acquire DuckDB lock {resolved}: {last_exc}") from last_exc
-        held[key] = 1
-        try:
-            yield resolved
-        finally:
-            held.pop(key, None)
-    finally:
-        if fd is not None:
-            if locked:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-            os.close(fd)
-        tlock.release()
-
-
-def _is_transient_lock_error(text: str) -> bool:
-    lower = text.lower()
-    return (
-        "conflicting lock" in lower
-        or "could not set lock" in lower
-        or "database is locked" in lower
-        or ("duckdb" in lower and "lock" in lower)
-    )
-
-
 def _run_hithink(*args: str) -> dict[str, Any]:
-    source = 'set -a; . "$HOME/.config/openclaw/env" || exit 3; set +a; exec hithink-finance "$@"'
-    use_lock = _needs_duckdb_lock(args)
-    cmd_timeout = DUCKDB_CMD_TIMEOUT if use_lock else REMOTE_CMD_TIMEOUT
-
-    def _exec() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", "-c", source, "hithink-finance", *args, "--format", "json"],
-            capture_output=True,
-            text=True,
-            timeout=cmd_timeout,
-            check=False,
-        )
-
-    if use_lock:
-        attempts = DUCKDB_LOCK_MAX_RETRIES + 1
-        proc: subprocess.CompletedProcess[str] | None = None
-        for attempt in range(attempts):
-            with _duckdb_file_lock():
-                proc = _exec()
-            if proc.returncode == 0:
-                break
-            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-            if attempt + 1 < attempts and _is_transient_lock_error(combined):
-                time.sleep(DUCKDB_LOCK_BASE_BACKOFF * (2 ** attempt))
-                continue
-            break
-        assert proc is not None
-    else:
-        proc = _exec()
-
-    if proc.returncode:
-        raise RuntimeError(f"hithink-finance {' '.join(args[:2])} failed (exit {proc.returncode})")
-    try:
-        result = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"hithink-finance {' '.join(args[:2])} returned invalid JSON") from exc
-    if not isinstance(result, dict) or not result.get("ok"):
-        raise RuntimeError(f"hithink-finance {' '.join(args[:2])} returned an error")
-    return result
+    return run_hithink_cmd(
+        *args,
+        require_env_file=True,
+        duckdb_timeout=DUCKDB_CMD_TIMEOUT,
+        remote_timeout=REMOTE_CMD_TIMEOUT,
+    )
 
 
 def _write_cache(path: Path, value: dict[str, Any]) -> None:

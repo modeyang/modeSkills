@@ -1,0 +1,115 @@
+# `right-side-bull-alignment-v1`：右侧多头并进（纯 K 线初筛）
+
+## 定位
+
+独立的纯前复权日线 K 线右侧初筛策略：识别处于**短中期均线多头排列、趋势斜率向上、重心持续抬高且近 5 日存在放量推升**的标的。它只产出单股技术初筛信号与分档标注，**不强绑市值、板块或基本面，不生成买卖指令**。
+
+> **重要研究边界警告**：本策略全部阈值均为可解释的**研究启发式**，**尚未经过样本外正期望回测、交易成本/滑点检验与参数敏感性验证**；历史锚定案例存在天然的**后视偏差（hindsight bias）**与本地库**幸存者偏差（`v_daily_qfq` 不含历史退市股）**。严禁将分数或命中标签解释为上涨概率或交易指令，入选标的必须经 `research-overlay.md` 与风控门禁二次核验。
+
+## 输入与输出
+
+实现：[`scripts/right_side_bull_alignment.py`](../scripts/right_side_bull_alignment.py)（共享 DuckDB 文件锁底座：[`scripts/_duckdb_lock.py`](../scripts/_duckdb_lock.py)）
+
+```python
+evaluate(payload: dict) -> dict
+```
+
+### 单股序列输入
+
+遵循 `references/selection-contract.md` 共享契约的单股 JSON：`{as_of, code, name, adjust, bars}`。
+
+- `adjust` 必须显式声明为 `"forward"`（前复权），拒收未声明或非前复权口径以防均线与高低点失真；
+- 若显式传入 `data_cutoff`，必须为 `YYYY-MM-DD` 且不得早于 `as_of`（否则返回 `invalid_input`）；缺省等于 `as_of`；
+- 每根 K 线必须含 `{date, open, high, low, close, volume}`，`amount`（成交额，元）可选且不参与单股核心判定（若显式传入非 `null`，则必须为非负有限数值）；
+- `bars` 必须按 `YYYY-MM-DD` 严格递增且无重复；晚于 `as_of` 的未来 K 线会被严格剔除（防前视）并计入 `coverage.future_bars_excluded`；
+- `as_of` 当日必须存在有效 K 线，禁止用更早日期冒充 T 日；
+- 至少需要 **40 根**有效日线（`date <= as_of`）。
+
+### 输出与状态枚举
+
+单股 `evaluate(payload)` 严格零外部 I/O，返回标准 `StrategyReport`（顶层保留契约通用字段 `status`、`candidates`、`coverage`、`limitations`、`provenance`、`uncertainties`、`conditions`、`metrics`、`score`/`technical_score`、`strict_match`、`near_match`、`invalidation`；所有策略专有分档与诊断特征均统一收敛在 `metrics` 内）。批量模式返回独立 `"report_type": "BatchScanReport"`。
+
+| 状态 (`status`) | 含义 |
+|---|---|
+| `eligible` | 全部 6 项核心条件满足（`technical_score == 100`），写入 `candidates` |
+| `no_match` | 数据充分且无昨日多头突发破位，但至少一项核心条件未通过（或经 CLI 外层 `--max-ma5-bias` 后置过滤） |
+| `invalidated` | 前一交易日（T-1）仍处于有效短中期多头结构，但 T 日出现收盘跌破 `MA20`、跌破前 10 日低点 `L10_prev` 或放巨量长阴跌破 `MA10` 的结构性破坏 |
+| `insufficient_data` | 有效 K 线不足 40 根、缺少 `as_of` 当日 K 线、存在缺失 OHLCV、近 5 日对应前 20 日均量全为 0，或批量扫描无可评估标的 |
+| `invalid_input` | JSON 结构非法、缺少 `code`/`name`/`as_of`、`data_cutoff < as_of`、`adjust != "forward"`、日期乱序/重复、OHLC 逻辑异常或非法的非空 `amount` |
+
+## 阈值表与可复算规则
+
+令 `T` 为 `as_of` 所在索引（`len(bars) - 1`，且 `len(bars) >= 40`），`MA_N(i)` 为截至索引 `i` 的简单收盘均线。
+
+### 1. 核心条件（All Required，满分 100）
+
+| 条件键 | 定义与阈值 | 权重 | 设计依据 |
+|---|---|---:|---|
+| `short_mid_bull_alignment` | `C_T > MA5_T > MA10_T > MA20_T > MA30_T` | 25 | 确认短中期多头顺排；**不强卡 MA60**，避免漏掉底部刚拐头的早期右侧标的（MA60 作为参考字段单独输出） |
+| `ma20_slope_up` | `MA20_T > MA20_(T-5)` | 15 | 确认中期生命线处于上行斜率，而非横向走平或下行反抽 |
+| `ma10_slope_up` | `MA10_T > MA10_(T-3)` | 10 | 过滤短期均线已走平/拐头的滞涨或高位钝化边界（如短线冲高回落后的 MA10 回弯） |
+| `close_above_ma20_10d` | 近 10 个交易日（含 T）至少 **8 天**满足 `close[i] >= MA20[i]` | 20 | 要求趋势具备持续守位能力，排除单日脉冲站上 MA20 的假突破 |
+| `higher_10d_low` | `L10_curr > L10_prev`，其中 `L10_curr = min(low[T-9..T])`，`L10_prev = min(low[T-19..T-10])` | 15 | 确认价格结构重心抬高，排除箱体震荡或创新低后的弱反抽 |
+| `volume_thrust_5d` | 近 5 个交易日（含 T）至少 **1 天**满足 `volume[i] >= 1.50 × mean(volume[i-20..i-1])` | 15 | 排除无量阴涨；严格使用 `i-20..i-1` 窗口避免当日放量自包含稀释基线 |
+
+> `technical_score` 仅为 6 项核心条件的权重加总（0–100），反映条件覆盖度，**绝非预测概率**。
+
+### 2. 防高潮分档与参考特征（全部位于 `metrics`，默认不静默丢弃主池）
+
+| `metrics` 字段 | 计算与分档 | 默认行为与依据 |
+|---|---|---|
+| `ma5_bias_pct` | `(C_T / MA5_T - 1) × 100` | 衡量收盘相对 5 日短期持仓成本的偏离度 |
+| `strict_non_chasing` | `ma5_bias_pct <= 8.0` | 默认阈值 **8.0%**（研究启发式：偏离 5 日线超 8% 时短线追高盈亏比显著收窄）；**默认仅打标签不硬剔除主池**，需要硬过滤时显式传 `--max-ma5-bias <pct>`（作为 CLI/批量后置过滤层执行，不改变核心 `evaluate(payload)` 契约） |
+| `ret_20d_pct` / `stage_tag` | `(C_T / C_(T-20) - 1) × 100`：`<= 35%` 为 `early_stage`，`> 35%` 为 `accelerating` | 区分趋势初起/中继段与已大幅拉升的加速段，便于研究复核排优先级 |
+| `ma60_status` / `ma60_aligned_info` | 不足 60 根为 `insufficient_history`；`C<=MA60` 为 `below_ma60`；`short_mid_bull_alignment` 成立且 `MA30>MA60` 且 5 日斜率向上为 `full_bull_rising`（与 `full_ma60_aligned=true` 等价）；短中期未顺排但 `C>MA60`、`MA30>MA60` 且 `MA60` 上行为 `above_rising_ma60`；60–64 根且 `C>MA60`、`MA30>MA60`（无 5 日前 MA60）为 `aligned_slope_unknown`；其余 `C>MA60` 为 `reclaimed_turning` | 保留长期均线背景而不漏杀底部刚拐头标的，避免 `ma60_status` 与 `full_ma60_aligned` 语义冲突 |
+| `dist_to_prior_20d_high_pct` | `(C_T / max(high[T-20..T-1]) - 1) × 100` | 衡量当前收盘距前 20 日高点的突破/临近距离 |
+| `up_candles_10d` | 近 10 日（含 T）`close > open` 的真阳线天数 | 辅助观察近期多头推动一致性 |
+| `pos20` | `(C_T - min(low[T-19..T])) / (max(high[T-19..T]) - min(low[T-19..T]))`（区间为 0 时返回 `null`） | 衡量 T 日收盘在近 20 日价格区间中的相对强弱位置 |
+
+## 失效条件
+
+1. **评估日结构破位（产出 `status = "invalidated"`）**：若前一交易日（`T-1`）仍处于有效短中期多头排列且 `MA20_(T-1) > MA20_(T-6)`，但信号日 `T` 出现以下任一情形：
+   - 收盘跌破 `MA20_T`；
+   - 收盘跌破前 10 日低点 `L10_prev`；
+   - 放巨量长阴破坏（阴线、单日跌幅 `<= -5.0%`、相对前 20 日均量 `>= 2.0×` 且收盘跌破 `MA10_T`）。
+2. **信号生成后的跟踪失效（写入 `invalidation.rules`，不回看未来数据）**：
+   - 后续收盘跌破 `MA20` 或连续两日收盘低于各自 `MA20`；
+   - 后续收盘跌破 `L10_curr`；
+   - `MA5` 下穿 `MA10` 且 `MA10` 拐头向下，或出现放巨量长阴破坏均线结构。
+
+## 批量扫描与 DuckDB 只读约定
+
+脚本可选支持 `--as-of YYYY-MM-DD` 批量扫描本地 DuckDB `v_daily_qfq`，返回 `BatchScanReport`：
+
+- 经共享 [`scripts/_duckdb_lock.py`](../scripts/_duckdb_lock.py) 通过 `~/.cache/hithink-finance-db.lock`（支持 `HITHINK_DUCKDB_LOCK_PATH` 覆盖）串行只读调用 `hithink-finance db query` / `db export`，严禁写库；
+- 扫描前强制校验 `v_daily_qfq` 存在 `as_of` 当日数据，缺失时 fail-closed 并提示 `hithink-finance data sync --format json`；
+- SQL 仅过滤日期窗口（140 个自然日、`date <= as_of`）与可选 `--codes`，**不在 SQL/CSV 层静默丢弃坏或缺失 OHLCV 行**，统一交由 `evaluate()` fail-closed 校验，保证批量与单股口径 100% 一致；
+- 可选过滤器 `--exclude-st`、`--max-ma5-bias`、`--min-turnover-yuan` **默认全部关闭**，保持纯 K 线默认行为；
+  - 开启 `--exclude-st` 时，简称取自当前态 `v_symbol`（失败记入 `uncertainties`）及本地缓存，**用于历史 `--as-of` 复盘存在 Point-in-Time 前视偏差**，无简称标的不会静默假装已排除 ST（记入 `st_unverified_missing_name_count` 与 `uncertainties`）；
+  - 开启 `--min-turnover-yuan` 时，仅对存在 `as_of` 当日 K 线的标的执行成交额过滤，停牌/缺当日 K 线标的仍交由 `evaluate()` 归入 `insufficient_data`；
+- 批量命中候选的确定性排序规则：`strict_non_chasing`（优先 `true`）→ `stage_tag`（`early_stage` 优先于 `accelerating`）→ `ma5_bias_pct` 升序 → `max_vol_ratio_5d` 降序 → `code` 升序。
+
+## 用法示例
+
+```bash
+# 1. 内置合成样本自检
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py --self-test
+
+# 2. 单股 JSON 评估（纯标准库，零网络）
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --input one-stock.json
+
+# 3. 单股评估并施加 8% 5日乖离防高潮后置过滤
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --input one-stock.json --max-ma5-bias 8.0
+
+# 4. 本地 DuckDB v_daily_qfq 全市场纯 K 线初筛（串行只读）
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --as-of 2026-12-25
+
+# 5. 指定标的集合复核或叠加可选过滤参数
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --as-of 2026-12-25 \
+  --codes 600000.SH,000001.SZ \
+  --exclude-st --min-turnover-yuan 50000000
+```
