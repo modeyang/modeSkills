@@ -26,6 +26,16 @@
 		<string>@DATA_DIR@/finagent_research_workflow.db</string>
 		<key>FINAGENT_REPORT_DIR</key>
 		<string>@DATA_DIR@/reports</string>
+		<key>FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL</key>
+		<string>true</string>
+		<key>FINAGENT_AUTHOR_BACKFILL_LIST</key>
+		<string>livermoerR,cnfinancewatch,Deelu179242,tiany221</string>
+		<key>FINAGENT_AUTHOR_BACKFILL_MAX_AUTHORS</key>
+		<string>2</string>
+		<key>FINAGENT_AUTHOR_BACKFILL_PER_AUTHOR_LIMIT</key>
+		<string>50</string>
+		<key>FINAGENT_AUTHOR_BACKFILL_COOLDOWN_SEC</key>
+		<string>3600</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

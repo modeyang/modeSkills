@@ -1,5 +1,16 @@
 ## Unreleased
 
+### feat(finagent-monitor): v3-ingest 非交易时段重点博主白名单 x-authors 兜底回补
+
+- **需求**：给 `v3-ingest` 补开重点博主（含 `@livermoerR`）非交易时段 `x-authors` 兜底回补，且严格避开 A 股交易时段与汇报高峰，防止全量放开作者同步、长文深取或异常拖挂主采集。
+- **实现**：
+  - 新增 `scripts/ops/finagent-offhours-author-backfill.py`：独立开关 `FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL`（默认 `false`）与白名单 `FINAGENT_AUTHOR_BACKFILL_LIST`；按 `Asia/Shanghai` 对齐 PR #223 禁止工作日 `09:00–15:30`（覆盖 `09:15–11:35` / `12:55–15:05`），避让 `07:20–07:40` 与 `19:50–20:10` 汇报高峰；持久化游标每轮最多轮转 `FINAGENT_AUTHOR_BACKFILL_MAX_AUTHORS`（默认 2）位、每位最多 `FINAGENT_AUTHOR_BACKFILL_PER_AUTHOR_LIMIT`（默认 50）条；`fcntl.flock` 单进程锁、冷却 ≥3600s、单博主串行超时（默认 180s）、连续失败熔断（默认 3 次 / 6 小时）；输出 `AUTHOR_BACKFILL_SKIP/DONE` 含 skipped_reason、扫描数、新增/去重跳过/失败数与耗时；失败不影响主退出码。
+  - `scripts/ops/finagent-monitor-v3-ingest-only.sh` 主列表采集成功后以 `|| true` 调用上述回补；主采集继续硬关 `FINAGENT_ENABLE_AUTHOR_SYNC=false` 与 `FINAGENT_ENABLE_LONGFORM=false`，回补子进程强制 `FINAGENT_X_CROSS_CHANNEL_DEDUP=true`、关闭链接抓取/OCR/长文并复用既有 `source_post_id` 幂等去重；`kaze` 后端安全跳过 `unsupported_backend`。
+  - 更新 `references/com.nexalpha.finagent-monitor-v3-ingest.plist` 模板（含 `livermoerR` 白名单示例与上限配置）、`README.md`、`SKILL.md`、`AGENTS.md`、`scripts/v3/README.md`、`references/配置说明.md`，并新增离线测试 `scripts/v3/tests/test_offhours_author_backfill.py`。
+- **验证**：`/opt/homebrew/bin/python3.11` 下通过 `finagent-monitor/scripts/v3/tests`（173 项）、`dashboard/tests`（54 项）、`tests`（8 项）；`python3`（PyYAML）通过 `scripts/tests`（55 项，含 2 项既有跳过；`python3.11` 无 PyYAML 时对应 4 项环境失败）；`bash -n`、`py_compile`、`plutil -lint` 通过；隔离 `HOME` 下 `deploy_skills.py` dry-run、`registry validate`（0 错误）、`lock check`（0 差异）、`profile resolve project/modeskills` 与 `tests/skill_harness`（66 项）全绿。GitHub Actions CI 与 mergeable 状态见 PR。
+- **限制**：默认关闭，需宿主显式配置开关与白名单后生效；长文深取保持关闭；不修改宿主 `~/.finagent` 或 launchd。
+- **交付**：`skills-unified/01-investment/finagent-monitor/{scripts/ops/{finagent-offhours-author-backfill.py,finagent-monitor-v3-ingest-only.sh},scripts/v3/tests/test_offhours_author_backfill.py,references/com.nexalpha.finagent-monitor-v3-ingest.plist,README.md,SKILL.md,AGENTS.md,scripts/v3/README.md,references/配置说明.md}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 交易生命周期闭环、冷静期派生、显式买入闸门与周审三指标（PR-2）
 
 - **需求**：在 PR-1 哨兵行动卡片基础上落地本地唯一交易生命周期账本（`trade_lifecycle.jsonl`），覆盖开仓契约、3 交易日冷静期派生、下单前显式人工闸门、周五 3 指标审计（含 4 项 EGM 口径修正）、哨兵只读附带提示与隐私闸门收窄同步。

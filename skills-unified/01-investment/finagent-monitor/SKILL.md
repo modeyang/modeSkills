@@ -132,6 +132,13 @@ python3 scripts/finagent-monitor-v3.py --sources bird --mode premarket|intraday|
 | `FINAGENT_AUTHOR_SYNC_LIMIT` | 每轮从已观测博主池选取的账号数 | `30` |
 | `FINAGENT_X_TIMELINE` | `following\|for-you\|off` | `following` |
 | `FINAGENT_ENABLE_LONGFORM` | 小作文深取 | true |
+| `FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL` | v3-ingest 非交易时段白名单 `x-authors` 兜底回补开关 | `false` |
+| `FINAGENT_AUTHOR_BACKFILL_LIST` | 兜底回补白名单 CSV（如 `livermoerR,cnfinancewatch`） | 空（安全跳过） |
+| `FINAGENT_AUTHOR_BACKFILL_MAX_AUTHORS` | 每轮最多回补博主数（游标轮转） | `2` |
+| `FINAGENT_AUTHOR_BACKFILL_PER_AUTHOR_LIMIT` | 每位博主每轮最多抓取条数 | `50` |
+| `FINAGENT_AUTHOR_BACKFILL_COOLDOWN_SEC` | 两次回补最小间隔（下限 3600s） | `3600` |
+| `FINAGENT_AUTHOR_BACKFILL_TIMEOUT_SEC` | 单博主子进程超时 | `180` |
+| `FINAGENT_AUTHOR_BACKFILL_CIRCUIT_THRESHOLD` / `_CIRCUIT_COOLDOWN_SEC` | 连续失败熔断阈值与熔断时长 | `3` / `21600` |
 | `FINAGENT_LONGFORM_MAX_PER_RUN` | 每轮深取上限 | 调度默认 `15` |
 | `FINAGENT_OCR_LANGS` | Tesseract OCR 语言 | `chi_sim+eng` |
 | `FINAGENT_TWITTERCLI_BIN` | twitter-cli 二进制路径；缺失时明确报错并降级 bird | `$HOME/.local/bin/twitter` |
@@ -184,6 +191,8 @@ FINAGENT_X_AUTHOR_LIMIT=300 \
 FINAGENT_X_AUTHOR_SYNC_MAX_PAGES=6 \
 bash scripts/finagent-monitor-v3-scheduler.sh intraday
 ```
+
+`v3-ingest` 入口另有独立的非交易时段白名单回补：设置 `FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL=true` 与 `FINAGENT_AUTHOR_BACKFILL_LIST=livermoerR,...` 后，在主列表采集成功且处于非交易/非汇报高峰时段时逐博主串行调用 `x-authors`（默认每轮 2 位、每位最近 50 条、轮转游标持久化、冷却 3600s、单进程锁、连续 3 次失败熔断 6 小时）。跳过原因记录为 `trading_hours` / `report_peak` / `cooldown` / `lock_busy` / `empty_allowlist` / `circuit_open` / `unsupported_backend`，回补失败不改变主采集退出码，长文深取仍保持关闭。
 
 该机制不能恢复超过回补窗口、已删除或 X 接口本身未返回的推文；这类情况需显式扩大窗口后重跑。
 当前 X 客户端没有 List-members 读取能力，轮转池是本地已观测的 List 博主，不会自动发现刚加入
