@@ -54,6 +54,17 @@ Tune `FINAGENT_X_AUTHOR_SYNC_LOOKBACK_HOURS`, `FINAGENT_X_AUTHOR_LIMIT`,
 for a longer outage window. Per-author success/failure state is stored in
 `author_timeline_sync_state`.
 
+The ingest-only launcher (`scripts/ops/finagent-monitor-v3-ingest-only.sh`) keeps
+author sync and longform disabled for its main list pass, but can run a bounded
+whitelisted off-hours `x-authors` backfill after a successful list ingest when
+`FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL=true` and
+`FINAGENT_AUTHOR_BACKFILL_LIST` is set. It skips Asia/Shanghai weekday trading
+windows `09:00-15:30` (covering `09:15-11:35` / `12:55-15:05`) and report peaks around `07:30` / `20:00`,
+rotates at most `FINAGENT_AUTHOR_BACKFILL_MAX_AUTHORS` (default 2) authors per
+run, enforces a persisted `>=3600s` cooldown, a non-blocking process lock, and a
+consecutive-failure circuit breaker; failures never change the main ingest exit
+code and `kaze` skips this path. See `README.md` for log fields.
+
 Ad-hoc X fetch (agent):
 
 ```bash

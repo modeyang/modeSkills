@@ -4,7 +4,9 @@
 # 用途：只抓取信号入库，不生成报告，适合高频采集
 # 调度：配合 launchd StartInterval=900（15分钟）；
 #       交易时段（工作日北京时间 09:00-15:30）每轮放行，
-#       非交易时段距上次成功 <25 分钟时跳过（维持 ~30 分钟节奏）
+#       非交易时段距上次成功 <25 分钟时跳过（维持 ~30 分钟节奏）；
+#       主列表采集成功后，可按独立开关在非交易/非汇报高峰时段
+#       对白名单重点博主执行 x-authors 兜底回补（失败不影响主退出码）
 # ============================================================
 set -euo pipefail
 
@@ -107,6 +109,7 @@ try:
         rows = conn.execute(
             "SELECT ended_at FROM ingestion_runs "
             "WHERE status = 'success' AND ended_at IS NOT NULL AND ended_at != '' "
+            "AND source NOT LIKE 'x-authors%' "
             "ORDER BY id DESC LIMIT 20"
         ).fetchall()
     finally:
@@ -144,6 +147,13 @@ print(
 PY
 }
 
+_run_author_backfill() {
+  local gate_py
+  gate_py="$(_resolve_gate_python)"
+  "$gate_py" "$SCRIPT_DIR/finagent-offhours-author-backfill.py" \
+    --runner "$RUNNER" --python-bin "$PYTHON_BIN" || true
+}
+
 GATE_LINE=""
 if ! GATE_LINE="$(_check_ingest_gate)"; then
   GATE_LINE="WARN	gate_exec_failed	fallback=allow"
@@ -172,6 +182,7 @@ cmd=("$PYTHON_BIN" "$RUNNER" "--sources" "$SOURCES" "--list-id" "${FINAGENT_LIST
   fi
   if "${cmd[@]}"; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_DONE sources=$SOURCES backend=$BACKEND"
+    _run_author_backfill || true
   else
     status=$?
     echo "[$(date '+%Y-%m-%d %H:%M:%S %Z')] INGEST_FAILED sources=$SOURCES backend=$BACKEND exit=$status"

@@ -127,6 +127,7 @@ finagent-monitor/
 - 依赖全 X 通道 `source_post_id` 去重；网络故障后的漏帖在回补窗口内会自动补入。
 - `author_timeline_sync_state` 记录每位博主的最近成功、获取量、高水位和错误；发生持续故障先查该表或对应 ingestion run。
 - 高发博主或更长故障期，需要同时提高 `FINAGENT_X_AUTHOR_SYNC_LOOKBACK_HOURS`、`FINAGENT_X_AUTHOR_LIMIT`、`FINAGENT_AUTHOR_SYNC_LIMIT` 与分页上限，避免只扩大时间窗却拉取不足。
+- `v3-ingest` 独立非交易时段白名单回补：`FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL=true` + `FINAGENT_AUTHOR_BACKFILL_LIST=livermoerR,...`（默认关闭；每轮最多 2 位/每人 50 条，冷却 ≥3600s，锁与连续失败熔断；长文仍关闭，失败不拖挂主退出码）。
 
 ---
 

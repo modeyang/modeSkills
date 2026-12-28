@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -219,6 +219,27 @@ class IngestOnlyGateTest(unittest.TestCase):
         finally:
             writer.close()
             reader.close()
+
+    def test_author_backfill_success_does_not_reset_list_off_hours_cooldown(self) -> None:
+        now_ep = _shanghai_epoch(2026, 12, 28, 21, 0, 0)
+        old_iso = datetime.fromtimestamp(now_ep - 2 * 3600, tz=UTC).isoformat()
+        self._init_db(old_iso)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            recent_iso = datetime.fromtimestamp(now_ep - 300, tz=UTC).isoformat()
+            conn.execute(
+                "INSERT INTO ingestion_runs(source, started_at, ended_at, status) VALUES(?, ?, ?, ?)",
+                ("x-authors:livermoerR", recent_iso, recent_iso, "success"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        res = self._run_launcher(now_epoch=now_ep, extra_env={"TZ": "UTC"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(self.invoked_file.exists())
+        log_text = (self.log_dir / "finagent-monitor-v3-ingest.log").read_text(encoding="utf-8")
+        self.assertIn("gate=off_hours_due", log_text)
 
     def test_launcher_and_dashboard_are_independent_of_working_directory(self) -> None:
         unrelated_cwd = self.root / "simulated_finagent_home"

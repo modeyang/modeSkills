@@ -4,7 +4,9 @@ FinAgent Monitor 当前只保留 v3 主线。3.1 内容改造将即时情报与�
 
 ## 定时采集
 
-`scripts/ops/finagent-monitor-v3-ingest-only.sh` 默认通过 Kaze MCP 的 `twitter/list-tweets` 读取已登录 X 列表；需在 Kaze 浏览器登录 X 并允许外部 Agent。可用 `FINAGENT_KAZE_MCP` 指定启动器，`FINAGENT_LIST_ID` 指定列表。此入口仅支持列表源，关闭作者补采和长文深取，以免调用旧 Cookie 通道；它要求数据库已存在且不执行 schema 初始化或迁移，其他调度入口不变。
+`scripts/ops/finagent-monitor-v3-ingest-only.sh` 主采集读取已登录 X 列表（默认 `twittercli`，也可用 `kaze` MCP）；可用 `FINAGENT_KAZE_MCP` 指定启动器，`FINAGENT_LIST_ID` 指定列表。主采集仍关闭全量作者同步和长文深取（`FINAGENT_ENABLE_AUTHOR_SYNC=false`、`FINAGENT_ENABLE_LONGFORM=false`），要求数据库已存在且不执行 schema 初始化或迁移。
+
+主列表采集成功后，可按独立开关 `FINAGENT_ENABLE_OFFHOURS_AUTHOR_BACKFILL=true` 与白名单 `FINAGENT_AUTHOR_BACKFILL_LIST`（逗号分隔，含 `@` 可省略）执行 `x-authors` 兜底回补：仅在工作日 `Asia/Shanghai` 非交易时段（禁止 `09:00–15:30`，覆盖 `09:15–11:35`、`12:55–15:05`）且避开 `07:30`/`20:00` 汇报高峰时运行，默认每轮最多 2 位、每位最近 50 条，按持久化游标轮转，间隔冷却 ≥3600s，并带单进程锁与连续失败熔断；`kaze` 后端不支持 `x-authors` 会安全跳过。所有跳过与结果以 `AUTHOR_BACKFILL_SKIP/DONE` 写入 `finagent-monitor-v3-ingest.log`，回补失败不影响主采集退出码。默认关闭；配置模板示例见 `references/com.nexalpha.finagent-monitor-v3-ingest.plist`。
 
 Kaze 不可用时可显式设置 `FINAGENT_X_BACKEND=opencli FINAGENT_FALLBACK_REASON=kaze_unavailable`，日志会记录选择和原因；opencli 使用其自身认证方式。有效查询成功但没有新帖子时按成功完成（`fetched=0`）；通道错误仍以非零码退出，日志记录错误类别而不记录凭据。每次重扫最近列表，按已有 `(source, source_post_id)` 唯一约束去重，无法补齐超过抓取上限的缺口。
 
