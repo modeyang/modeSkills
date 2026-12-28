@@ -31,6 +31,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -964,7 +965,59 @@ def _compute_defense_levels(
     }
 
 
-def render_position_action_card(event: dict[str, Any]) -> str:
+def _load_position_lifecycle_overlay(
+    event: dict[str, Any],
+    *,
+    state_dir: Path,
+    runtime_dir: str | Path | None = None,
+    lifecycle_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Read-only, failure-tolerant lifecycle overlay for position_defense cards."""
+    p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    code = str(p.get("thscode") or "").strip()
+    if not code:
+        return None
+    raw_cur = p.get("cur")
+    if isinstance(raw_cur, (int, float)) and not isinstance(raw_cur, bool) and math.isfinite(raw_cur) and raw_cur > 0:
+        cur_price: float | None = float(raw_cur)
+    else:
+        cur_price = None
+    as_of = str(event.get("trade_date") or dt.datetime.now(SHANGHAI).date().isoformat())
+    try:
+        try:
+            from runtime_trade_lifecycle import load_lifecycle_overlay  # noqa: WPS433
+        except ImportError:
+            script_dir = str(Path(__file__).resolve().parent)
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            from runtime_trade_lifecycle import load_lifecycle_overlay  # noqa: WPS433
+
+        if lifecycle_path is not None:
+            resolved_path: Path | None = Path(lifecycle_path)
+        else:
+            aux_dir = _resolve_aux_runtime_dir(runtime_dir, state_dir)
+            resolved_path = aux_dir / "trade_lifecycle.jsonl"
+        return load_lifecycle_overlay(
+            code=code,
+            cur_price=cur_price,
+            as_of=as_of,
+            lifecycle_path=resolved_path,
+        )
+    except Exception as exc:
+        return {
+            "lifecycle_status": "unavailable",
+            "contract_status": "unavailable",
+            "t_trading_ban": "全轨道默认禁做日内倒 T",
+            "cooldown_hit": False,
+            "error_kind": type(exc).__name__,
+        }
+
+
+def render_position_action_card(
+    event: dict[str, Any],
+    *,
+    lifecycle_overlay: dict[str, Any] | None = None,
+) -> str:
     """Render concise local-chat-only action card for position_defense or portfolio_negative_alpha."""
     ev_type = str(event.get("event_type") or "")
     p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
@@ -1030,15 +1083,36 @@ def render_position_action_card(event: dict[str, Any]) -> str:
     def_str = f"{dl['defense_line']}" if dl.get("defense_line") is not None else "--"
     inv_str = f"{dl['invalidation_line']}" if dl.get("invalidation_line") is not None else "--"
 
-    return "\n".join([
+    lines = [
         f"【持仓行动卡片】{name} ({code}) {'[紧急]' if event.get('is_emergency') else ''}".strip(),
         f"现价 {cur}（{pct:+.2f}%）｜{alpha_part}" if isinstance(pct, (int, float)) else f"现价 {cur}｜{alpha_part}",
         f"{mv_part}｜{wt_part}",
         f"{u_part}｜{d_part}",
         f"均线位置：{ma_part}",
-        f"客观参考（reference_only）：防守位 {def_str}｜反抽减仓区 {trim_str}｜破位失效位 {inv_str}",
+        f"客观参考（reference_only）：持仓防守位 {def_str}｜反抽减仓区 {trim_str}｜破位失效位 {inv_str}",
         f"命中规则：{', '.join(cond_names) if cond_names else '--'}（非自动委托/非买卖指令）",
-    ])
+    ]
+    overlay = lifecycle_overlay if isinstance(lifecycle_overlay, dict) else event.get("lifecycle_overlay")
+    if isinstance(overlay, dict):
+        c_status = str(overlay.get("contract_status") or "unavailable")
+        inv_p = overlay.get("invalidation_price")
+        if c_status == "open_below_invalidation":
+            c_label = f"已破契约失效位（{inv_p}）" if inv_p is not None else "已破契约失效位"
+        elif c_status == "open":
+            c_label = f"有开仓契约（失效位 {inv_p}）" if inv_p is not None else "有开仓契约"
+        elif c_status == "none":
+            c_label = "无开仓契约"
+        else:
+            c_label = "账本不可用（已降级）"
+        if overlay.get("lifecycle_status") == "corrupt_partial":
+            c_label = f"{c_label}（账本部分损坏）"
+        ban_text = str(overlay.get("t_trading_ban") or "全轨道默认禁做日内倒 T")
+        lines.append(f"契约状态：{c_label}｜倒 T 约束：{ban_text}")
+        if overlay.get("cooldown_hit") is True:
+            ep = overlay.get("cooldown_exit_price")
+            until_d = overlay.get("cooldown_until_trade_date") or "--"
+            lines.append(f"冷静期提示：现价高于上次退出价 {ep}（冷静期至 {until_d}，只读提示非拦截）")
+    return "\n".join(lines)
 
 
 def _purge_position_state_unlocked(
@@ -2738,6 +2812,7 @@ def claim_event(
     now: dt.datetime | None = None,
     state_dir: str | Path | None = None,
     runtime_dir: str | Path | None = None,
+    lifecycle_path: str | Path | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """Claim oldest pending or lease-expired (retry_count < 1) event under flock."""
     current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
@@ -2780,7 +2855,18 @@ def claim_event(
         chosen_ev["allow_feishu"] = False
         _write_json_atomic(chosen_path, chosen_ev)
         result_ev = dict(chosen_ev)
-        if chosen_ev.get("event_type") in ("position_defense", "portfolio_negative_alpha"):
+        ev_type = chosen_ev.get("event_type")
+        if ev_type == "position_defense":
+            overlay = _load_position_lifecycle_overlay(
+                chosen_ev,
+                state_dir=sdir,
+                runtime_dir=runtime_dir,
+                lifecycle_path=lifecycle_path,
+            )
+            if overlay is not None:
+                result_ev["lifecycle_overlay"] = overlay
+            result_ev["rendered_card"] = render_position_action_card(chosen_ev, lifecycle_overlay=overlay)
+        elif ev_type == "portfolio_negative_alpha":
             result_ev["rendered_card"] = render_position_action_card(chosen_ev)
         return 0, result_ev
 
@@ -2926,6 +3012,7 @@ def main(argv: list[str] | None = None) -> int:
     p_claim.add_argument("--now", default=None)
     p_claim.add_argument("--state-dir", default=None)
     p_claim.add_argument("--runtime-dir", default=None)
+    p_claim.add_argument("--lifecycle-path", default=None, help="Optional read-only trade_lifecycle.jsonl path")
 
     p_ack = sub.add_parser("ack", help="Acknowledge claimed event (delivered or failed)")
     p_ack.add_argument("--event-id", required=True)
@@ -2982,7 +3069,12 @@ def main(argv: list[str] | None = None) -> int:
             now_dt = _parse_iso_dt(args.now) if args.now else None
             if args.now and now_dt is None:
                 raise ValueError(f"invalid --now ISO timestamp: {args.now!r}")
-            code, ev = claim_event(now=now_dt, state_dir=args.state_dir, runtime_dir=args.runtime_dir)
+            code, ev = claim_event(
+                now=now_dt,
+                state_dir=args.state_dir,
+                runtime_dir=args.runtime_dir,
+                lifecycle_path=args.lifecycle_path,
+            )
             if ev is not None:
                 print(json.dumps(ev, ensure_ascii=False, indent=2))
             return code

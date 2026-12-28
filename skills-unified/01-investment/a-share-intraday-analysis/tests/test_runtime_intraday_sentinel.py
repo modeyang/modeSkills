@@ -1746,7 +1746,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         ev2 = json.loads(buf2.getvalue())
         self.assertEqual(ev2["event_type"], "position_defense")
         self.assertIn("【持仓行动卡片】合成渲染测试 (000001.SZ)", ev2["rendered_card"])
-        self.assertNotIn("防守位 None", ev2["rendered_card"])
+        self.assertNotIn("持仓防守位 None", ev2["rendered_card"])
 
         # Non-position event (market_light_shift) MUST NOT have rendered_card attached
         sdir_mkt = self.root / "sentinel_mkt_no_card"
@@ -2132,6 +2132,86 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         _, ev_pp_re = ris.claim_event(now=t0, state_dir=sdir_re)
         assert ev_pp_re is not None
         self.assertNotIn("profit_protection", {c["type"] for c in ev_pp_re["payload"]["conditions"]})
+
+    def test_pr2_claim_attaches_readonly_lifecycle_overlay_and_degrades_gracefully(self) -> None:
+        """PR-2: claim attaches read-only contract/t-ban/cooldown overlay without adding quota-consuming events."""
+        import runtime_trade_lifecycle as rtl
+
+        _seed_calendar(self.runtime_dir, [
+            "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30",
+        ])
+        lc_path = self.runtime_dir / "trade_lifecycle.jsonl"
+        rtl.plan_add(
+            code="000001.SZ",
+            track="trend",
+            entry_zone="9.5,10.0",
+            invalidation_price=9.5,
+            max_weight_pct=20.0,
+            target_hold_days=10,
+            effective_date="2026-12-24",
+            lifecycle_path=lc_path,
+            runtime_dir=self.runtime_dir,
+        )
+        rtl.cooldown_add(
+            code="000001.SZ",
+            exit_date="2026-12-24",
+            exit_price=8.8,
+            reason="loss_sell",
+            lifecycle_path=lc_path,
+            runtime_dir=self.runtime_dir,
+        )
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "生命期合成", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        quotes = {
+            "000001.SZ": {"name": "生命期合成", "cur": 9.1, "prev": 10.0, "open": 9.8, "high": 9.8, "low": 9.0, "pct": -9.0, "turn": 2.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        now = dt.datetime(2026, 12, 25, 10, 5, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
+        )
+        self.assertEqual(code, 0)
+        # Same event count as before: no new quota-consuming event types introduced
+        self.assertEqual(res["enqueued_count"], 2)
+
+        rc1, ev1 = ris.claim_event(now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=lc_path)
+        self.assertEqual(rc1, 0)
+        self.assertEqual(ev1["event_type"], "portfolio_negative_alpha")
+        self.assertNotIn("lifecycle_overlay", ev1)
+
+        rc2, ev2 = ris.claim_event(now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=lc_path)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(ev2["event_type"], "position_defense")
+        ov = ev2["lifecycle_overlay"]
+        self.assertEqual(ov["contract_status"], "open_below_invalidation")
+        self.assertTrue(ov["cooldown_hit"])
+        self.assertIn("已破契约失效位", ev2["rendered_card"])
+        self.assertIn("全轨道默认禁做日内倒 T", ev2["rendered_card"])
+        self.assertIn("冷静期提示：现价高于上次退出价 8.8", ev2["rendered_card"])
+
+        # cur <= exit_price MUST NOT emit cooldown_hit hint
+        below_ov = rtl.load_lifecycle_overlay(
+            code="000001.SZ", cur_price=8.5, as_of="2026-12-25", lifecycle_path=lc_path, runtime_dir=self.runtime_dir,
+        )
+        self.assertFalse(below_ov["cooldown_hit"])
+
+        # Missing or corrupt lifecycle file degrades gracefully without failing claim
+        corrupt_lc = self.root / "corrupt_lifecycle.jsonl"
+        corrupt_lc.write_text("{not valid json\n", encoding="utf-8")
+        card_corrupt = ris.render_position_action_card(
+            ev2,
+            lifecycle_overlay=ris._load_position_lifecycle_overlay(
+                ev2, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=corrupt_lc,
+            ),
+        )
+        self.assertIn("全轨道默认禁做日内倒 T", card_corrupt)
+        self.assertIn("账本部分损坏", card_corrupt)
+        self.assertNotIn("冷静期提示：", card_corrupt)
 
 
 if __name__ == "__main__":

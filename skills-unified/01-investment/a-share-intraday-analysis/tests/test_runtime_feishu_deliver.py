@@ -225,6 +225,22 @@ class RuntimeFeishuDeliverTest(unittest.TestCase):
             "total_holdings_mv",
             "defense_levels",
             "top_draggers",
+            "entry_zone",
+            "invalidation_price",
+            "max_weight_pct",
+            "exit_price",
+            "entry_contract",
+            "cooldown_exit",
+            "trade_lifecycle",
+            "lifecycle_overlay",
+            "contract_id",
+            "contract_status",
+            "cooldown_id",
+            "cooldown_exit_price",
+            "cooldown_until_trade_date",
+            "t_trading_ban",
+            "open_contract_ids",
+            "active_cooldown",
         )
         for field in new_fields:
             with self.subTest(private_field=field):
@@ -238,9 +254,14 @@ class RuntimeFeishuDeliverTest(unittest.TestCase):
             "持仓行动卡片",
             "组合负 Alpha",
             "组合当日加权",
-            "防守位",
+            "持仓防守位",
             "反抽减仓区",
             "破位失效位",
+            "契约状态",
+            "开仓契约",
+            "已破契约失效位",
+            "冷静期提示",
+            "上次退出价",
         )
         for phrase in new_phrases:
             with self.subTest(private_phrase=phrase):
@@ -268,11 +289,26 @@ class RuntimeFeishuDeliverTest(unittest.TestCase):
             "total_holdings_mv=120000",
             "defense_levels={}",
             "top_draggers=[]",
+            "entry_zone=[9.5,10.0]",
+            "invalidation_price=9.2",
+            "max_weight_pct=20",
+            "exit_price=10.5",
+            "entry_contract={}",
+            "cooldown_exit={}",
+            "trade_lifecycle.jsonl",
+            "lifecycle_overlay={}",
+            "contract_status=open",
+            "cooldown_until_trade_date=2026-12-30",
         ):
             with self.subTest(inline_token=inline_tok):
                 snap = _sample_public_snapshot()
                 snap["gaps"] = [f"debug leak {inline_tok}"]
                 self.assertTrue(rfd.scan_privacy(snap))
+
+        # Narrowed phrase regression: generic public '防守位' prose MUST NOT be false-blocked
+        public_defense = _sample_public_snapshot()
+        public_defense["gaps"] = ["上证指数防守位 3300 点附近震荡，关注量能配合"]
+        self.assertEqual(rfd.scan_privacy(public_defense), [])
 
 
 if __name__ == "__main__":
