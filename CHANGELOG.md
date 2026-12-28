@@ -1,5 +1,31 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): 交易生命周期闭环、冷静期派生、显式买入闸门与周审三指标（PR-2）
+
+- **需求**：在 PR-1 哨兵行动卡片基础上落地本地唯一交易生命周期账本（`trade_lifecycle.jsonl`），覆盖开仓契约、3 交易日冷静期派生、下单前显式人工闸门、周五 3 指标审计（含 4 项 EGM 口径修正）、哨兵只读附带提示与隐私闸门收窄同步。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_trade_lifecycle.py`（新增，纯 stdlib，复用 `runtime_calendar.py` 原子写/日历缓存与 `runtime_private_holdings._normalize_thscode`）：
+    - `0700/0600` + `fcntl.flock` + Git 仓库拒写，仅存 `entry_contract` / `cooldown_exit` 结构化事件与可选 `decision_id` / `thesis_id` 引用；
+    - CLI 子命令：`plan-add` / `plan-close` / `plan-list` / `cooldown-add` / `cooldown-list` / `derive-cooldowns` / `pre-trade-check` / `audit-week`；
+    - `derive-cooldowns` 严格仅在净仓位归零（`plan_clear`）或亏损卖出（`sell_price < T-1 cost`，`loss_sell`）时派生 +3 交易日冷静期，缺成本标 `cost_unknown`，主动降仓/部分止盈输出 `skipped_non_loss_partial`；
+    - `pre-trade-check` 为显式人工闸门（`manual_explicit_check`，非自动拦截器），核查开仓契约与冷静期高价买回阻断/低价观察并附静态提示「全轨道默认禁做日内倒 T」；
+    - `audit-week` 实现 4 项 EGM 口径修正：实收 `fee_total > 0` 与估算费用分层单列、按 `(date, code, side)` 拆单聚合配对并标 `direction_order_unknown=true`、卖后 3 交易日高价买回走交易日历并扣除同日已配对股数、`effective_from` 前历史成交标 `pre_contract_baseline` 不污染上线后占比。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`：
+    - `claim_event()` 与 `render_position_action_card()` 可选只读附带 `lifecycle_overlay`（契约状态/破失效位、倒 T 静态约束、`cur > exit_price` 冷静期提示），缺文件或损坏优雅降级，不新增消耗配额的事件类型；卡片文案将 `防守位` 同步为 `持仓防守位`。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_feishu_deliver.py`：
+    - `PRIVATE_FIELDS` 与 `STATIC_FORBIDDEN_TOKENS` 补齐 `entry_zone`、`invalidation_price`、`max_weight_pct`、`exit_price`、`entry_contract`、`cooldown_exit`、`trade_lifecycle`、`lifecycle_overlay`、`contract_id`、`contract_status`、`cooldown_id`、`cooldown_exit_price`、`cooldown_until_trade_date`、`t_trading_ban`、`open_contract_ids`、`active_cooldown`；`CHINESE_PRIVATE_PHRASES` 将通用词 `防守位` 收窄为 `持仓防守位` 并补齐 `契约状态`、`开仓契约`、`已破契约失效位`、`冷静期提示`、`上次退出价`。
+  - 盲审加固（`egm-zoom-out` + `egm-codebase-details` 双路只读盲审，清零全部 P0/P1）：
+    - `observed_snapshots` 强制走 `portfolio-sync` 质量门（`provenance`/`date_confirmed`/`completeness`/`reconciliation`），并按 `(date, source_time, run_id)` 排序；
+    - `_norm_code` 仅透传规范交易所 `SH/SZ/BJ`，忽略数字市场码（如 `17`/`33`/`151`）统一回退 6 位代码推断；
+    - `derive-cooldowns` 与 `audit-week` 按 `account` 维度隔离（新增可选 `--account`），防止未同步账户误判清仓与跨账户假配对；
+    - `plan_close` 与 `derive_cooldowns` 读-改-写全程收进同一 `flock` 临界区且遇 `corrupt_partial`/`unreadable` 写路径 fail-closed；
+    - `audit-week` 修复回看期买入未消耗卖单、统一 `same_day_*` 与 `rebuy_*`/`unplanned_*` 的 `effective_from` 隔离口径并标注 `trade_unit` / `fee_model.unit`、校验锚点年份日历缓存并按 ISO 自然周聚合、`cancelled`/`closed` 缺 `close_date` 不再永久放行；
+    - 哨兵叠加层补 `math.isfinite` & `>0` 脏价过滤、按脚本目录导入回退、`error_kind` 诊断与 `corrupt_partial` 卡片提示。
+  - 文档与测试：新增 `tests/test_runtime_trade_lifecycle.py`，扩充 `tests/test_runtime_feishu_deliver.py` 与 `tests/test_runtime_intraday_sentinel.py`，更新 `README.md`（含收盘后 `refresh-ma-cache --trade-date <T+1>` 建议用法），同步 `control-plane/{registry.json,skills.lock.json}`。
+- **验证**：已过 EGM 盲审（`egm-zoom-out` + `egm-codebase-details` 双路只读盲审，拔刺 10 条 P0/P1 及高价值 P2，清零全部 P0/P1）；`/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests` 全量单测（138 项）、`tests/skill_harness`（66 项，隔离 `HOME`）、`registry validate`（0 错误）、`lock check`（0 差异）与 `profile resolve project/modeskills` 全绿。
+- **限制**：`pre-trade-check` 与哨兵附带行均为只读人工提示，不实现无数据源的 `>=1.5%` 净价差实时计算，不包装成实时执行拦截器；测试均使用合成数据与临时目录。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_trade_lifecycle,runtime_intraday_sentinel,runtime_feishu_deliver}.py,tests/{test_runtime_trade_lifecycle,test_runtime_intraday_sentinel,test_runtime_feishu_deliver}.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 盘中哨兵持仓行动卡片、减回撤防线、机会成本对照与 EGM 盲审加固（PR-1）
 
 - **需求**：为 `a-share-intraday-analysis` 盘中零 LLM 哨兵升级持仓行动卡片与减回撤规则（`profit_protection` / `-8%` 预警与 `-10%` 紧急深亏 / `portfolio_negative_alpha` 组合失血提醒）、在私域持仓视图补齐可选机会成本对照（`--with-opportunity-cost`），将常规日配额扩至 `8`（保留 `2.5%` 活跃轨回撤敏感度），并全量修复盲审发现的参考价位倒挂/零宽区间、隐私门禁漏字段、`render_position_action_card` 未接通、刚建仓微盈误报盈利保本及已清仓标的冷却残留问题。

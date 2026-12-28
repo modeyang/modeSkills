@@ -55,6 +55,11 @@ PRIVATE_FIELDS: tuple[str, ...] = (
     "position_market_value", "weight_pct", "unrealized_pnl", "unrealized_pnl_pct",
     "day_pnl", "portfolio_day_pct", "portfolio_day_pnl", "total_holdings_mv",
     "defense_levels", "top_draggers",
+    "entry_zone", "invalidation_price", "max_weight_pct", "exit_price",
+    "entry_contract", "cooldown_exit", "trade_lifecycle",
+    "lifecycle_overlay", "contract_id", "contract_status", "cooldown_id",
+    "cooldown_exit_price", "cooldown_until_trade_date", "t_trading_ban",
+    "open_contract_ids", "active_cooldown",
 )
 
 # High-specificity technical private identifiers that never appear in public market prose.
@@ -85,6 +90,22 @@ STATIC_FORBIDDEN_TOKENS: tuple[str, ...] = (
     "total_holdings_mv",
     "defense_levels",
     "top_draggers",
+    "entry_zone",
+    "invalidation_price",
+    "max_weight_pct",
+    "exit_price",
+    "entry_contract",
+    "cooldown_exit",
+    "trade_lifecycle",
+    "lifecycle_overlay",
+    "contract_id",
+    "contract_status",
+    "cooldown_id",
+    "cooldown_exit_price",
+    "cooldown_until_trade_date",
+    "t_trading_ban",
+    "open_contract_ids",
+    "active_cooldown",
 )
 
 # High-confidence Chinese private portfolio phrases.
@@ -108,9 +129,14 @@ CHINESE_PRIVATE_PHRASES: tuple[str, ...] = (
     "持仓行动卡片",
     "组合负 Alpha",
     "组合当日加权",
-    "防守位",
+    "持仓防守位",
     "反抽减仓区",
     "破位失效位",
+    "契约状态",
+    "开仓契约",
+    "已破契约失效位",
+    "冷静期提示",
+    "上次退出价",
 )
 
 _PRIVATE_KEY_SET = frozenset(k.lower() for k in PRIVATE_FIELDS) | frozenset({
