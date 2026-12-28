@@ -52,6 +52,9 @@ PRIVATE_FIELDS: tuple[str, ...] = (
     "profit", "liability", "broker", "cash", "position_id",
     "hold_rate", "hold_profit", "t1_cost", "t1_cost_est_pnl", "t1_cost_est_pnl_pct",
     "available_cash", "total_asset", "total_assets",
+    "position_market_value", "weight_pct", "unrealized_pnl", "unrealized_pnl_pct",
+    "day_pnl", "portfolio_day_pct", "portfolio_day_pnl", "total_holdings_mv",
+    "defense_levels", "top_draggers",
 )
 
 # High-specificity technical private identifiers that never appear in public market prose.
@@ -73,6 +76,15 @@ STATIC_FORBIDDEN_TOKENS: tuple[str, ...] = (
     "available_cash",
     "total_asset",
     "total_assets",
+    "position_market_value",
+    "unrealized_pnl",
+    "unrealized_pnl_pct",
+    "day_pnl",
+    "portfolio_day_pct",
+    "portfolio_day_pnl",
+    "total_holdings_mv",
+    "defense_levels",
+    "top_draggers",
 )
 
 # High-confidence Chinese private portfolio phrases.
@@ -92,6 +104,13 @@ CHINESE_PRIVATE_PHRASES: tuple[str, ...] = (
     "持仓明细",
     "个股浮盈",
     "当日盈亏",
+    "浮盈亏",
+    "持仓行动卡片",
+    "组合负 Alpha",
+    "组合当日加权",
+    "防守位",
+    "反抽减仓区",
+    "破位失效位",
 )
 
 _PRIVATE_KEY_SET = frozenset(k.lower() for k in PRIVATE_FIELDS) | frozenset({

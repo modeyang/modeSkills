@@ -65,6 +65,10 @@ PCT_MOVE_ALERT_THRESHOLD_PCT = 3.0
 DEFAULT_OVERRIDES_FILENAME = "intraday_position_overrides.json"
 EX_DIVIDEND_NAME_PREFIXES: tuple[str, ...] = ("XD", "XR", "DR")
 EX_DIVIDEND_GAP_RATIO_THRESHOLD = 0.01
+HS300_TENCENT_SYMBOL = "sh000300"
+HS300_THSCODE = "000300.SH"
+OPPORTUNITY_COST_TIMEOUT = 3.0
+OPPORTUNITY_COST_DISCLAIMER = "仅供机会成本对照，红灯/未脱红前禁追高"
 
 
 def _load_portfolio_holdings_module() -> Any:
@@ -329,9 +333,14 @@ def apply_position_overrides(
         if action in ("update", "add"):
             if ov.get("quantity") is not None:
                 entry["quantity"] = ov["quantity"]
+                ref_px = _parse_positive_float(entry.get("price")) or _parse_positive_float(ov.get("cost")) or _parse_positive_float(entry.get("cost"))
+                if ref_px is not None:
+                    entry["value"] = round(float(ov["quantity"]) * ref_px, 2)
             if ov.get("cost") is not None:
                 entry["cost"] = ov["cost"]
                 entry["cost_overridden"] = True
+            if action == "add":
+                entry["intraday_added"] = True
             entry["thscode"] = thscode
             if "." in thscode and not entry.get("code"):
                 entry["code"] = thscode.split(".", 1)[0]
@@ -365,6 +374,7 @@ def apply_position_overrides(
             "price": None,
             "value": round(float(qty or 0) * float(cost or 0.0), 2) if (qty and cost) else 0.0,
             "override_applied": True,
+            "intraday_added": True,
             "cost_overridden": cost is not None,
         })
     return merged
@@ -416,6 +426,47 @@ def _refresh_single_code_ma_cache(
         }
     except Exception as exc:
         return {"status": "failed", "gap": f"ma_cache_single_refresh_failed({thscode}): {str(exc)[:120]}"}
+
+
+def _clear_single_code_sentinel_state(
+    thscode: str,
+    *,
+    trade_date: str,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    overrides_path: Path | None = None,
+    explicit_overrides_path: bool = False,
+    only_peak: bool = False,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Best-effort purge of sentinel cooldowns/peak/pending alerts when a position is cleared or re-costed."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import runtime_intraday_sentinel as ris  # noqa: PLC0415
+
+        if state_dir is not None:
+            resolved_state_dir: str | Path | None = state_dir
+        elif os.environ.get("MODEBOT_SENTINEL_DIR"):
+            resolved_state_dir = os.environ["MODEBOT_SENTINEL_DIR"]
+        elif runtime_dir is not None:
+            resolved_state_dir = Path(runtime_dir).expanduser().resolve() / "sentinel"
+        elif explicit_overrides_path and overrides_path is not None:
+            resolved_state_dir = overrides_path.parent / "sentinel"
+        else:
+            resolved_state_dir = None
+
+        return ris.clear_position_state(
+            thscode,
+            trade_date=trade_date,
+            state_dir=resolved_state_dir,
+            runtime_dir=runtime_dir,
+            only_peak=only_peak,
+            now=now,
+        )
+    except Exception as exc:
+        return {"status": "failed", "gap": f"sentinel_state_clear_failed({thscode}): {str(exc)[:120]}"}
 
 
 def manage_position_override(
@@ -520,7 +571,33 @@ def manage_position_override(
 
     gaps: list[str] = []
     ma_refresh_info: dict[str, Any] | None = None
-    if norm_action == "add":
+    sentinel_clear_info: dict[str, Any] | None = None
+    if norm_action == "clear":
+        sentinel_clear_info = _clear_single_code_sentinel_state(
+            thscode,
+            trade_date=day_iso,
+            state_dir=state_dir,
+            runtime_dir=runtime_dir,
+            overrides_path=path,
+            explicit_overrides_path=overrides_path is not None,
+            now=current,
+        )
+        if isinstance(sentinel_clear_info, dict) and sentinel_clear_info.get("gap"):
+            gaps.append(str(sentinel_clear_info["gap"]))
+    elif norm_action == "update" and parsed_cost is not None:
+        sentinel_clear_info = _clear_single_code_sentinel_state(
+            thscode,
+            trade_date=day_iso,
+            state_dir=state_dir,
+            runtime_dir=runtime_dir,
+            overrides_path=path,
+            explicit_overrides_path=overrides_path is not None,
+            only_peak=True,
+            now=current,
+        )
+        if isinstance(sentinel_clear_info, dict) and sentinel_clear_info.get("gap"):
+            gaps.append(str(sentinel_clear_info["gap"]))
+    elif norm_action == "add":
         if ma_refresher is not None:
             try:
                 ma_refresh_info = ma_refresher(thscode, day_iso)
@@ -555,6 +632,8 @@ def manage_position_override(
     }
     if ma_refresh_info is not None:
         result["ma_cache_refresh"] = ma_refresh_info
+    if sentinel_clear_info is not None:
+        result["sentinel_state_clear"] = sentinel_clear_info
     return result
 
 
@@ -570,6 +649,242 @@ def fetch_tencent_quotes(
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("gbk", errors="replace")
     return parse_tencent_stock_quotes(raw)
+
+
+def extract_hs300_pct(quotes: dict[str, dict[str, Any]] | None) -> float | None:
+    """Extract live HS300 intraday pct from Tencent quote map (fail-safe None if missing or cur<=0)."""
+    if not isinstance(quotes, dict):
+        return None
+    hq = quotes.get(HS300_THSCODE) or quotes.get(HS300_TENCENT_SYMBOL)
+    if not isinstance(hq, dict):
+        return None
+    cur = _parse_positive_float(hq.get("cur"))
+    if cur is None:
+        return None
+    pct = _parse_float(hq.get("pct"))
+    if pct is None:
+        prev = _parse_positive_float(hq.get("prev"))
+        if prev is not None:
+            pct = (cur / prev - 1.0) * 100.0
+    return round(pct, 4) if pct is not None else None
+
+
+def compute_portfolio_day_performance(
+    positions: list[dict[str, Any]],
+    quotes: dict[str, dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Compute holdings-MV-only total market value and prev-close-MV weighted intraday return.
+
+    Strictly excludes suspended/unopened positions (`cur <= 0`) from intraday return/PnL aggregation
+    while keeping fallback prior value in `total_holdings_mv` so active weights are not inflated.
+    """
+    qmap = quotes if isinstance(quotes, dict) else {}
+    total_holdings_mv = 0.0
+    prev_mv_weighted_pct_sum = 0.0
+    prev_mv_sum = 0.0
+    day_pnl_sum = 0.0
+    valid_position_count = 0
+
+    for pos in positions:
+        if not isinstance(pos, dict):
+            continue
+        thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
+        q = qmap.get(thscode) if thscode else None
+        if not isinstance(q, dict):
+            q = pos.get("quote") if isinstance(pos.get("quote"), dict) else {}
+        qty = _parse_positive_float(pos.get("quantity"))
+        cur = _parse_positive_float(q.get("cur"))
+        prev = _parse_positive_float(q.get("prev"))
+        pct = _parse_float(q.get("pct"))
+        if pct is None and cur is not None and prev is not None:
+            pct = (cur / prev - 1.0) * 100.0
+
+        if cur is not None and qty is not None:
+            total_holdings_mv += cur * qty
+        else:
+            fallback_mv = _parse_positive_float(pos.get("live_market_value")) or _parse_positive_float(pos.get("value"))
+            if fallback_mv is None and qty is not None:
+                ref_px = _parse_positive_float(pos.get("price"))
+                if ref_px is not None:
+                    fallback_mv = ref_px * qty
+            if fallback_mv is not None:
+                total_holdings_mv += fallback_mv
+
+        if cur is not None and prev is not None and pct is not None and qty is not None:
+            prev_mv = prev * qty
+            prev_mv_sum += prev_mv
+            prev_mv_weighted_pct_sum += prev_mv * pct
+            day_pnl_sum += (cur - prev) * qty
+            valid_position_count += 1
+
+    portfolio_day_pct = (
+        round(prev_mv_weighted_pct_sum / prev_mv_sum, 4)
+        if (valid_position_count > 0 and prev_mv_sum > 0.0)
+        else None
+    )
+    portfolio_day_pnl = round(day_pnl_sum, 2) if valid_position_count > 0 else None
+    return {
+        "weight_basis": "holdings_mv_only",
+        "total_holdings_mv": round(total_holdings_mv, 2),
+        "valid_position_count": valid_position_count,
+        "portfolio_day_pct": portfolio_day_pct,
+        "portfolio_day_pnl": portfolio_day_pnl,
+    }
+
+
+def _is_sealed_board_row(row: dict[str, Any]) -> bool:
+    """Detect explicitly sealed/untradable limit-up industry boards from :18975 metadata."""
+    for flag in ("sealed_limit_up", "all_limit_up", "is_sealed", "limit_up_sealed"):
+        if row.get(flag) is True:
+            return True
+    if row.get("tradable") is False:
+        return True
+    ratio = _parse_float(row.get("limit_up_ratio"))
+    if ratio is not None and ratio >= 0.99:
+        return True
+    up_limit = _parse_float(row.get("up_limit_count"))
+    member_cnt = _parse_float(row.get("member_count"))
+    if up_limit is not None and member_cnt is not None and member_cnt > 0 and up_limit >= member_cnt:
+        return True
+    return False
+
+
+def _extract_shanghai_date_str(raw_ts: Any) -> str | None:
+    if not isinstance(raw_ts, str) or not raw_ts.strip():
+        return None
+    text = raw_ts.strip()
+    if len(text) == 10 and text[4:5] == "-" and text[7:8] == "-":
+        return text
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.date().isoformat()
+    return parsed.astimezone(SHANGHAI).date().isoformat()
+
+
+def build_opportunity_cost_summary(
+    positions: list[dict[str, Any]],
+    *,
+    quotes: dict[str, dict[str, Any]] | None = None,
+    hs300_pct: float | None = None,
+    boards_payload: Any = None,
+    boards_error: str | None = None,
+    trade_date: str | None = None,
+    top_n: int = 3,
+) -> dict[str, Any]:
+    """Compare holdings-MV-weighted intraday return vs HS300 and :18975 top non-sealed industries.
+
+    Gracefully degrades to `unavailable` with explicit `gaps` whenever :18975 or HS300 is unavailable
+    or when :18975 snapshot date lags behind `trade_date`.
+    """
+    perf = compute_portfolio_day_performance(positions, quotes)
+    port_pct = perf["portfolio_day_pct"]
+    resolved_hs300_pct = hs300_pct if hs300_pct is not None else extract_hs300_pct(quotes)
+    alpha_vs_hs300 = (
+        round(port_pct - resolved_hs300_pct, 4)
+        if (port_pct is not None and resolved_hs300_pct is not None)
+        else None
+    )
+
+    gaps: list[str] = []
+    if port_pct is None:
+        gaps.append("opportunity_cost_portfolio_return_unavailable")
+    if resolved_hs300_pct is None:
+        gaps.append("opportunity_cost_hs300_unavailable")
+
+    boards_status = "unavailable"
+    boards_source: str | None = None
+    top_industries: list[dict[str, Any]] = []
+    excluded_sealed_count = 0
+
+    boards_obs_date: str | None = None
+    if isinstance(boards_payload, dict):
+        for ts_key in ("observed_at", "as_of", "snapshot_time"):
+            d_str = _extract_shanghai_date_str(boards_payload.get(ts_key))
+            if d_str is not None:
+                boards_obs_date = d_str
+                break
+
+    if boards_error:
+        gaps.append(f"opportunity_cost_boards_unavailable: {str(boards_error)[:120]}")
+    elif not isinstance(boards_payload, dict):
+        gaps.append("opportunity_cost_boards_unavailable: payload_missing_or_invalid")
+    elif isinstance(boards_payload.get("http_status"), int) and boards_payload["http_status"] >= 400:
+        gaps.append(f"opportunity_cost_boards_unavailable: http_{boards_payload['http_status']}")
+    elif str(boards_payload.get("error_category") or "").strip():
+        gaps.append(f"opportunity_cost_boards_unavailable: {str(boards_payload['error_category']).strip()[:80]}")
+    elif (
+        boards_payload.get("stale") is True
+        or (isinstance(boards_payload.get("stale"), str) and boards_payload["stale"].strip().lower() in ("true", "1", "yes"))
+    ):
+        gaps.append("opportunity_cost_boards_unavailable: stale_snapshot")
+    elif str(boards_payload.get("collection_state") or "").strip().lower() in ("warming", "stale", "error", "failed"):
+        gaps.append(
+            f"opportunity_cost_boards_unavailable: {str(boards_payload['collection_state']).strip().lower()}"
+        )
+    elif trade_date is not None and boards_obs_date is not None and boards_obs_date < trade_date:
+        gaps.append(f"opportunity_cost_boards_unavailable: stale_date({boards_obs_date}<{trade_date})")
+    else:
+        raw_rows: list[Any] = []
+        if isinstance(boards_payload.get("rows"), list):
+            raw_rows = boards_payload["rows"]
+            boards_source = "sector_heatmap_boards"
+
+        parsed_rows: list[dict[str, Any]] = []
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            if _is_sealed_board_row(row):
+                excluded_sealed_count += 1
+                continue
+            pct_val = _parse_float(row.get("change_pct"))
+            if pct_val is None:
+                continue
+            parsed_rows.append({
+                "code": row.get("code") or row.get("symbol"),
+                "name": row.get("name") or row.get("code") or "",
+                "change_pct": round(pct_val, 4),
+                "metric_kind": "change_pct",
+                "gap_vs_portfolio_pp": (
+                    round(pct_val - port_pct, 4)
+                    if port_pct is not None
+                    else None
+                ),
+            })
+
+        parsed_rows.sort(key=lambda r: r["change_pct"], reverse=True)
+        top_industries = parsed_rows[: max(1, int(top_n))]
+        if top_industries:
+            boards_status = "ok"
+        else:
+            gaps.append("opportunity_cost_boards_unavailable: no_valid_non_sealed_industry_rows")
+
+    if port_pct is not None and resolved_hs300_pct is not None and boards_status == "ok":
+        status = "ok"
+    elif port_pct is not None or resolved_hs300_pct is not None or boards_status == "ok":
+        status = "partial"
+    else:
+        status = "unavailable"
+
+    return {
+        "status": status,
+        "weight_basis": "holdings_mv_only",
+        "portfolio_day_pct": port_pct,
+        "portfolio_day_pnl": perf["portfolio_day_pnl"],
+        "valid_position_count": perf["valid_position_count"],
+        "hs300_pct": resolved_hs300_pct,
+        "alpha_vs_hs300_pp": alpha_vs_hs300,
+        "boards_status": boards_status,
+        "boards_source": boards_source,
+        "excluded_sealed_count": excluded_sealed_count,
+        "top_leading_industries": top_industries,
+        "disclaimer": OPPORTUNITY_COST_DISCLAIMER,
+        "gaps": gaps,
+    }
 
 
 def ma_cache_path(trade_date: str, runtime_dir: str | Path | None = None) -> Path:
@@ -895,10 +1210,12 @@ def build_private_holdings_view(
     refresh_ma: bool = False,
     regime_context_path: str | Path | None = None,
     sector_heatmap_url: str | None = None,
+    with_opportunity_cost: bool = False,
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
     history_fetcher: Callable[[str, int, int], list[dict[str, Any]]] | None = None,
     stock_boards_fetcher: Callable[[str], dict[str, Any]] | None = None,
     quadrant_fetcher: Callable[[], dict[str, Any]] | None = None,
+    boards_fetcher: Callable[[], dict[str, Any]] | None = None,
     now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Assemble local-only T-1 private holdings view with live quote alerts.
@@ -966,6 +1283,8 @@ def build_private_holdings_view(
         sym = code_to_tencent_symbol(pos.get("code", "") or thscode, pos.get("exchange"))
         if sym:
             tx_symbols.append(sym)
+    if with_opportunity_cost and HS300_TENCENT_SYMBOL not in tx_symbols:
+        tx_symbols.append(HS300_TENCENT_SYMBOL)
 
     quotes: dict[str, dict[str, Any]] = {}
     if tx_symbols:
@@ -1271,6 +1590,41 @@ def build_private_holdings_view(
     }
     if normalized_mode == "prepost" and prepost_regime_summary is not None:
         result["regime_context_summary"] = prepost_regime_summary
+
+    if with_opportunity_cost:
+        boards_payload: Any = None
+        boards_error: str | None = None
+        if boards_fetcher is not None:
+            try:
+                boards_payload = boards_fetcher()
+            except Exception as exc:
+                boards_error = str(exc)[:120]
+        else:
+            try:
+                opp_base_url = validate_loopback_base_url(
+                    sector_heatmap_url
+                    or os.environ.get("SECTOR_HEATMAP_BASE_URL")
+                    or DEFAULT_SECTOR_HEATMAP_URL
+                )
+                boards_payload = fetch_loopback_json(
+                    f"{opp_base_url}/api/boards?kind=industry",
+                    timeout=min(DEFAULT_SECTOR_HEATMAP_TIMEOUT, OPPORTUNITY_COST_TIMEOUT),
+                )
+            except Exception as exc:
+                boards_error = str(exc)[:120]
+
+        opp_summary = build_opportunity_cost_summary(
+            raw_positions,
+            quotes=quotes,
+            boards_payload=boards_payload,
+            boards_error=boards_error,
+            trade_date=trade_date,
+        )
+        result["opportunity_cost_summary"] = opp_summary
+        for og in opp_summary.get("gaps") or []:
+            if og not in gaps:
+                gaps.append(og)
+
     return result
 
 
@@ -1321,7 +1675,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overrides-path", default=None, help="Optional explicit intraday_position_overrides.json path")
     parser.add_argument("--refresh-ma-cache", action="store_true", help="Refresh forward-adjusted MA5/MA10/MA20 cache for held stocks")
     parser.add_argument("--regime-context", default=None, help="Optional explicit regime_context_YYYY-MM-DD.json path for --mode prepost")
-    parser.add_argument("--sector-heatmap-url", default=None, help="Optional loopback sector-heatmap base URL for --mode prepost")
+    parser.add_argument("--sector-heatmap-url", default=None, help="Optional loopback sector-heatmap base URL for --mode prepost or --with-opportunity-cost")
+    parser.add_argument("--with-opportunity-cost", action="store_true", help="Include holdings vs HS300 vs :18975 top-3 leading industries opportunity cost summary (reference only)")
     args = parser.parse_args(raw_argv)
 
     result = build_private_holdings_view(
@@ -1335,6 +1690,7 @@ def main(argv: list[str] | None = None) -> int:
         refresh_ma=args.refresh_ma_cache,
         regime_context_path=args.regime_context,
         sector_heatmap_url=args.sector_heatmap_url,
+        with_opportunity_cost=args.with_opportunity_cost,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] == "ok" else 1

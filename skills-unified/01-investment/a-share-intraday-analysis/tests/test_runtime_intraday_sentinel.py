@@ -1013,9 +1013,9 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(ev["payload"]["trigger_reason"], "p90_ice_point")
         self.assertTrue(ev["is_emergency"])
 
-    def test_daily_quota_cap_4_ttl_expiry_hard_catalyst_verb_and_state_chain_sync(self) -> None:
-        # 1) Regular daily quota cap = 4; 5th regular stock is suppressed while limit_down still passes
-        codes = ["000001.SZ", "000002.SZ", "000003.SZ", "000004.SZ", "000005.SZ"]
+    def test_daily_quota_cap_8_ttl_expiry_hard_catalyst_verb_and_state_chain_sync(self) -> None:
+        # 1) Regular daily quota cap = 8; 9th regular stock is suppressed while limit_down still passes
+        codes = [f"00000{i}.SZ" for i in range(1, 10)]
         _write_ma_cache(self.state_dir, self.trade_date, {
             c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
             for c in codes
@@ -1034,15 +1034,15 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(res["enqueued_count"], 4)
-        for _ in range(4):
+        self.assertEqual(res["enqueued_count"], 8)
+        for _ in range(8):
             _, ev = ris.claim_event(now=t0, state_dir=self.state_dir)
             assert ev is not None
             ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
 
-        # 5th regular stock blocked by quota=4; but if 5th hits real limit_down, emergency passes!
-        quotes["000005.SZ"]["cur"] = 10.8
-        quotes["000005.SZ"]["pct"] = -10.0
+        # 9th regular stock blocked by quota=8; but if 9th hits real limit_down, emergency passes!
+        quotes["000009.SZ"]["cur"] = 10.8
+        quotes["000009.SZ"]["pct"] = -10.0
         code_em, res_em = ris.run_precheck(
             now=t0 + dt.timedelta(minutes=5), trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
@@ -1235,6 +1235,903 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         self.assertEqual(c_1128, 0)
         self.assertTrue(r_1128["in_avoidance_window"])
+
+    # ------------------------------------------------------------------ Action Card & Drawdown-Reduction Hard Red-Lights
+    def test_action_card_ex_dividend_blocks_profit_protection_deep_loss_and_unadjusted_levels(self) -> None:
+        """Hard Red-Light #1 (Action Card): ex-dividend MUST NEVER trigger profit_protection or deep_loss_alert or use unadjusted cost."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 98.0, "ma20": 95.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 100.0},
+            "000002.SZ": {"ma10": 50.0, "ma20": 49.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 50.0},
+        })
+        held = _make_holdings([
+            # Ex-dividend 10-for-10: cost=96.0, prev drops 100->50; cur=47.5 (-5% today, naive vs cost would be -50.5%!)
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成除权深跌", "quantity": 1000, "cost": 96.0, "price": 100.0},
+            # Small XD dividend: cost=49.5, prev drops 50->49.6, cur=49.8 (+0.6% above naive cost, high=51.5 -> dd=3.3%)
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成小除息", "quantity": 500, "cost": 49.5, "price": 50.0},
+        ])
+        quotes = {
+            "000001.SZ": {
+                "name": "XR合成除权深跌", "cur": 47.5, "prev": 50.0, "open": 49.5,
+                "high": 49.8, "low": 47.2, "pct": -5.0, "turn": 2.0,
+                "limit_up_price": 55.0, "limit_down_price": 45.0,
+            },
+            "000002.SZ": {
+                "name": "XD合成小除息", "cur": 49.8, "prev": 49.6, "open": 50.0,
+                "high": 51.5, "low": 49.5, "pct": 0.4, "turn": 1.5,
+                "limit_up_price": 54.56, "limit_down_price": 44.64,
+            },
+            "000300.SH": {"name": "沪深300", "cur": 3880.0, "prev": 4000.0, "pct": -3.0},
+        }
+        now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
+        )
+        self.assertEqual(code, 0)
+        # Only 000001.SZ (board_rapid_move -5%) fires; 000002.SZ stays silent (no false profit_protection!)
+        self.assertEqual(res["enqueued_count"], 1)
+        _, ev = ris.claim_event(now=now, state_dir=self.state_dir)
+        assert ev is not None
+        self.assertEqual(ev["event_type"], "position_defense")
+        self.assertFalse(ev["is_emergency"])
+        p = ev["payload"]
+        cond_types = {c["type"] for c in p["conditions"]}
+        self.assertEqual(cond_types, {"board_rapid_move"})
+        self.assertNotIn("deep_loss_alert", cond_types)
+        self.assertNotIn("profit_protection", cond_types)
+        self.assertIsNone(p["unrealized_pnl"])
+        self.assertIsNone(p["unrealized_pnl_pct"])
+        self.assertIsNone(p["vs_ma10_pct"])
+        self.assertIsNone(p["vs_ma20_pct"])
+        # Day PnL uses exchange ex-div prev (50.0), so (47.5 - 50.0) * 1000 = -2500.0
+        self.assertAlmostEqual(p["day_pnl"], -2500.0)
+        dl = p["defense_levels"]
+        self.assertTrue(dl["reference_only"])
+        self.assertTrue(dl["ex_dividend_cost_excluded"])
+        # Unadjusted cost (96.0) / -8% (88.32) / unadjusted MA10 (98.0) MUST NEVER appear in defense levels
+        for val in (dl["defense_line"], dl["invalidation_line"]):
+            if val is not None:
+                self.assertLess(val, 60.0)
+        if dl["rebound_trim_zone"] is not None:
+            for val in dl["rebound_trim_zone"]:
+                self.assertLess(val, 60.0)
+
+    def test_action_card_suspended_or_missing_hs300_never_fakes_alpha_or_portfolio_neg_alpha(self) -> None:
+        """Hard Red-Light #2: suspended stock or missing/zero HS300 MUST NOT emit fake alpha or portfolio_negative_alpha."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 20.0, "ma20": 19.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 20.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成跌股", "quantity": 1000, "cost": 10.0, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成停牌", "quantity": 1000, "cost": 20.0, "price": 20.0},
+        ])
+        seen_symbols: list[list[str]] = []
+
+        def mock_fetch_missing_hs300(syms: list[str]) -> dict[str, dict[str, Any]]:
+            seen_symbols.append(list(syms))
+            return {
+                "000001.SZ": {"name": "合成跌股", "cur": 9.55, "prev": 10.0, "open": 9.9, "high": 9.95, "low": 9.5, "pct": -4.5, "turn": 2.0},
+                "000002.SZ": {"name": "合成停牌", "cur": 0.0, "prev": 20.0, "open": 0.0, "high": 0.0, "low": 0.0, "pct": 0.0, "turn": 0.0},
+                # HS300 present with cur=0.0 (invalid/unopened)
+                "000300.SH": {"name": "沪深300", "cur": 0.0, "prev": 4000.0, "pct": 0.0},
+            }
+
+        now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=mock_fetch_missing_hs300,
+        )
+        # Single batch Tencent request includes sh000300 (zero extra RTT)
+        self.assertEqual(len(seen_symbols), 1)
+        self.assertIn("sh000300", seen_symbols[0])
+        self.assertEqual(code, 0)
+        # Only 000001.SZ position_defense fires; NO portfolio_negative_alpha when HS300 invalid!
+        self.assertEqual(res["enqueued_count"], 1)
+        _, ev = ris.claim_event(now=now, state_dir=self.state_dir)
+        assert ev is not None
+        self.assertEqual(ev["event_type"], "position_defense")
+        self.assertIsNone(ev["payload"]["alpha_vs_hs300_pp"])
+        self.assertIsNone(ev["payload"]["hs300_pct"])
+        ris.ack_event(event_id=ev["event_id"], status="delivered", now=now, state_dir=self.state_dir)
+
+        # Case 2: All positions suspended (cur=0.0) even with valid HS300 -> NO portfolio_negative_alpha!
+        sdir2 = self.root / "sentinel_all_susp"
+        _write_ma_cache(sdir2, self.trade_date, {
+            "000002.SZ": {"ma10": 20.0, "ma20": 19.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 20.0},
+        })
+        held_susp = _make_holdings([
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成停牌", "quantity": 1000, "cost": 20.0, "price": 20.0},
+        ])
+        code_s, res_s = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=sdir2, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_susp,
+            quote_fetcher=lambda syms: {
+                "000002.SZ": {"name": "合成停牌", "cur": 0.0, "prev": 20.0, "pct": 0.0, "turn": 0.0},
+                "000300.SH": {"name": "沪深300", "cur": 4100.0, "prev": 4000.0, "pct": 2.5},
+            },
+        )
+        self.assertEqual(code_s, 1)
+        self.assertEqual(res_s["enqueued_count"], 0)
+
+    def test_action_card_overweight_fields_and_portfolio_negative_alpha_cooldown_and_upgrade(self) -> None:
+        """Hard Red-Light #3 & Rule C: weight_pct > 50% overweight_alert, holdings_mv_only, and portfolio_negative_alpha 180m + single -3pp upgrade."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.5, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            # ~75% of holdings MV -> overweight_alert=True
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成重仓", "quantity": 3000, "cost": 9.5, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成轻仓", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        # Portfolio prev MV = 30k + 10k = 40k; day pct = (30k*(-3%) + 10k*(-1%))/40k = -2.5%; HS300 = 0.0% -> alpha = -2.5pp (<= -2.0 warning)
+        quotes_warn = {
+            "000001.SZ": {"name": "合成重仓", "cur": 9.7, "prev": 10.0, "open": 9.95, "high": 9.98, "low": 9.65, "pct": -3.0, "turn": 2.0},
+            "000002.SZ": {"name": "合成轻仓", "cur": 9.9, "prev": 10.0, "open": 10.0, "high": 10.05, "low": 9.88, "pct": -1.0, "turn": 1.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_warn,
+        )
+        self.assertEqual(code, 0)
+        # Expect portfolio_negative_alpha (warning) + position_defense for 000001.SZ (below MA10 + profit_protection) + 000002.SZ (below MA10)
+        self.assertEqual(res["enqueued_count"], 3)
+
+        # Priority: portfolio_negative_alpha first!
+        _, ev_port = ris.claim_event(now=t0, state_dir=self.state_dir)
+        assert ev_port is not None
+        self.assertEqual(ev_port["event_type"], "portfolio_negative_alpha")
+        self.assertEqual(ev_port["delivery_channel"], "local_chat_only")
+        self.assertIs(ev_port["allow_feishu"], False)
+        self.assertEqual(ev_port["payload"]["severity"], "warning")
+        self.assertEqual(ev_port["payload"]["weight_basis"], "holdings_mv_only")
+        self.assertAlmostEqual(ev_port["payload"]["portfolio_day_pct"], -2.5)
+        self.assertAlmostEqual(ev_port["payload"]["portfolio_alpha_vs_hs300_pp"], -2.5)
+        self.assertIn("组合负 Alpha 失血预警", ris.render_position_action_card(ev_port))
+        ris.ack_event(event_id=ev_port["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # Next claim: 000001.SZ (larger loss impact than 000002.SZ) with full action card payload
+        _, ev_pos = ris.claim_event(now=t0, state_dir=self.state_dir)
+        assert ev_pos is not None
+        self.assertEqual(ev_pos["event_type"], "position_defense")
+        p = ev_pos["payload"]
+        self.assertEqual(p["thscode"], "000001.SZ")
+        self.assertEqual(p["weight_basis"], "holdings_mv_only")
+        self.assertNotIn("total_asset", p)
+        self.assertNotIn("cash", p)
+        self.assertAlmostEqual(p["position_market_value"], 29100.0)
+        self.assertGreater(p["weight_pct"], 50.0)
+        self.assertTrue(p["overweight_alert"])
+        self.assertAlmostEqual(p["unrealized_pnl"], 600.0)
+        self.assertAlmostEqual(p["unrealized_pnl_pct"], round((9.7 / 9.5 - 1.0) * 100.0, 4))
+        self.assertAlmostEqual(p["day_pnl"], -900.0)
+        self.assertAlmostEqual(p["alpha_vs_hs300_pp"], -3.0)
+        self.assertAlmostEqual(p["vs_ma10_pct"], round((9.7 / 10.5 - 1.0) * 100.0, 4))
+        self.assertAlmostEqual(p["vs_ma20_pct"], round((9.7 / 10.0 - 1.0) * 100.0, 4))
+        self.assertTrue(p["defense_levels"]["reference_only"])
+        self.assertIn("profit_protection", [c["type"] for c in p["conditions"]])
+        card_text = ris.render_position_action_card(ev_pos)
+        self.assertIn("超重>50%", card_text)
+        self.assertIn("reference_only", card_text)
+        ris.ack_event(event_id=ev_pos["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # Ack 3rd event (000002.SZ) so queue is clean
+        _, ev_pos2 = ris.claim_event(now=t0, state_dir=self.state_dir)
+        assert ev_pos2 is not None
+        self.assertFalse(ev_pos2["payload"]["overweight_alert"])
+        ris.ack_event(event_id=ev_pos2["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # 60m later (within 180m cooldown): still -2.5pp -> suppressed!
+        t_cd = t0 + dt.timedelta(minutes=60)
+        code_cd, res_cd = ris.run_precheck(
+            now=t_cd, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_warn,
+        )
+        self.assertEqual(code_cd, 1)
+        self.assertEqual(res_cd["enqueued_count"], 0)
+
+        # 70m later (still within 180m cooldown): portfolio drops to -3.5pp (<= -3.0) -> allowed ONE severe upgrade!
+        t_sev = t0 + dt.timedelta(minutes=70)
+        quotes_sev = {
+            "000001.SZ": {**quotes_warn["000001.SZ"], "cur": 9.6, "pct": -4.0},
+            "000002.SZ": {**quotes_warn["000002.SZ"], "cur": 9.8, "pct": -2.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        code_sev, res_sev = ris.run_precheck(
+            now=t_sev, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_sev,
+        )
+        self.assertEqual(code_sev, 0)
+        self.assertEqual(res_sev["enqueued_count"], 1)
+        _, ev_sev = ris.claim_event(now=t_sev, state_dir=self.state_dir)
+        assert ev_sev is not None
+        self.assertEqual(ev_sev["event_type"], "portfolio_negative_alpha")
+        self.assertEqual(ev_sev["payload"]["severity"], "severe")
+        ris.ack_event(event_id=ev_sev["event_id"], status="delivered", now=t_sev, state_dir=self.state_dir)
+
+        # Subsequent severe check on same day (even 200m later): portfolio_negative_alpha severe upgrade already used once -> blocked!
+        # (Individual position_defense cooldowns expired after 120m and may re-trigger under quota=8, but portfolio_negative_alpha MUST NOT.)
+        t_sev2 = dt.datetime(2026, 12, 25, 14, 10, tzinfo=SH)
+        code_sev2, res_sev2 = ris.run_precheck(
+            now=t_sev2, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_sev,
+        )
+        self.assertFalse(
+            any("portfolio_negative_alpha" in eid for eid in res_sev2["enqueued_ids"]),
+            f"portfolio_negative_alpha severe upgrade should only fire once per day, got {res_sev2['enqueued_ids']}",
+        )
+        # Verify by claiming all queued events at t_sev2: none is portfolio_negative_alpha
+        if code_sev2 == 0:
+            for _ in range(res_sev2["enqueued_count"]):
+                _, ev_after = ris.claim_event(now=t_sev2, state_dir=self.state_dir)
+                assert ev_after is not None
+                self.assertNotEqual(ev_after["event_type"], "portfolio_negative_alpha")
+
+    def test_deep_loss_8pct_warning_10pct_emergency_and_cooldown_anti_spam(self) -> None:
+        """Hard Red-Light #4: -8% fires regular deep_loss_alert; -10% upgrades to is_emergency=True and respects upgrade cooldown."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 8.0, "ma20": 7.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.3},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成深亏", "quantity": 1000, "cost": 10.0, "price": 9.3},
+        ])
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        # -8.5% unrealized loss (cur=9.15, cost=10.0), daily move only -1.6% (above MA10=8.0) -> ONLY deep_loss_alert warning
+        q_8 = {
+            "000001.SZ": {"name": "合成深亏", "cur": 9.15, "prev": 9.3, "open": 9.3, "high": 9.3, "low": 9.1, "pct": -1.61, "turn": 1.5, "limit_up_price": 10.23, "limit_down_price": 8.37},
+            "000300.SH": {"name": "沪深300", "cur": 3880.0, "prev": 4000.0, "pct": -3.0},
+        }
+        code8, res8 = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_8,
+        )
+        self.assertEqual(code8, 0)
+        self.assertEqual(res8["enqueued_count"], 1)
+        _, ev8 = ris.claim_event(now=t0, state_dir=self.state_dir)
+        assert ev8 is not None
+        self.assertFalse(ev8["is_emergency"])
+        self.assertTrue(ev8["consumes_quota"])
+        dl_conds = [c for c in ev8["payload"]["conditions"] if c["type"] == "deep_loss_alert"]
+        self.assertEqual(len(dl_conds), 1)
+        self.assertEqual(dl_conds[0]["severity"], "warning")
+        ris.ack_event(event_id=ev8["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # Within 120m cooldown at -8.8%: suppressed!
+        q_88 = {**q_8, "000001.SZ": {**q_8["000001.SZ"], "cur": 9.12, "pct": -1.94}}
+        c_sup, r_sup = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=15), trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_88,
+        )
+        self.assertEqual(c_sup, 1)
+        self.assertEqual(r_sup["enqueued_count"], 0)
+
+        # Drops to -10.5% (cur=8.95) even inside avoidance window (10:30) and inside 120m normal cooldown -> EMERGENCY upgrade!
+        t_em = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
+        q_10 = {**q_8, "000001.SZ": {**q_8["000001.SZ"], "cur": 8.95, "pct": -3.76}}
+        c_em, r_em = ris.run_precheck(
+            now=t_em, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_10,
+        )
+        self.assertEqual(c_em, 0)
+        self.assertEqual(r_em["enqueued_count"], 1)
+        _, ev10 = ris.claim_event(now=t_em, state_dir=self.state_dir)
+        assert ev10 is not None
+        self.assertTrue(ev10["is_emergency"])
+        self.assertFalse(ev10["consumes_quota"])
+        dl_em = [c for c in ev10["payload"]["conditions"] if c["type"] == "deep_loss_alert"]
+        self.assertEqual(dl_em[0]["severity"], "emergency")
+        ris.ack_event(event_id=ev10["event_id"], status="delivered", now=t_em, state_dir=self.state_dir)
+
+        # Repeated -10.8% 10m later MUST be suppressed by upgrade_cooldown (anti-spam)!
+        q_108 = {**q_8, "000001.SZ": {**q_8["000001.SZ"], "cur": 8.92, "pct": -4.09}}
+        c_spam, r_spam = ris.run_precheck(
+            now=t_em + dt.timedelta(minutes=10), trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_108,
+        )
+        self.assertEqual(c_spam, 1)
+        self.assertEqual(r_spam["enqueued_count"], 0)
+
+    def test_multi_position_hit_sorted_by_severity_and_loss_impact_protects_quota(self) -> None:
+        """Hard Red-Light #5: simultaneous multi-stock hits sort by severity + loss impact so low-risk surges never steal quota (cap=8)."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 8.0, "ma20": 7.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.3},
+            "000003.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000004.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000005.SZ": {"ma10": 8.0, "ma20": 7.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.3},
+            "000006.SZ": {"ma10": 8.0, "ma20": 7.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.0},
+            "000007.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000008.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000009.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000010.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            # 000001: low-risk surge +5% (rank 4) — MUST be dropped when regular quota=8 is full!
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成低危涨", "quantity": 5000, "cost": 10.0, "price": 10.0},
+            # 000002: deep_loss warning -8.5%, small loss (-850 yuan) (rank 2)
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成深亏小", "quantity": 1000, "cost": 10.0, "price": 9.3},
+            # 000003: plunge -5%, loss (-500 yuan) (rank 3)
+            {"code": "000003", "thscode": "000003.SZ", "exchange": "SZ", "name": "合成普跌小", "quantity": 1000, "cost": 10.0, "price": 10.0},
+            # 000004: plunge -5%, HUGE day loss (-5000 yuan) (rank 3)
+            {"code": "000004", "thscode": "000004.SZ", "exchange": "SZ", "name": "合成普跌大", "quantity": 10000, "cost": 10.0, "price": 10.0},
+            # 000005: deep_loss warning -8.5%, HUGE unrealized loss (-8500 yuan) (rank 2)
+            {"code": "000005", "thscode": "000005.SZ", "exchange": "SZ", "name": "合成深亏大", "quantity": 10000, "cost": 10.0, "price": 9.3},
+            # 000006: emergency deep_loss -11% (rank 1, is_emergency=True, exempt from regular quota)
+            {"code": "000006", "thscode": "000006.SZ", "exchange": "SZ", "name": "合成紧急亏", "quantity": 1000, "cost": 10.0, "price": 9.0},
+            # 000007..000010: plunge -5% with graduated losses (-4000, -3000, -2000, -1000) (rank 3)
+            {"code": "000007", "thscode": "000007.SZ", "exchange": "SZ", "name": "合成普跌7", "quantity": 8000, "cost": 10.0, "price": 10.0},
+            {"code": "000008", "thscode": "000008.SZ", "exchange": "SZ", "name": "合成普跌8", "quantity": 6000, "cost": 10.0, "price": 10.0},
+            {"code": "000009", "thscode": "000009.SZ", "exchange": "SZ", "name": "合成普跌9", "quantity": 4000, "cost": 10.0, "price": 10.0},
+            {"code": "000010", "thscode": "000010.SZ", "exchange": "SZ", "name": "合成普跌10", "quantity": 2000, "cost": 10.0, "price": 10.0},
+        ])
+        quotes = {
+            "000001.SZ": {"name": "合成低危涨", "cur": 10.5, "prev": 10.0, "open": 10.1, "high": 10.5, "low": 10.1, "pct": 5.0, "turn": 2.0},
+            "000002.SZ": {"name": "合成深亏小", "cur": 9.15, "prev": 9.3, "open": 9.3, "high": 9.3, "low": 9.1, "pct": -1.61, "turn": 1.5},
+            "000003.SZ": {"name": "合成普跌小", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000004.SZ": {"name": "合成普跌大", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000005.SZ": {"name": "合成深亏大", "cur": 9.15, "prev": 9.3, "open": 9.3, "high": 9.3, "low": 9.1, "pct": -1.61, "turn": 1.5},
+            "000006.SZ": {"name": "合成紧急亏", "cur": 8.9, "prev": 9.0, "open": 9.0, "high": 9.0, "low": 8.88, "pct": -1.11, "turn": 1.5},
+            "000007.SZ": {"name": "合成普跌7", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000008.SZ": {"name": "合成普跌8", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000009.SZ": {"name": "合成普跌9", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000010.SZ": {"name": "合成普跌10", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            # HS300 down -3% so portfolio_negative_alpha doesn't trigger here
+            "000300.SH": {"name": "沪深300", "cur": 3880.0, "prev": 4000.0, "pct": -3.0},
+        }
+        now = dt.datetime(2026, 12, 25, 9, 55, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
+        )
+        self.assertEqual(code, 0)
+        # 1 emergency (000006) + 8 regular quota slots; low-risk surge 000001 dropped!
+        self.assertEqual(res["enqueued_count"], 9)
+        claimed_codes: list[str] = []
+        for _ in range(9):
+            rc, ev = ris.claim_event(now=now, state_dir=self.state_dir)
+            self.assertEqual(rc, 0)
+            assert ev is not None
+            claimed_codes.append(ev["payload"]["thscode"])
+        self.assertEqual(
+            claimed_codes,
+            ["000006.SZ", "000005.SZ", "000002.SZ", "000004.SZ", "000007.SZ", "000008.SZ", "000009.SZ", "000010.SZ", "000003.SZ"],
+        )
+        self.assertNotIn("000001.SZ", claimed_codes)
+
+    def test_action_card_privacy_zero_leak_heartbeat_and_feishu_gate(self) -> None:
+        """Hard Red-Light #6: action card fields stay strictly local_chat_only; heartbeat zero-leak; scan_privacy catches payload and rendered_card."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成隐私测试", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        quotes = {
+            "000001.SZ": {"name": "合成隐私测试", "cur": 9.1, "prev": 10.0, "open": 9.8, "high": 9.8, "low": 9.0, "pct": -9.0, "turn": 2.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(res["enqueued_count"], 2)  # portfolio_negative_alpha + position_defense
+        for _ in range(2):
+            _, ev = ris.claim_event(now=now, state_dir=self.state_dir)
+            assert ev is not None
+            self.assertEqual(ev["delivery_channel"], "local_chat_only")
+            self.assertIs(ev["allow_feishu"], False)
+            # P0-3: claim_event attaches rendered_card for both position_defense & portfolio_negative_alpha
+            self.assertIn("rendered_card", ev)
+            self.assertIsInstance(ev["rendered_card"], str)
+            self.assertTrue(ev["rendered_card"].strip())
+            # P0-2: Feishu privacy gate MUST detect both structured event payload and rendered_card text!
+            self.assertTrue(ris.scan_privacy(ev["payload"]))
+            self.assertTrue(ris.scan_privacy({"content": ev["rendered_card"]}))
+
+        hb = ris.get_heartbeat(trade_date=self.trade_date, state_dir=self.state_dir, now=now)
+        self.assertEqual(ris.scan_privacy(hb["stats"]), [])
+        self.assertEqual(ris.scan_privacy({"line": hb["line"]}), [])
+        self.assertNotIn("000001", hb["line"])
+        self.assertNotIn("合成隐私测试", hb["line"])
+
+    def test_p0_1_defense_levels_no_inversion_and_no_zero_width_rebound_zone(self) -> None:
+        """P0-1 regression: verify 4 defense_levels boundary invariants (no price inversions, no [cur, cur])."""
+        # 1) cur >= valid_cost AND valid_ma10 > cur -> defense_line must fall back to valid_cost (<= cur), NOT ma10 (> cur)
+        dl1 = ris._compute_defense_levels(
+            cur=10.2, cost=10.0, ma10=10.5, ma20=9.8, prev=10.1,
+            day_high=10.3, day_low=10.0, limit_down=9.09,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertEqual(dl1["defense_line"], 10.0)
+        self.assertEqual(dl1["defense_basis"], "breakeven_cost")
+        self.assertLessEqual(dl1["defense_line"], 10.2)
+        self.assertIsNotNone(dl1["invalidation_line"])
+        self.assertLessEqual(dl1["invalidation_line"], dl1["defense_line"])
+
+        # 2) Deep loss > -10% (cur <= cost * 0.90) with no lower anchor -> invalidation_line MUST be None (never stop10 >= cur)
+        dl2_none = ris._compute_defense_levels(
+            cur=8.8, cost=10.0, ma10=9.5, ma20=9.2, prev=9.2,
+            day_high=9.2, day_low=8.8, limit_down=8.8,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertEqual(dl2_none["defense_line"], 8.8)
+        self.assertIsNone(dl2_none["invalidation_line"])
+        self.assertEqual(dl2_none["invalidation_basis"], "unavailable")
+
+        # Deep loss > -10% with strictly lower limit_down -> invalidation_line < cur and <= defense_line
+        dl2_ld = ris._compute_defense_levels(
+            cur=8.8, cost=10.0, ma10=9.5, ma20=9.2, prev=9.2,
+            day_high=9.2, day_low=8.7, limit_down=8.28,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertEqual(dl2_ld["defense_line"], 8.7)
+        self.assertEqual(dl2_ld["invalidation_line"], 8.28)
+        self.assertLess(dl2_ld["invalidation_line"], 8.8)
+        self.assertLessEqual(dl2_ld["invalidation_line"], dl2_ld["defense_line"])
+
+        # 3) Global invariant: invalidation_line < defense_line <= cur even when day_low < cost * 0.92 (no same-price duplication)
+        dl3 = ris._compute_defense_levels(
+            cur=9.3, cost=10.0, ma10=10.5, ma20=10.2, prev=9.8,
+            day_high=9.8, day_low=9.1, limit_down=None,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertEqual(dl3["defense_line"], 9.1)
+        self.assertIsNone(dl3["invalidation_line"])
+        self.assertEqual(dl3["invalidation_basis"], "unavailable")
+
+        # 4) rebound_trim_zone strictly > cur; at intraday high with no overhead anchor -> None (never [cur, cur])
+        dl4 = ris._compute_defense_levels(
+            cur=11.0, cost=10.0, ma10=10.4, ma20=9.9, prev=10.0,
+            day_high=11.0, day_low=10.1, limit_down=9.0, limit_up=11.0,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertIsNone(dl4["rebound_trim_zone"])
+        self.assertEqual(dl4["rebound_trim_basis"], "unavailable")
+        self.assertLessEqual(dl4["defense_line"], 11.0)
+        self.assertLess(dl4["invalidation_line"], dl4["defense_line"])
+
+        # rebound_trim_zone upper edge capped at limit_up when valid
+        dl5 = ris._compute_defense_levels(
+            cur=10.5, cost=10.0, ma10=10.2, ma20=9.8, prev=10.0,
+            day_high=10.95, day_low=10.1, limit_down=9.0, limit_up=11.0,
+            is_ex_div=False, ma_unadjusted=False,
+        )
+        self.assertEqual(dl5["rebound_trim_zone"], [10.95, 11.0])
+
+        # With valid overhead anchor -> strictly cur < low_z < high_z
+        self.assertIsNotNone(dl1["rebound_trim_zone"])
+        self.assertGreater(dl1["rebound_trim_zone"][0], 10.2)
+        self.assertGreater(dl1["rebound_trim_zone"][1], dl1["rebound_trim_zone"][0])
+
+    def test_p0_3_claim_cli_attaches_rendered_card_and_omits_for_non_position_events(self) -> None:
+        """P0-3 regression: claim CLI outputs rendered_card for position/portfolio events and keeps non-position events unchanged."""
+        import io
+        from contextlib import redirect_stdout
+
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成渲染测试", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        quotes = {
+            "000001.SZ": {"name": "合成渲染测试", "cur": 9.1, "prev": 10.0, "open": 9.8, "high": 9.8, "low": 9.0, "pct": -9.0, "turn": 2.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        now = dt.datetime(2026, 12, 25, 10, 5, tzinfo=SH)
+        code, res = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(res["enqueued_count"], 2)
+
+        buf1 = io.StringIO()
+        with redirect_stdout(buf1):
+            rc1 = ris.main(["claim", "--now", now.isoformat(), "--state-dir", str(self.state_dir)])
+        self.assertEqual(rc1, 0)
+        ev1 = json.loads(buf1.getvalue())
+        self.assertEqual(ev1["event_type"], "portfolio_negative_alpha")
+        self.assertIn("组合负 Alpha 失血", ev1["rendered_card"])
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = ris.main(["claim", "--now", now.isoformat(), "--state-dir", str(self.state_dir)])
+        self.assertEqual(rc2, 0)
+        ev2 = json.loads(buf2.getvalue())
+        self.assertEqual(ev2["event_type"], "position_defense")
+        self.assertIn("【持仓行动卡片】合成渲染测试 (000001.SZ)", ev2["rendered_card"])
+        self.assertNotIn("防守位 None", ev2["rendered_card"])
+
+        # Non-position event (market_light_shift) MUST NOT have rendered_card attached
+        sdir_mkt = self.root / "sentinel_mkt_no_card"
+        c_m, _ = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=sdir_mkt, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_positions=True,
+            heatmap_fetcher=lambda u, t: {
+                "stale": False,
+                "market_breadth": {
+                    "decliner_share_pct": 85.0,
+                    "median_daily_return_pct": -2.4,
+                    "coverage_pct": 99.5,
+                    "sampled_at": (now - dt.timedelta(seconds=10)).isoformat(),
+                },
+            },
+        )
+        self.assertEqual(c_m, 0)
+        _, ev_mkt = ris.claim_event(now=now, state_dir=sdir_mkt)
+        assert ev_mkt is not None
+        self.assertEqual(ev_mkt["event_type"], "market_light_shift")
+        self.assertNotIn("rendered_card", ev_mkt)
+
+    def test_p1_1_profit_protection_requires_prior_profit_recorded_counterexample(self) -> None:
+        """P1-1 regression: newly opened or barely-green (+0.3%) pullback MUST NOT fire profit_protection; intraday cache peak >= 2.5% DOES fire."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 6.0, "track": "active", "prev_close_for_ex_div": 10.0},
+        })
+        # 1) Counterexample: newly opened at cost=10.0 (prev=10.0, no prior >=2.5% peak), cur=10.03 (+0.3%), high=10.35 (dd=3.09%), below MA10
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "刚建仓趋势", "quantity": 1000, "cost": 10.0, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "刚建仓活跃", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        quotes_new = {
+            "000001.SZ": {"name": "刚建仓趋势", "cur": 10.03, "prev": 10.0, "open": 10.1, "high": 10.35, "low": 10.0, "pct": 0.3, "turn": 2.0},
+            "000002.SZ": {"name": "刚建仓活跃", "cur": 10.03, "prev": 10.0, "open": 10.1, "high": 10.35, "low": 10.0, "pct": 0.3, "turn": 6.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        code0, res0 = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_new,
+        )
+        self.assertEqual(code0, 0)
+        for _ in range(res0["enqueued_count"]):
+            _, ev = ris.claim_event(now=t0, state_dir=self.state_dir)
+            assert ev is not None
+            cond_types = {c["type"] for c in ev["payload"]["conditions"]}
+            self.assertNotIn("profit_protection", cond_types)
+            ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # 2) Positive path via intraday cache peak: first observe +3.5% (writes intraday peak), then pull back to +0.8% -> fires profit_protection!
+        sdir2 = self.root / "sentinel_pp_pos"
+        _write_ma_cache(sdir2, self.trade_date, {
+            "000001.SZ": {"ma10": 10.2, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held_one = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "日内峰值回落", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        # Step A: +3.5% (no alert fired, only caches intraday peak = 3.5%)
+        rc_a, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir2, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_one,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "日内峰值回落", "cur": 10.35, "prev": 10.0, "open": 10.1, "high": 10.35, "low": 10.05, "pct": 3.5, "turn": 2.0},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        self.assertEqual(rc_a, 1)
+        # Step B: pulls back to +0.8% (below MA10=10.2 & dd=2.61%) -> cached peak 3.5 >= 2.5 satisfies prior_profit_recorded!
+        t1 = t0 + dt.timedelta(minutes=10)
+        rc_b, _ = ris.run_precheck(
+            now=t1, trade_date=self.trade_date, state_dir=sdir2, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_one,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "日内峰值回落", "cur": 10.08, "prev": 10.0, "open": 10.1, "high": 10.35, "low": 10.05, "pct": 0.8, "turn": 2.0},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        self.assertEqual(rc_b, 0)
+        _, ev_pp = ris.claim_event(now=t1, state_dir=sdir2)
+        assert ev_pp is not None
+        pp_conds = [c for c in ev_pp["payload"]["conditions"] if c["type"] == "profit_protection"]
+        self.assertEqual(len(pp_conds), 1)
+        self.assertTrue(pp_conds[0]["prior_profit_recorded"])
+        self.assertEqual(pp_conds[0]["peak_pnl_scope"], "intraday_cache_only")
+        self.assertAlmostEqual(pp_conds[0]["intraday_cache_peak_pnl_pct"], 3.5)
+
+    def test_p1_2_portfolio_negative_alpha_upgrade_and_position_defense_coexist_without_swallowing(self) -> None:
+        """P1-2 regression: portfolio_negative_alpha severe upgrade & position_defense (emergency + regular) coexist in priority order."""
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成暴跌", "quantity": 2000, "cost": 10.0, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成小跌", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        # Round 1: portfolio alpha = -2.33pp (warning), 000001=-3% (below MA10), 000002=-1% (below MA10)
+        q_r1 = {
+            "000001.SZ": {"name": "合成暴跌", "cur": 9.7, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.65, "pct": -3.0, "turn": 2.0},
+            "000002.SZ": {"name": "合成小跌", "cur": 9.9, "prev": 10.0, "open": 10.0, "high": 10.0, "low": 9.88, "pct": -1.0, "turn": 1.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        rc1, res1 = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_r1,
+        )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(res1["enqueued_count"], 3)
+        for _ in range(3):
+            _, ev = ris.claim_event(now=t0, state_dir=self.state_dir)
+            assert ev is not None
+            ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        # Round 2 (within 120m/180m cooldown): 000001 plunges to -10.5% (emergency deep_loss_10) AND portfolio alpha hits -7.33pp (severe upgrade)
+        t1 = t0 + dt.timedelta(minutes=20)
+        q_r2 = {
+            "000001.SZ": {"name": "合成暴跌", "cur": 8.95, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 8.95, "pct": -10.5, "turn": 3.0},
+            "000002.SZ": {"name": "合成小跌", "cur": 9.9, "prev": 10.0, "open": 10.0, "high": 10.0, "low": 9.88, "pct": -1.0, "turn": 1.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        rc2, res2 = ris.run_precheck(
+            now=t1, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: q_r2,
+        )
+        self.assertEqual(rc2, 0)
+        # Neither swallows the other: emergency position_defense (000001) + severe portfolio_negative_alpha BOTH enqueue!
+        self.assertEqual(res2["enqueued_count"], 2)
+        _, ev_first = ris.claim_event(now=t1, state_dir=self.state_dir)
+        _, ev_second = ris.claim_event(now=t1, state_dir=self.state_dir)
+        assert ev_first is not None and ev_second is not None
+        self.assertEqual(ev_first["event_type"], "position_defense")
+        self.assertTrue(ev_first["is_emergency"])
+        self.assertEqual(ev_second["event_type"], "portfolio_negative_alpha")
+        self.assertEqual(ev_second["payload"]["severity"], "severe")
+
+    def test_p1_5_cleared_position_purges_cooldown_upgrade_cooldown_peak_and_pending_events(self) -> None:
+        """P1-5 regression: clearing a position purges pos:<code> cooldowns, intraday peak PnL, and pending alerts so same-day re-entry is never swallowed."""
+        ov_path = self.runtime_dir / "intraday_position_overrides.json"
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 10.0, "ma20": 9.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成清仓再买", "quantity": 1000, "cost": 10.0, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成留守", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        # Trigger & ack 000001.SZ -> writes cooldowns["pos:000001.SZ"] and position_peak_pnl_pct
+        q_hit = {
+            "000001.SZ": {"name": "合成清仓再买", "cur": 10.05, "prev": 10.0, "open": 10.2, "high": 10.4, "low": 10.0, "pct": 0.5, "turn": 2.0},
+            "000002.SZ": {"name": "合成留守", "cur": 10.2, "prev": 10.0, "open": 10.0, "high": 10.2, "low": 10.0, "pct": 2.0, "turn": 1.0},
+            "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+        }
+        rc0, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            overrides_path=ov_path, finagent_db=None, skip_market_light=True,
+            holdings_loader=lambda: held, quote_fetcher=lambda syms: q_hit,
+        )
+        self.assertEqual(rc0, 0)
+        _, ev0 = ris.claim_event(now=t0, state_dir=self.state_dir)
+        assert ev0 is not None
+        ris.ack_event(event_id=ev0["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+
+        st_before = json.loads((self.state_dir / f"sentinel_state_{self.trade_date}.json").read_text(encoding="utf-8"))
+        self.assertIn("pos:000001.SZ", st_before["cooldowns"])
+        self.assertIn("000001.SZ", st_before["position_peak_pnl_pct"])
+
+        # Clear 000001.SZ via override CLI -> immediately purges sentinel cooldown & peak for 000001.SZ!
+        t_clr = t0 + dt.timedelta(minutes=10)
+        clr_res = rph.manage_position_override(
+            action="clear",
+            code="000001.SZ",
+            trade_date=self.trade_date,
+            overrides_path=ov_path,
+            runtime_dir=self.runtime_dir,
+            state_dir=self.state_dir,
+            now=t_clr,
+        )
+        self.assertEqual(clr_res["sentinel_state_clear"]["cooldowns_removed"], 1)
+        self.assertEqual(clr_res["sentinel_state_clear"]["peaks_removed"], 1)
+
+        st_after_clr = json.loads((self.state_dir / f"sentinel_state_{self.trade_date}.json").read_text(encoding="utf-8"))
+        self.assertNotIn("pos:000001.SZ", st_after_clr["cooldowns"])
+        self.assertNotIn("000001.SZ", st_after_clr["position_peak_pnl_pct"])
+
+        # Re-enter 000001.SZ same day via override add -> new defense alert MUST fire (not swallowed by old 120m cooldown)!
+        t_re = t0 + dt.timedelta(minutes=20)
+        rph.manage_position_override(
+            action="add",
+            code="000001.SZ",
+            qty=500,
+            cost=10.5,
+            trade_date=self.trade_date,
+            overrides_path=ov_path,
+            runtime_dir=self.runtime_dir,
+            state_dir=self.state_dir,
+            now=t_re,
+            ma_refresher=lambda c, d: {"status": "ok", "gaps": []},
+        )
+        rc_re, res_re = ris.run_precheck(
+            now=t_re, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            overrides_path=ov_path, finagent_db=None, skip_market_light=True,
+            holdings_loader=lambda: held, quote_fetcher=lambda syms: q_hit,
+        )
+        self.assertEqual(rc_re, 0)
+        self.assertEqual(res_re["enqueued_count"], 1)
+        _, ev_re = ris.claim_event(now=t_re, state_dir=self.state_dir)
+        assert ev_re is not None
+        self.assertEqual(ev_re["payload"]["thscode"], "000001.SZ")
+        self.assertTrue(ev_re["payload"]["override_applied"])
+
+    def test_egm_r2_fixes_ex_div_override_ma_guard_dual_lock_rebound_and_orphan_purge(self) -> None:
+        """EGM R2 blind-review regressions: ex-div cost override MA guard, limit_down+deep_loss dual lock, severe rebound silence, no-mkdir clear & orphan pending purge."""
+        # 1) Ex-div day with manual override --cost 48.0 MUST still detect unadjusted ma_cache (ma10=98.0 vs prev=50.0)
+        sdir_ex = self.root / "sentinel_ex_ov"
+        ov_ex = self.runtime_dir / "ov_ex.json"
+        _write_ma_cache(sdir_ex, self.trade_date, {
+            "000001.SZ": {"ma10": 98.0, "ma20": 95.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 100.0},
+        })
+        held_ex = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成除权复权成本", "quantity": 1000, "cost": 96.0, "price": 100.0},
+        ])
+        t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        rph.manage_position_override(
+            action="update", code="000001.SZ", cost=48.0,
+            trade_date=self.trade_date, overrides_path=ov_ex, runtime_dir=self.runtime_dir, state_dir=sdir_ex, now=t0,
+        )
+        rc_ex, res_ex = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir_ex, runtime_dir=self.runtime_dir,
+            overrides_path=ov_ex, finagent_db=None, skip_market_light=True,
+            holdings_loader=lambda: held_ex,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "XR合成除权复权成本", "cur": 51.0, "prev": 50.0, "open": 50.2, "high": 51.2, "low": 50.0, "pct": 2.0, "turn": 1.5},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        # No false trend_below_ma10 despite cost_overridden=True!
+        self.assertEqual(rc_ex, 1)
+        self.assertEqual(res_ex["enqueued_count"], 0)
+
+        # 2) limit_down + deep_loss_10 fired together -> ack locks BOTH upgrade keys so 1-cent bounce does NOT re-fire deep_loss_10!
+        sdir_dl = self.root / "sentinel_dual_lock"
+        _write_ma_cache(sdir_dl, self.trade_date, {
+            "300001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.5},
+        })
+        held_dl = _make_holdings([
+            {"code": "300001", "thscode": "300001.SZ", "exchange": "SZ", "name": "合成跌停深亏", "quantity": 1000, "cost": 10.0, "price": 9.5},
+        ])
+        rc_ld, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir_dl, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_dl,
+            quote_fetcher=lambda syms: {
+                "300001.SZ": {"name": "合成跌停深亏", "cur": 7.60, "prev": 9.50, "open": 8.0, "high": 8.0, "low": 7.60, "pct": -20.0, "turn": 3.0, "limit_down_price": 7.60, "limit_up_price": 11.40},
+                "000300.SH": {"name": "沪深300", "cur": 3200.0, "prev": 4000.0, "pct": -20.0},
+            },
+        )
+        self.assertEqual(rc_ld, 0)
+        _, ev_ld = ris.claim_event(now=t0, state_dir=sdir_dl)
+        assert ev_ld is not None
+        self.assertEqual(ev_ld["upgrade_cooldown_key"], "pos:300001.SZ:limit_down")
+        self.assertIn("pos:300001.SZ:deep_loss_10", ev_ld.get("extra_upgrade_cooldown_keys") or [])
+        ris.ack_event(event_id=ev_ld["event_id"], status="delivered", now=t0, state_dir=sdir_dl)
+        # 5m later: 1-cent bounce off limit-down (7.61, still -23.9% deep loss) -> MUST NOT spam another emergency alert!
+        rc_bounce, res_bounce = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=5), trade_date=self.trade_date, state_dir=sdir_dl, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_dl,
+            quote_fetcher=lambda syms: {
+                "300001.SZ": {"name": "合成跌停深亏", "cur": 7.61, "prev": 9.50, "open": 8.0, "high": 8.0, "low": 7.60, "pct": -19.89, "turn": 3.1, "limit_down_price": 7.60, "limit_up_price": 11.40},
+                "000300.SH": {"name": "沪深300", "cur": 3200.0, "prev": 4000.0, "pct": -20.0},
+            },
+        )
+        self.assertEqual(rc_bounce, 1)
+        self.assertEqual(res_bounce["enqueued_count"], 0)
+
+        # 3) portfolio_negative_alpha severe (-3.5pp) delivered -> renders top_draggers AND does NOT re-fire warning on bounce to -2.2pp after 180m!
+        sdir_pa = self.root / "sentinel_pa_rebound"
+        _write_ma_cache(sdir_pa, self.trade_date, {
+            "000001.SZ": {"ma10": 9.0, "ma20": 8.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held_pa = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成拖累股", "quantity": 1000, "cost": 9.5, "price": 10.0},
+        ])
+        rc_pa1, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir_pa, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_pa,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "合成拖累股", "cur": 9.65, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.6, "pct": -3.5, "turn": 1.5},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        self.assertEqual(rc_pa1, 0)
+        _, ev_pa = ris.claim_event(now=t0, state_dir=sdir_pa)
+        assert ev_pa is not None
+        self.assertEqual(ev_pa["event_type"], "portfolio_negative_alpha")
+        self.assertIn("主要拖累：合成拖累股", ev_pa["rendered_card"])
+        ris.ack_event(event_id=ev_pa["event_id"], status="delivered", now=t0, state_dir=sdir_pa)
+        # 200m later (13:10): rebounds to -2.2pp -> MUST stay silent (base cooldown aligned to 24h on severe)!
+        t_reb = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
+        rc_pa2, _ = ris.run_precheck(
+            now=t_reb, trade_date=self.trade_date, state_dir=sdir_pa, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_pa,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "合成拖累股", "cur": 9.78, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.6, "pct": -2.2, "turn": 1.5},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        self.assertEqual(rc_pa2, 1)
+
+        # 4) clear_position_state on non-existent state_dir MUST NOT create directories, and run_precheck purges orphan pending events!
+        nonexistent_sdir = self.root / "never_created_sentinel"
+        noop_res = ris.clear_position_state("000001.SZ", trade_date=self.trade_date, state_dir=nonexistent_sdir, now=t0)
+        self.assertEqual(noop_res["status"], "noop")
+        self.assertFalse(nonexistent_sdir.exists())
+
+        sdir_orp = self.root / "sentinel_orphan"
+        _write_ma_cache(sdir_orp, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 9.0, "ma20": 8.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held_both = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "亏损孤儿", "quantity": 1000, "cost": 10.5, "price": 10.0},
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "留守股", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        # Enqueue pending event for losing stock 000001.SZ (no peak, not acked -> no cooldowns!)
+        rc_o1, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir_orp, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_both,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "亏损孤儿", "cur": 9.8, "prev": 10.0, "open": 9.9, "high": 9.95, "low": 9.75, "pct": -2.0, "turn": 1.5},
+                "000002.SZ": {"name": "留守股", "cur": 10.1, "prev": 10.0, "open": 10.0, "high": 10.1, "low": 10.0, "pct": 1.0, "turn": 1.0},
+                "000300.SH": {"name": "沪深300", "cur": 3950.0, "prev": 4000.0, "pct": -1.25},
+            },
+        )
+        self.assertEqual(rc_o1, 0)
+        # Next round: 000001.SZ disappeared from holdings -> run_precheck MUST purge its orphan pending event!
+        held_only_2 = _make_holdings([
+            {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "留守股", "quantity": 1000, "cost": 10.0, "price": 10.0},
+        ])
+        rc_o2, _ = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=5), trade_date=self.trade_date, state_dir=sdir_orp, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_only_2,
+            quote_fetcher=lambda syms: {
+                "000002.SZ": {"name": "留守股", "cur": 10.1, "prev": 10.0, "open": 10.0, "high": 10.1, "low": 10.0, "pct": 1.0, "turn": 1.0},
+                "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
+            },
+        )
+        self.assertEqual(rc_o2, 1)
+        rc_cl, ev_cl = ris.claim_event(now=t0 + dt.timedelta(minutes=5), state_dir=sdir_orp)
+        self.assertEqual(rc_cl, 1)
+        self.assertIsNone(ev_cl)
+
+        # 5) Same-day clear -> add on T-1 stock OR update --cost MUST NOT false-trigger profit_protection!
+        sdir_re = self.root / "sentinel_re_add_pp"
+        ov_re = self.runtime_dir / "ov_re_pp.json"
+        _write_ma_cache(sdir_re, self.trade_date, {
+            "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.5},
+        })
+        held_t1 = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成再买", "quantity": 1000, "cost": 9.5, "price": 10.5},
+        ])
+        rph.manage_position_override(
+            action="clear", code="000001.SZ", trade_date=self.trade_date,
+            overrides_path=ov_re, runtime_dir=self.runtime_dir, state_dir=sdir_re, now=t0,
+        )
+        rph.manage_position_override(
+            action="add", code="000001.SZ", qty=500, cost=10.0, trade_date=self.trade_date,
+            overrides_path=ov_re, runtime_dir=self.runtime_dir, state_dir=sdir_re, now=t0,
+            ma_refresher=lambda c, d: {"status": "ok", "gaps": []},
+        )
+        rc_pp_re, _ = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=sdir_re, runtime_dir=self.runtime_dir,
+            overrides_path=ov_re, finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_t1,
+            quote_fetcher=lambda syms: {
+                # cur=10.05 (+0.5% vs new cost 10.0, below MA10=10.5); prev=10.5 MUST NOT trigger profit_protection!
+                "000001.SZ": {"name": "合成再买", "cur": 10.05, "prev": 10.5, "open": 10.2, "high": 10.4, "low": 10.0, "pct": -4.29, "turn": 2.0},
+                "000300.SH": {"name": "沪深300", "cur": 3840.0, "prev": 4000.0, "pct": -4.0},
+            },
+        )
+        self.assertEqual(rc_pp_re, 0)
+        _, ev_pp_re = ris.claim_event(now=t0, state_dir=sdir_re)
+        assert ev_pp_re is not None
+        self.assertNotIn("profit_protection", {c["type"] for c in ev_pp_re["payload"]["conditions"]})
 
 
 if __name__ == "__main__":

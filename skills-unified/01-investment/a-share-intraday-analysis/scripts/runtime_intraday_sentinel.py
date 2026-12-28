@@ -56,13 +56,17 @@ from runtime_duckdb_lock import query_hithink_duckdb_json
 from runtime_feishu_deliver import scan_privacy
 from runtime_private_holdings import (
     ACTIVE_TURNOVER_THRESHOLD_PCT,
+    CONCENTRATION_THRESHOLD_PCT,
     DRAWDOWN_ALERT_THRESHOLD_PCT,
+    HS300_TENCENT_SYMBOL,
     _load_portfolio_holdings_module,
     _normalize_thscode,
     _parse_positive_float,
     apply_position_overrides,
     code_to_tencent_symbol,
+    compute_portfolio_day_performance,
     detect_ex_dividend_gap,
+    extract_hs300_pct,
     fetch_tencent_quotes,
     load_active_overrides,
 )
@@ -90,7 +94,9 @@ EVENT_TTL_SEC = 900          # 15 minutes
 EVENT_LEASE_SEC = 600        # 10 minutes
 MAX_EVENT_RETRIES = 1
 COOLDOWN_SEC = 120 * 60      # 120 minutes
-DAILY_QUOTA_LIMIT = 4
+PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC = 180 * 60        # 180 minutes
+PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Max 1 severe upgrade per day
+DAILY_QUOTA_LIMIT = 8
 
 # Timeout budgets (total wall-clock <= 10s < Orca --precheck-timeout 15)
 TOTAL_PRECHECK_BUDGET_SEC = 10.0
@@ -118,18 +124,24 @@ MIN_STEP_BUDGET_SEC = 0.3
 EVENT_TYPE_PRIORITY: dict[str, int] = {
     "ma_cache_missing": 0,
     "market_light_shift": 1,
-    "position_defense": 2,
-    "catalyst_alert": 3,
-    "finagent_offline": 4,
+    "portfolio_negative_alpha": 2,
+    "position_defense": 3,
+    "catalyst_alert": 4,
+    "finagent_offline": 5,
 }
 
-# Position defense thresholds
+# Position defense & drawdown-reduction thresholds
 BOARD_RAPID_MOVE_THRESHOLDS: dict[str, float] = {
     "main": 4.0,
     "20cm": 6.0,
     "bj": 8.0,
 }
 INTRADAY_PROMOTION_TURNOVER_PCT = 8.0
+PROFIT_PROTECTION_MAX_GAIN_PCT = 2.5
+DEEP_LOSS_WARN_PCT = -8.0
+DEEP_LOSS_EMERGENCY_PCT = -10.0
+PORTFOLIO_NEG_ALPHA_WARN_PP = -2.0
+PORTFOLIO_NEG_ALPHA_SEVERE_PP = -3.0
 
 # Event 2 thresholds (market light shift)
 HEATMAP_MIN_COVERAGE_PCT = 95.0
@@ -694,6 +706,8 @@ def _default_sentinel_state(trade_date: str) -> dict[str, Any]:
         "finagent_cursor_id": None,
         "finagent_offline_alerted_today": False,
         "theme_mentions": {},
+        # Intraday / in-cache peak unrealized PnL (%) observed on trade_date only (not multi-day history).
+        "position_peak_pnl_pct": {},
     }
 
 
@@ -722,11 +736,14 @@ def _build_event(
     now: dt.datetime,
     is_emergency: bool = False,
     upgrade_cooldown_key: str | None = None,
+    extra_upgrade_cooldown_keys: list[str] | None = None,
     consumes_quota: bool = True,
+    cooldown_sec: int = COOLDOWN_SEC,
+    upgrade_cooldown_sec: int | None = None,
 ) -> dict[str, Any]:
     event_id = f"{trade_date.replace('-', '')}-{event_type}-{uuid.uuid4().hex[:10]}"
     ts_iso = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
-    return {
+    ev: dict[str, Any] = {
         "schema_version": 1,
         "event_id": event_id,
         "trade_date": trade_date,
@@ -734,6 +751,8 @@ def _build_event(
         "dedupe_key": dedupe_key,
         "cooldown_key": cooldown_key,
         "upgrade_cooldown_key": upgrade_cooldown_key,
+        "cooldown_sec": int(cooldown_sec),
+        "upgrade_cooldown_sec": int(upgrade_cooldown_sec) if upgrade_cooldown_sec is not None else int(cooldown_sec),
         "is_emergency": bool(is_emergency),
         "consumes_quota": bool(consumes_quota),
         "status": "pending",
@@ -749,6 +768,380 @@ def _build_event(
         "allow_feishu": False,
         "payload": payload,
     }
+    if extra_upgrade_cooldown_keys:
+        ev["extra_upgrade_cooldown_keys"] = list(dict.fromkeys(str(k) for k in extra_upgrade_cooldown_keys if k))
+    return ev
+
+
+def _position_severity_rank(event: dict[str, Any]) -> int:
+    """Rank position_defense severity (lower = higher priority)."""
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    conditions = payload.get("conditions") if isinstance(payload.get("conditions"), list) else []
+    best = 5
+    for cond in conditions:
+        if not isinstance(cond, dict):
+            continue
+        ctype = str(cond.get("type") or "")
+        if ctype == "limit_down":
+            best = min(best, 0)
+        elif ctype == "deep_loss_alert" and cond.get("severity") == "emergency":
+            best = min(best, 1)
+        elif ctype == "deep_loss_alert":
+            best = min(best, 2)
+        elif ctype in ("trend_below_ma10", "profit_protection", "active_drawdown_from_high"):
+            best = min(best, 3)
+        elif ctype == "board_rapid_move" and cond.get("direction") == "plunge":
+            best = min(best, 3)
+        elif ctype in ("limit_up", "board_rapid_move"):
+            best = min(best, 4)
+    return best
+
+
+def _event_priority_key(event: dict[str, Any]) -> tuple[Any, ...]:
+    """Deterministic priority tuple for precheck quota ranking and same-timestamp claim order."""
+    is_em = 0 if event.get("is_emergency") else 1
+    ev_type = str(event.get("event_type") or "")
+    type_prio = EVENT_TYPE_PRIORITY.get(ev_type, 99)
+    if ev_type != "position_defense":
+        return (is_em, type_prio, 0, 0.0, 0.0, 0.0, 0.0, "")
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    sev_rank = _position_severity_rank(event)
+    day_pnl = _parse_float(payload.get("day_pnl"))
+    unreal_pnl = _parse_float(payload.get("unrealized_pnl"))
+    weight_pct = _parse_float(payload.get("weight_pct")) or 0.0
+    day_loss = abs(min(day_pnl, 0.0)) if day_pnl is not None else 0.0
+    unreal_loss = abs(min(unreal_pnl, 0.0)) if unreal_pnl is not None else 0.0
+    primary_loss = max(day_loss, unreal_loss)
+    return (
+        is_em,
+        type_prio,
+        sev_rank,
+        -primary_loss,
+        -day_loss,
+        -unreal_loss,
+        -weight_pct,
+        str(payload.get("thscode") or ""),
+    )
+
+
+def _compute_defense_levels(
+    *,
+    cur: float,
+    cost: float | None,
+    ma10: float | None,
+    ma20: float | None,
+    prev: float | None,
+    day_high: float | None,
+    day_low: float | None,
+    limit_down: float | None,
+    limit_up: float | None = None,
+    is_ex_div: bool,
+    ma_unadjusted: bool,
+) -> dict[str, Any]:
+    """Derive deterministic rule-based objective risk reference levels (reference_only).
+
+    Hard rules:
+      * When `is_ex_div` is True, unadjusted cost is STRICTLY excluded from defense/invalidation
+        levels; when `ma_unadjusted` is True, unadjusted MA10/MA20 are strictly excluded as well.
+      * Global invariants enforced before return:
+          - defense_line (if set) <= cur
+          - invalidation_line (if set) < cur
+          - if both are set: invalidation_line < defense_line <= cur (no duplicate same-price line)
+          - rebound_trim_zone (if set): cur < low < high (capped by limit_up when valid; never [cur, cur])
+    """
+    valid_cost = None if is_ex_div else cost
+    valid_ma10 = None if ma_unadjusted else ma10
+    valid_ma20 = None if ma_unadjusted else ma20
+    cur_r = round(cur, 4)
+
+    # 1) defense_line: objective support / breakeven reference (must satisfy <= cur)
+    defense_line: float | None = None
+    defense_basis = "unavailable"
+    if valid_cost is not None and cur >= valid_cost:
+        if valid_ma10 is not None and valid_cost <= valid_ma10 <= cur:
+            defense_line = round(valid_ma10, 4)
+            defense_basis = "ma10_above_cost"
+        else:
+            defense_line = round(valid_cost, 4)
+            defense_basis = "breakeven_cost"
+    elif valid_ma10 is not None and cur >= valid_ma10:
+        defense_line = round(valid_ma10, 4)
+        defense_basis = "ma10"
+    elif valid_ma20 is not None and cur >= valid_ma20:
+        defense_line = round(valid_ma20, 4)
+        defense_basis = "ma20"
+    elif day_low is not None and day_low <= cur:
+        defense_line = round(day_low, 4)
+        defense_basis = "intraday_low"
+
+    if defense_line is not None and defense_line > cur_r:
+        defense_line = None
+        defense_basis = "unavailable"
+
+    # 2) rebound_trim_zone: strictly above cur; never zero-width [cur, cur]; capped by limit_up when valid
+    above_anchors = sorted({
+        round(v, 4)
+        for v in (valid_ma10, valid_ma20, valid_cost, prev, day_high)
+        if v is not None and v > cur and round(v, 4) > cur_r
+    })
+    rebound_trim_zone: list[float] | None = None
+    rebound_trim_basis = "unavailable"
+    if above_anchors:
+        low_z = above_anchors[0]
+        if len(above_anchors) >= 2 and above_anchors[1] <= low_z * 1.06:
+            high_z = above_anchors[1]
+        else:
+            high_z = round(low_z * 1.015, 4)
+        if limit_up is not None and round(limit_up, 4) > low_z:
+            high_z = min(high_z, round(limit_up, 4))
+        if low_z > cur_r and high_z > low_z:
+            rebound_trim_zone = [low_z, high_z]
+            rebound_trim_basis = "nearest_overhead_reference"
+
+    # 3) invalidation_line: strictly below cur and strictly below defense_line (no same-price duplication)
+    def _valid_inv(val: float | None) -> float | None:
+        if val is None:
+            return None
+        rounded = round(val, 4)
+        if rounded >= cur_r:
+            return None
+        if defense_line is not None and rounded >= defense_line - 1e-6:
+            return None
+        return rounded
+
+    invalidation_line: float | None = None
+    invalidation_basis = "unavailable"
+    low_inv = _valid_inv(day_low)
+    ld_inv = _valid_inv(limit_down)
+
+    if valid_cost is not None and cur <= valid_cost * (1.0 + DEEP_LOSS_WARN_PCT / 100.0):
+        stop10_inv = _valid_inv(valid_cost * (1.0 + DEEP_LOSS_EMERGENCY_PCT / 100.0))
+        if stop10_inv is not None:
+            invalidation_line = stop10_inv
+            invalidation_basis = "cost_minus_10pct_emergency"
+        elif low_inv is not None:
+            invalidation_line = low_inv
+            invalidation_basis = "intraday_low"
+        elif ld_inv is not None:
+            invalidation_line = ld_inv
+            invalidation_basis = "limit_down_price"
+    else:
+        ma20_inv = _valid_inv(valid_ma20)
+        stop8_inv = _valid_inv(valid_cost * (1.0 + DEEP_LOSS_WARN_PCT / 100.0)) if valid_cost is not None else None
+        if ma20_inv is not None:
+            invalidation_line = ma20_inv
+            invalidation_basis = "ma20"
+        elif stop8_inv is not None:
+            invalidation_line = stop8_inv
+            invalidation_basis = "cost_minus_8pct"
+        elif low_inv is not None:
+            invalidation_line = low_inv
+            invalidation_basis = "intraday_low"
+        elif ld_inv is not None:
+            invalidation_line = ld_inv
+            invalidation_basis = "limit_down_price"
+
+    # Global invariant hard guard: invalidation_line < cur and invalidation_line <= defense_line <= cur
+    if defense_line is not None and defense_line > cur_r:
+        defense_line = None
+        defense_basis = "unavailable"
+    if invalidation_line is not None and (
+        invalidation_line >= cur_r or (defense_line is not None and invalidation_line > defense_line)
+    ):
+        invalidation_line = None
+        invalidation_basis = "unavailable"
+
+    return {
+        "reference_only": True,
+        "note": "纯规则客观风控参考，非自动委托或买卖指令",
+        "defense_line": defense_line,
+        "defense_basis": defense_basis,
+        "rebound_trim_zone": rebound_trim_zone,
+        "rebound_trim_basis": rebound_trim_basis,
+        "invalidation_line": invalidation_line,
+        "invalidation_basis": invalidation_basis,
+        "ex_dividend_cost_excluded": bool(is_ex_div),
+    }
+
+
+def render_position_action_card(event: dict[str, Any]) -> str:
+    """Render concise local-chat-only action card for position_defense or portfolio_negative_alpha."""
+    ev_type = str(event.get("event_type") or "")
+    p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    if ev_type == "portfolio_negative_alpha":
+        sev = "紧急升级" if p.get("severity") == "severe" else "预警"
+        port_pct = p.get("portfolio_day_pct")
+        hs_pct = p.get("hs300_pct")
+        alpha = p.get("portfolio_alpha_vs_hs300_pp")
+        day_pnl = p.get("portfolio_day_pnl")
+        lines = [
+            f"【组合负 Alpha 失血{sev}】仅限本地私域查看",
+            f"组合当日加权：{port_pct:+.2f}%｜沪深300：{hs_pct:+.2f}%｜超额：{alpha:+.2f}pp"
+            if (port_pct is not None and hs_pct is not None and alpha is not None)
+            else "组合当日加权/沪深300 数据不完整",
+            f"当日持仓盈亏：{day_pnl:+.2f} 元（权重分母=仅持仓市值）" if day_pnl is not None else "当日持仓盈亏：不可用",
+        ]
+        top_draggers = p.get("top_draggers") if isinstance(p.get("top_draggers"), list) else []
+        dragger_parts = []
+        for item in top_draggers[:3]:
+            if not isinstance(item, dict):
+                continue
+            d_name = str(item.get("name") or item.get("thscode") or "").strip()
+            d_pnl_val = item.get("day_pnl")
+            if d_name and isinstance(d_pnl_val, (int, float)):
+                dragger_parts.append(f"{d_name}({d_pnl_val:+.0f}元)")
+        if dragger_parts:
+            lines.append("主要拖累：" + "、".join(dragger_parts))
+        lines.append("提示：纯规则客观风控提醒，不构成自动委托或买卖指令。")
+        return "\n".join(lines)
+
+    code = str(p.get("thscode") or "")
+    name = str(p.get("name") or "")
+    cur = p.get("cur")
+    pct = p.get("pct")
+    alpha = p.get("alpha_vs_hs300_pp")
+    mv = p.get("position_market_value")
+    wt = p.get("weight_pct")
+    overweight = " [超重>50%]" if p.get("overweight_alert") else ""
+    u_pnl = p.get("unrealized_pnl")
+    u_pct = p.get("unrealized_pnl_pct")
+    d_pnl = p.get("day_pnl")
+    vs10 = p.get("vs_ma10_pct")
+    vs20 = p.get("vs_ma20_pct")
+    dl = p.get("defense_levels") if isinstance(p.get("defense_levels"), dict) else {}
+    cond_names = [str(c.get("type")) for c in (p.get("conditions") or []) if isinstance(c, dict)]
+
+    mv_part = f"市值 {mv:,.2f} 元" if isinstance(mv, (int, float)) else "市值 --"
+    wt_part = f"权重 {wt:.2f}%（仅持仓市值）{overweight}" if isinstance(wt, (int, float)) else "权重 --"
+    u_part = (
+        f"浮盈亏 {u_pnl:+,.2f} 元（{u_pct:+.2f}%）"
+        if (isinstance(u_pnl, (int, float)) and isinstance(u_pct, (int, float)))
+        else ("浮盈亏 --（除权未复权已屏蔽）" if p.get("cost_unadjusted_ex_dividend") else "浮盈亏 --")
+    )
+    d_part = f"当日盈亏 {d_pnl:+,.2f} 元" if isinstance(d_pnl, (int, float)) else "当日盈亏 --"
+    alpha_part = f"Alpha vs 沪深300 {alpha:+.2f}pp" if isinstance(alpha, (int, float)) else "Alpha --"
+    ma_part = (
+        f"vs MA10 {vs10:+.2f}%" if isinstance(vs10, (int, float)) else "vs MA10 --"
+    ) + "｜" + (
+        f"vs MA20 {vs20:+.2f}%" if isinstance(vs20, (int, float)) else "vs MA20 --"
+    )
+    trim = dl.get("rebound_trim_zone")
+    trim_str = f"[{trim[0]}, {trim[1]}]" if isinstance(trim, list) and len(trim) == 2 else "--"
+    def_str = f"{dl['defense_line']}" if dl.get("defense_line") is not None else "--"
+    inv_str = f"{dl['invalidation_line']}" if dl.get("invalidation_line") is not None else "--"
+
+    return "\n".join([
+        f"【持仓行动卡片】{name} ({code}) {'[紧急]' if event.get('is_emergency') else ''}".strip(),
+        f"现价 {cur}（{pct:+.2f}%）｜{alpha_part}" if isinstance(pct, (int, float)) else f"现价 {cur}｜{alpha_part}",
+        f"{mv_part}｜{wt_part}",
+        f"{u_part}｜{d_part}",
+        f"均线位置：{ma_part}",
+        f"客观参考（reference_only）：防守位 {def_str}｜反抽减仓区 {trim_str}｜破位失效位 {inv_str}",
+        f"命中规则：{', '.join(cond_names) if cond_names else '--'}（非自动委托/非买卖指令）",
+    ])
+
+
+def _purge_position_state_unlocked(
+    state_dir: Path,
+    trade_date: str,
+    state: dict[str, Any],
+    thscodes_to_clear: set[str],
+    now: dt.datetime,
+) -> dict[str, int]:
+    """Remove cooldowns, upgrade_cooldowns, cached peak PnL, and pending position_defense events for cleared codes."""
+    if not thscodes_to_clear:
+        return {"cooldowns_removed": 0, "upgrade_cooldowns_removed": 0, "peaks_removed": 0, "pending_archived": 0}
+    cooldowns = state.setdefault("cooldowns", {})
+    upgrade_cooldowns = state.setdefault("upgrade_cooldowns", {})
+    peaks = state.setdefault("position_peak_pnl_pct", {})
+
+    cd_removed = 0
+    up_removed = 0
+    pk_removed = 0
+    pending_archived = 0
+    ts_iso = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+
+    for code in thscodes_to_clear:
+        cd_key = f"pos:{code}"
+        if cd_key in cooldowns:
+            del cooldowns[cd_key]
+            cd_removed += 1
+        up_prefix = f"pos:{code}:"
+        for uk in [k for k in list(upgrade_cooldowns.keys()) if k == cd_key or k.startswith(up_prefix)]:
+            del upgrade_cooldowns[uk]
+            up_removed += 1
+        if code in peaks:
+            del peaks[code]
+            pk_removed += 1
+
+    ev_dir = _events_dir(state_dir)
+    if ev_dir.is_dir():
+        for entry in sorted(ev_dir.glob("*.json")):
+            ev = _read_json_safe(entry)
+            if not isinstance(ev, dict):
+                continue
+            if (
+                ev.get("status") == "pending"
+                and ev.get("event_type") == "position_defense"
+                and str(ev.get("trade_date") or "") == trade_date
+                and str((ev.get("payload") or {}).get("thscode") or "") in thscodes_to_clear
+            ):
+                ev["status"] = "cleared"
+                ev["acked_at"] = ts_iso
+                _archive_event_unlocked(state_dir, entry, ev)
+                pending_archived += 1
+
+    return {
+        "cooldowns_removed": cd_removed,
+        "upgrade_cooldowns_removed": up_removed,
+        "peaks_removed": pk_removed,
+        "pending_archived": pending_archived,
+    }
+
+
+def clear_position_state(
+    thscode: str,
+    *,
+    trade_date: str | None = None,
+    state_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    only_peak: bool = False,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Clear sentinel cooldowns, cached intraday peak PnL, and pending defense events for a holding."""
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    day_iso = normalize_date_str(trade_date)[0] if trade_date else current.date().isoformat()
+    norm = _normalize_thscode(thscode, thscode, None)
+    if not norm:
+        return {"status": "noop", "thscode": thscode, "trade_date": day_iso}
+    sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+    # Check filesystem existence directly without calling _events_dir() (which creates directories).
+    state_exists = sentinel_state_path(day_iso, sdir).is_file()
+    events_exists = (sdir / "events").is_dir()
+    if only_peak and not state_exists:
+        return {"status": "noop", "thscode": norm, "trade_date": day_iso}
+    if not state_exists and not events_exists:
+        return {"status": "noop", "thscode": norm, "trade_date": day_iso}
+    with _sentinel_lock(sdir):
+        state = _load_state_unlocked(sdir, day_iso)
+        if only_peak:
+            peaks = state.setdefault("position_peak_pnl_pct", {})
+            removed = 1 if peaks.pop(norm, None) is not None else 0
+            if removed:
+                _save_state_unlocked(sdir, day_iso, state)
+            return {
+                "status": "ok",
+                "thscode": norm,
+                "trade_date": day_iso,
+                "cooldowns_removed": 0,
+                "upgrade_cooldowns_removed": 0,
+                "peaks_removed": removed,
+                "pending_archived": 0,
+            }
+        counts = _purge_position_state_unlocked(sdir, day_iso, state, {norm}, current)
+        if counts["cooldowns_removed"] or counts["upgrade_cooldowns_removed"] or counts["peaks_removed"]:
+            _save_state_unlocked(sdir, day_iso, state)
+    return {"status": "ok", "thscode": norm, "trade_date": day_iso, **counts}
 
 
 def _is_cooldown_active(cooldowns: dict[str, Any], key: str, now: dt.datetime) -> bool:
@@ -803,7 +1196,14 @@ def _cleanup_and_list_events_unlocked(
                 continue
         active.append((entry, ev))
 
-    active.sort(key=lambda pair: (str(pair[1].get("created_at") or ""), pair[0].name))
+    active.sort(
+        key=lambda pair: (
+            0 if pair[1].get("is_emergency") else 1,
+            str(pair[1].get("created_at") or ""),
+            _event_priority_key(pair[1]),
+            pair[0].name,
+        )
+    )
     return active, expired_by_date, dead_by_date
 
 
@@ -833,12 +1233,14 @@ def _evaluate_position_events(
     deadline: float,
     holdings_loader: Callable[[], dict[str, Any]] | None,
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None,
-) -> tuple[list[dict[str, Any]], set[str], int, int]:
-    """Evaluate Event 1 (position_defense & fail-loud ma_cache_missing).
+    state: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], set[str], int, int, dict[str, float], set[str], bool]:
+    """Evaluate Event 1 (position_defense, portfolio_negative_alpha & fail-loud ma_cache_missing).
 
-    Returns (events, held_codes6, error_delta, degraded_delta).
+    Returns (events, held_codes6, error_delta, degraded_delta, peak_pnl_updates, active_thscodes, holdings_resolved_ok).
     """
     events: list[dict[str, Any]] = []
+    peak_pnl_updates: dict[str, float] = {}
     positions, snapshot_date, h_gaps = _resolve_active_holding_positions(
         trade_date,
         db_path=db_path,
@@ -846,8 +1248,14 @@ def _evaluate_position_events(
         runtime_dir=aux_rdir,
         holdings_loader=holdings_loader,
     )
+    holdings_resolved_ok = not any(str(g).startswith("holdings_unavailable") for g in h_gaps)
+    active_thscodes: set[str] = {
+        tc
+        for pos in positions
+        if (tc := _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange")))
+    }
     if not positions:
-        return [], set(), 0, (1 if h_gaps else 0)
+        return [], set(), 0, (1 if h_gaps else 0), peak_pnl_updates, active_thscodes, holdings_resolved_ok
 
     snapshot_is_prev_session = True
     try:
@@ -907,12 +1315,15 @@ def _evaluate_position_events(
 
     remaining = deadline - time.monotonic()
     if remaining <= MIN_STEP_BUDGET_SEC:
-        return events, held_codes6, 0, 1
+        return events, held_codes6, 0, 1, peak_pnl_updates, active_thscodes, holdings_resolved_ok
 
-    tx_symbols = [
+    tx_symbols = list(dict.fromkeys(
         s for pos in positions
         if (s := code_to_tencent_symbol(pos.get("code", "") or pos.get("thscode", ""), pos.get("exchange")))
-    ]
+    ))
+    if tx_symbols and HS300_TENCENT_SYMBOL not in tx_symbols:
+        tx_symbols.append(HS300_TENCENT_SYMBOL)
+
     quotes: dict[str, dict[str, Any]] = {}
     degraded = 0
     if tx_symbols:
@@ -921,7 +1332,13 @@ def _evaluate_position_events(
         try:
             quotes = q_fn(tx_symbols)
         except Exception:
-            return events, held_codes6, 1, 1
+            return events, held_codes6, 1, 1, peak_pnl_updates, active_thscodes, holdings_resolved_ok
+
+    hs300_pct = extract_hs300_pct(quotes)
+    portfolio_perf = compute_portfolio_day_performance(positions, quotes)
+    total_holdings_mv = float(portfolio_perf["total_holdings_mv"])
+    prior_peaks = (state.get("position_peak_pnl_pct") or {}) if isinstance(state, dict) else {}
+    dragger_candidates: list[dict[str, Any]] = []
 
     for pos in positions:
         thscode = _normalize_thscode(pos.get("thscode"), pos.get("code"), pos.get("exchange"))
@@ -932,13 +1349,14 @@ def _evaluate_position_events(
             degraded += 1
             continue
 
-        # Suspended / unopened securities with cur<=0 MUST NOT trigger limit_down / below_MA10 / below_cost.
+        # Suspended / unopened securities with cur<=0 MUST NOT trigger limit_down / below_MA10 / below_cost / alpha.
         cur = _parse_positive_float(q.get("cur"))
         prev = _parse_positive_float(q.get("prev"))
         pct = _parse_float(q.get("pct"))
         if pct is None and cur is not None and prev is not None:
             pct = round((cur / prev - 1.0) * 100.0, 4)
         high = _parse_positive_float(q.get("high"))
+        low = _parse_positive_float(q.get("low"))
         turn = _parse_float(q.get("turn"))
         limit_up = _parse_positive_float(q.get("limit_up_price"))
         limit_down = _parse_positive_float(q.get("limit_down_price"))
@@ -955,11 +1373,41 @@ def _evaluate_position_events(
             snapshot_is_prev_session=snapshot_is_prev_session,
         )
 
+        # Action-card money, weight (holdings-MV-only), PnL, and Alpha vs HS300
+        qty = _parse_positive_float(pos.get("quantity"))
+        position_market_value = round(cur * qty, 2) if qty is not None else None
+        weight_pct = (
+            round(position_market_value / total_holdings_mv * 100.0, 2)
+            if (position_market_value is not None and total_holdings_mv > 0.0)
+            else None
+        )
+        overweight_alert = bool(weight_pct is not None and weight_pct > CONCENTRATION_THRESHOLD_PCT)
+        day_pnl = round((cur - prev) * qty, 2) if (prev is not None and qty is not None) else None
+        alpha_vs_hs300_pp = round(pct - hs300_pct, 4) if (pct is not None and hs300_pct is not None) else None
+
+        cost = _parse_positive_float(pos.get("cost"))
+        if not is_ex_div and cost is not None:
+            unrealized_pnl_pct: float | None = round((cur / cost - 1.0) * 100.0, 4)
+            unrealized_pnl: float | None = round((cur - cost) * qty, 2) if qty is not None else None
+        else:
+            unrealized_pnl_pct = None
+            unrealized_pnl = None
+
+        if day_pnl is not None and day_pnl < 0.0:
+            dragger_candidates.append({
+                "thscode": thscode,
+                "name": pos.get("name") or q.get("name") or "",
+                "pct": pct,
+                "day_pnl": day_pnl,
+                "weight_pct": weight_pct,
+            })
+
         board_tier = classify_board_tier(thscode)
         rapid_threshold = BOARD_RAPID_MOVE_THRESHOLDS[board_tier]
 
         conditions: list[dict[str, Any]] = []
         is_limit_down = False
+        is_deep_loss_emergency = False
 
         # 1) Board-tiered rapid move
         if pct is not None and abs(pct) >= rapid_threshold:
@@ -990,6 +1438,7 @@ def _evaluate_position_events(
         static_track = str((ma_info or {}).get("track") or "unknown")
         avg_turn_5d = _parse_float((ma_info or {}).get("avg_turn_5d"))
         ma10 = _parse_positive_float((ma_info or {}).get("ma10"))
+        ma20 = _parse_positive_float((ma_info or {}).get("ma20"))
         intraday_promoted = False
         if static_track == "trend":
             if turn is not None and turn >= INTRADAY_PROMOTION_TURNOVER_PCT:
@@ -1006,27 +1455,54 @@ def _evaluate_position_events(
         if high is not None and high > 0.0:
             drawdown_from_high_pct = round(max((high - cur) / high * 100.0, 0.0), 4)
 
-        # Guard against unadjusted MA10 on ex-dividend day (including <1% cash dividends):
-        # whenever ex-div is detected, assume MA10 is unadjusted unless ma_cache prev_close matches exchange prev (<0.2%).
+        # Guard against unadjusted MA10/MA20 on ex-dividend day (independent of cost_overridden!):
+        # even if the user manually fixed cost via `override --cost`, ma_cache from pre-market DuckDB may
+        # still be unadjusted; detect ex-div gap on ma_ref_prev vs exchange prev directly.
+        ma_ref_prev = (
+            _parse_positive_float((ma_info or {}).get("prev_close_for_ex_div"))
+            if isinstance(ma_info, dict)
+            else None
+        )
+        quote_name_upper = str((q.get("name") if isinstance(q, dict) else "") or "").strip().upper()
+        pos_name_upper = str(pos.get("name") or "").strip().upper()
+        has_ex_div_marker = bool(
+            is_ex_div
+            or (isinstance(q, dict) and q.get("ex_dividend") is True)
+            or quote_name_upper.startswith(("XD", "XR", "DR"))
+            or pos_name_upper.startswith(("XD", "XR", "DR"))
+        )
         ma10_unadjusted = False
-        if is_ex_div:
-            ma_ref_prev = _parse_positive_float((ma_info or {}).get("prev_close_for_ex_div")) if isinstance(ma_info, dict) else None
-            if ma_ref_prev is not None and prev is not None:
-                if abs(ma_ref_prev - prev) / ma_ref_prev >= 0.002:
-                    ma10_unadjusted = True
-            else:
+        if ma_ref_prev is not None and prev is not None:
+            rel_gap = abs(ma_ref_prev - prev) / ma_ref_prev
+            if rel_gap >= 0.01 or (has_ex_div_marker and rel_gap >= 0.002):
                 ma10_unadjusted = True
+        elif has_ex_div_marker:
+            ma10_unadjusted = True
+
+        vs_ma10_pct = (
+            round((cur / ma10 - 1.0) * 100.0, 4)
+            if (ma10 is not None and not ma10_unadjusted)
+            else None
+        )
+        vs_ma20_pct = (
+            round((cur / ma20 - 1.0) * 100.0, 4)
+            if (ma20 is not None and not ma10_unadjusted)
+            else None
+        )
+
+        broke_ma10 = bool(ma10 is not None and not ma10_unadjusted and cur < ma10)
+        drawdown_hit = bool(drawdown_from_high_pct is not None and drawdown_from_high_pct >= DRAWDOWN_ALERT_THRESHOLD_PCT)
 
         # Trend track (and promoted trend->active stocks) keep MA10 defense so gap-down high-volume breaks never slip.
         if effective_track == "trend" or intraday_promoted:
-            if ma10 is not None and not ma10_unadjusted and cur < ma10:
+            if broke_ma10:
                 conditions.append({
                     "type": "trend_below_ma10",
                     "cur": cur,
                     "ma10": ma10,
                 })
         if effective_track == "active":
-            if drawdown_from_high_pct is not None and drawdown_from_high_pct >= DRAWDOWN_ALERT_THRESHOLD_PCT:
+            if drawdown_hit:
                 conditions.append({
                     "type": "active_drawdown_from_high",
                     "cur": cur,
@@ -1035,24 +1511,116 @@ def _evaluate_position_events(
                     "threshold_pct": DRAWDOWN_ALERT_THRESHOLD_PCT,
                 })
 
+        # 4) Drawdown-reduction Rule A: profit_protection (strictly disabled on ex-dividend or invalid cost)
+        # Note: position_peak_pnl_pct only records intraday / in-cache observed peaks on trade_date
+        # (never multi-day historical holding highs). Require prior_profit_recorded is True so newly
+        # opened or barely-green (+0.3%) positions never false-trigger profit protection on intraday pullback,
+        # and respect dual-track semantics so low-turnover trend holdings do not burn 120m cooldown on noise.
+        if not is_ex_div and cost is not None and unrealized_pnl_pct is not None:
+            prev_peak = _parse_float(prior_peaks.get(thscode))
+            if unrealized_pnl_pct > 0.0:
+                peak_pnl_updates[thscode] = round(max(prev_peak or 0.0, unrealized_pnl_pct), 4)
+            is_intraday_added = bool(
+                pos.get("intraday_added") or (pos.get("override_applied") and pos.get("price") is None)
+            )
+            prior_profit_recorded = bool(
+                (prev_peak is not None and prev_peak >= PROFIT_PROTECTION_MAX_GAIN_PCT)
+                or (
+                    not is_intraday_added
+                    and prev is not None
+                    and prev >= cost * (1.0 + PROFIT_PROTECTION_MAX_GAIN_PCT / 100.0)
+                )
+            )
+            trigger_signals: list[str] = []
+            if effective_track in ("trend", "unknown") or intraday_promoted:
+                if broke_ma10:
+                    trigger_signals.append("below_ma10")
+            if effective_track in ("active", "unknown"):
+                if drawdown_hit:
+                    trigger_signals.append("drawdown_ge_2.5pct")
+            if (
+                prior_profit_recorded
+                and 0.0 <= unrealized_pnl_pct <= PROFIT_PROTECTION_MAX_GAIN_PCT
+                and trigger_signals
+            ):
+                conditions.append({
+                    "type": "profit_protection",
+                    "unrealized_pnl_pct": unrealized_pnl_pct,
+                    "unrealized_pnl": unrealized_pnl,
+                    "prior_profit_recorded": True,
+                    "intraday_cache_peak_pnl_pct": prev_peak,
+                    "peak_pnl_scope": "intraday_cache_only",
+                    "trigger_signals": trigger_signals,
+                    "buffer_max_pct": PROFIT_PROTECTION_MAX_GAIN_PCT,
+                })
+
+        # 5) Drawdown-reduction Rule B: deep_loss_alert (-8% warning / -10% emergency upgrade)
+        if not is_ex_div and cost is not None and unrealized_pnl_pct is not None:
+            if unrealized_pnl_pct <= DEEP_LOSS_EMERGENCY_PCT:
+                is_deep_loss_emergency = True
+                conditions.append({
+                    "type": "deep_loss_alert",
+                    "severity": "emergency",
+                    "unrealized_pnl_pct": unrealized_pnl_pct,
+                    "unrealized_pnl": unrealized_pnl,
+                    "threshold_pct": DEEP_LOSS_EMERGENCY_PCT,
+                })
+            elif unrealized_pnl_pct <= DEEP_LOSS_WARN_PCT:
+                conditions.append({
+                    "type": "deep_loss_alert",
+                    "severity": "warning",
+                    "unrealized_pnl_pct": unrealized_pnl_pct,
+                    "unrealized_pnl": unrealized_pnl,
+                    "threshold_pct": DEEP_LOSS_WARN_PCT,
+                })
+
         # Note: Red-Light #2 — ex-dividend gap MUST NEVER fire below-cost alerts.
-        cost = _parse_positive_float(pos.get("cost"))
         below_cost_suppressed = bool(is_ex_div and cost is not None and cur < cost)
 
         if not conditions:
             continue
 
+        defense_levels = _compute_defense_levels(
+            cur=cur,
+            cost=cost,
+            ma10=ma10,
+            ma20=ma20,
+            prev=prev,
+            day_high=high,
+            day_low=low,
+            limit_down=limit_down,
+            limit_up=limit_up,
+            is_ex_div=is_ex_div,
+            ma_unadjusted=ma10_unadjusted,
+        )
+
         # Merge all conditions for the same stock in the same round into ONE event (1 quota unit).
-        dedupe_suffix = ":limit_down" if is_limit_down else ""
+        # If both limit_down and deep_loss_10 fire together, lock BOTH upgrade keys on ack so a 1-cent
+        # bounce off limit-down does not immediately re-fire a duplicate deep_loss_10 emergency alert.
+        is_emergency_event = bool(is_limit_down or is_deep_loss_emergency)
+        extra_upgrade_keys: list[str] = []
+        if is_limit_down:
+            dedupe_suffix = ":limit_down"
+            upgrade_key: str | None = f"pos:{thscode}:limit_down"
+            if is_deep_loss_emergency:
+                extra_upgrade_keys.append(f"pos:{thscode}:deep_loss_10")
+        elif is_deep_loss_emergency:
+            dedupe_suffix = ":deep_loss_10"
+            upgrade_key = f"pos:{thscode}:deep_loss_10"
+        else:
+            dedupe_suffix = ""
+            upgrade_key = None
+
         events.append(
             _build_event(
                 trade_date=trade_date,
                 event_type="position_defense",
                 dedupe_key=f"pos:{thscode}{dedupe_suffix}",
                 cooldown_key=f"pos:{thscode}",
-                upgrade_cooldown_key=f"pos:{thscode}:limit_down" if is_limit_down else None,
-                is_emergency=is_limit_down,
-                consumes_quota=not is_limit_down,
+                upgrade_cooldown_key=upgrade_key,
+                extra_upgrade_cooldown_keys=extra_upgrade_keys or None,
+                is_emergency=is_emergency_event,
+                consumes_quota=not is_emergency_event,
                 now=now,
                 payload={
                     "thscode": thscode,
@@ -1064,12 +1632,27 @@ def _evaluate_position_events(
                     "avg_turn_5d": avg_turn_5d,
                     "actual_cum_turn_pct": turn,
                     "cur": cur,
+                    "prev": prev,
                     "pct": pct,
                     "high": high,
+                    "low": low,
                     "ma10": ma10,
+                    "ma20": ma20,
+                    "vs_ma10_pct": vs_ma10_pct,
+                    "vs_ma20_pct": vs_ma20_pct,
                     "drawdown_from_high_pct": drawdown_from_high_pct,
                     "limit_up_price": limit_up,
                     "limit_down_price": limit_down,
+                    "position_market_value": position_market_value,
+                    "weight_pct": weight_pct,
+                    "weight_basis": "holdings_mv_only",
+                    "overweight_alert": overweight_alert,
+                    "unrealized_pnl": unrealized_pnl,
+                    "unrealized_pnl_pct": unrealized_pnl_pct,
+                    "day_pnl": day_pnl,
+                    "hs300_pct": hs300_pct,
+                    "alpha_vs_hs300_pp": alpha_vs_hs300_pp,
+                    "defense_levels": defense_levels,
                     "override_applied": bool(pos.get("override_applied", False)),
                     "cost_unadjusted_ex_dividend": is_ex_div,
                     "ex_dividend_reason": ex_div_reason,
@@ -1081,7 +1664,57 @@ def _evaluate_position_events(
             )
         )
 
-    return events, held_codes6, 0, degraded
+    # 6) Drawdown-reduction Rule C: portfolio_negative_alpha (requires >=1 valid position AND live HS300)
+    port_day_pct = portfolio_perf["portfolio_day_pct"]
+    if (
+        portfolio_perf["valid_position_count"] >= 1
+        and port_day_pct is not None
+        and hs300_pct is not None
+    ):
+        port_alpha = round(port_day_pct - hs300_pct, 4)
+        if port_alpha <= PORTFOLIO_NEG_ALPHA_WARN_PP:
+            is_severe = port_alpha <= PORTFOLIO_NEG_ALPHA_SEVERE_PP
+            dragger_candidates.sort(key=lambda d: float(d["day_pnl"]))
+            events.append(
+                _build_event(
+                    trade_date=trade_date,
+                    event_type="portfolio_negative_alpha",
+                    dedupe_key="portfolio:negative_alpha:severe" if is_severe else "portfolio:negative_alpha",
+                    cooldown_key="portfolio:negative_alpha",
+                    upgrade_cooldown_key="portfolio:negative_alpha:severe" if is_severe else None,
+                    # Once severe (-3pp) is delivered, align base cooldown to 24h too so a later bounce to
+                    # -2.1pp does not paradoxically re-fire a lower-tier warning while deeper losses stay silent.
+                    cooldown_sec=(
+                        PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC
+                        if is_severe
+                        else PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC
+                    ),
+                    upgrade_cooldown_sec=(
+                        PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC
+                        if is_severe
+                        else PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC
+                    ),
+                    is_emergency=False,
+                    consumes_quota=True,
+                    now=now,
+                    payload={
+                        "severity": "severe" if is_severe else "warning",
+                        "threshold_pp": PORTFOLIO_NEG_ALPHA_SEVERE_PP if is_severe else PORTFOLIO_NEG_ALPHA_WARN_PP,
+                        "weight_basis": "holdings_mv_only",
+                        "total_holdings_mv": total_holdings_mv,
+                        "valid_position_count": portfolio_perf["valid_position_count"],
+                        "portfolio_day_pct": port_day_pct,
+                        "portfolio_day_pnl": portfolio_perf["portfolio_day_pnl"],
+                        "hs300_pct": hs300_pct,
+                        "portfolio_alpha_vs_hs300_pp": port_alpha,
+                        "top_draggers": dragger_candidates[:3],
+                        "reference_only": True,
+                    },
+                )
+            )
+
+    events.sort(key=_event_priority_key)
+    return events, held_codes6, 0, degraded, peak_pnl_updates, active_thscodes, holdings_resolved_ok
 
 
 # ------------------------------------------------------------------ Event 2: Market light shift
@@ -1823,9 +2456,20 @@ def run_precheck(
     with _sentinel_lock(sdir):
         state = _load_state_unlocked(sdir, day_iso)
 
-    # Event 1: Position defense & ma_cache_missing
+    # Event 1: Position defense, portfolio negative alpha & ma_cache_missing
+    peak_pnl_updates: dict[str, float] = {}
+    active_thscodes: set[str] = set()
+    holdings_resolved_ok = False
     if not skip_positions:
-        pos_events, held_codes6, e1, d1 = _evaluate_position_events(
+        (
+            pos_events,
+            held_codes6,
+            e1,
+            d1,
+            peak_pnl_updates,
+            active_thscodes,
+            holdings_resolved_ok,
+        ) = _evaluate_position_events(
             trade_date=day_iso,
             now=current,
             state_dir=sdir,
@@ -1835,6 +2479,7 @@ def run_precheck(
             deadline=deadline,
             holdings_loader=holdings_loader,
             quote_fetcher=quote_fetcher,
+            state=state,
         )
         candidate_events.extend(pos_events)
         err_delta += e1
@@ -1878,18 +2523,51 @@ def run_precheck(
         err_delta += e3
         deg_delta += d3
 
-    # Order candidates by priority: emergency first, then market_light_shift > position_defense > catalyst_alert
-    candidate_events.sort(
-        key=lambda e: (
-            0 if e.get("is_emergency") else 1,
-            EVENT_TYPE_PRIORITY.get(str(e.get("event_type") or ""), 99),
-        )
-    )
+    # Order candidates by deterministic priority: emergency first, event type, then position severity + loss impact
+    candidate_events.sort(key=_event_priority_key)
 
     # Persist state & enqueue under flock (NEVER mutating cooldowns or daily_quota in precheck!)
     enqueued_ids: list[str] = []
     with _sentinel_lock(sdir):
         latest_state = _load_state_unlocked(sdir, day_iso)
+        if peak_pnl_updates:
+            peaks = dict(latest_state.get("position_peak_pnl_pct") or {})
+            for pk_code, pk_val in peak_pnl_updates.items():
+                prev_v = _parse_float(peaks.get(pk_code))
+                peaks[pk_code] = round(max(prev_v or 0.0, pk_val), 4)
+            latest_state["position_peak_pnl_pct"] = peaks
+
+        # Purge stale pos:<code> cooldowns, upgrade_cooldowns, intraday peaks & pending alerts for cleared positions.
+        if not skip_positions and holdings_resolved_ok:
+            cleared_codes: set[str] = set()
+            for ck in list((latest_state.get("cooldowns") or {}).keys()):
+                if isinstance(ck, str) and ck.startswith("pos:"):
+                    code_part = ck[4:].split(":", 1)[0]
+                    if code_part and code_part not in active_thscodes:
+                        cleared_codes.add(code_part)
+            for uk in list((latest_state.get("upgrade_cooldowns") or {}).keys()):
+                if isinstance(uk, str) and uk.startswith("pos:"):
+                    code_part = uk[4:].split(":", 1)[0]
+                    if code_part and code_part not in active_thscodes:
+                        cleared_codes.add(code_part)
+            for pk in list((latest_state.get("position_peak_pnl_pct") or {}).keys()):
+                if isinstance(pk, str) and pk not in active_thscodes:
+                    cleared_codes.add(pk)
+            ev_dir_check = sdir / "events"
+            if ev_dir_check.is_dir():
+                for ev_file in ev_dir_check.glob("*.json"):
+                    ev_obj = _read_json_safe(ev_file)
+                    if (
+                        isinstance(ev_obj, dict)
+                        and ev_obj.get("status") == "pending"
+                        and ev_obj.get("event_type") == "position_defense"
+                        and str(ev_obj.get("trade_date") or "") == day_iso
+                    ):
+                        ev_code = str((ev_obj.get("payload") or {}).get("thscode") or "")
+                        if ev_code and ev_code not in active_thscodes:
+                            cleared_codes.add(ev_code)
+            if cleared_codes:
+                _purge_position_state_unlocked(sdir, day_iso, latest_state, cleared_codes, current)
         # Monotonic merge under lock so concurrent ack/precheck never loses updates.
         if latest_state.get("market_light_updated_at") == state.get("market_light_updated_at"):
             latest_state["red_streak"] = state["red_streak"]
@@ -1954,28 +2632,62 @@ def run_precheck(
                 if latest_state.get("finagent_offline_alerted_today"):
                     continue
             elif is_emergency:
-                # Emergency upgrades (e.g., limit_down / P90) bypass normal 120m cooldown & daily quota,
+                # Emergency upgrades (e.g., limit_down / deep_loss_10 / P90) bypass normal cooldown & daily quota,
                 # but respect their own upgrade-level cooldown once delivered.
                 if upgrade_key and _is_cooldown_active(upgrade_cooldowns, str(upgrade_key), current):
                     continue
-                # Supersede any pending non-emergency event sharing the same cooldown_key to avoid duplicate alerts.
+                # Supersede any pending lower/prior event sharing the same cooldown_key to avoid duplicate alerts.
                 remaining_active: list[tuple[Path, dict[str, Any]]] = []
                 for p_old, ev_old in active_events:
                     if (
                         ev_old.get("status") == "pending"
-                        and not ev_old.get("is_emergency")
                         and str(ev_old.get("cooldown_key") or "") == cooldown_key
+                        and str(ev_old.get("dedupe_key") or "") != dedupe_key
                     ):
                         ev_old["status"] = "superseded"
                         ev_old["acked_at"] = current.isoformat(timespec="seconds")
                         _archive_event_unlocked(sdir, p_old, ev_old)
-                        if ev_old.get("consumes_quota"):
+                        if ev_old.get("consumes_quota") and not ev_old.get("is_emergency"):
                             pending_regular_count = max(0, pending_regular_count - 1)
                     else:
                         remaining_active.append((p_old, ev_old))
                 active_events = remaining_active
                 active_dedupe_keys = {str(e.get("dedupe_key") or "") for _, e in active_events}
                 active_cooldown_keys = {str(e.get("cooldown_key") or "") for _, e in active_events}
+            elif upgrade_key:
+                # Non-emergency severity upgrade (e.g. portfolio_negative_alpha <= -3.0):
+                # allows ONE upgrade during normal cooldown, while still obeying avoidance windows & daily quota.
+                if _is_cooldown_active(upgrade_cooldowns, str(upgrade_key), current):
+                    continue
+                # Check quota BEFORE archiving superseded pending events so a quota block never drops both.
+                supersede_targets = [
+                    (p_old, ev_old)
+                    for p_old, ev_old in active_events
+                    if (
+                        ev_old.get("status") == "pending"
+                        and not ev_old.get("is_emergency")
+                        and not ev_old.get("upgrade_cooldown_key")
+                        and str(ev_old.get("cooldown_key") or "") == cooldown_key
+                    )
+                ]
+                reclaimed_quota = sum(1 for _, ev_old in supersede_targets if ev_old.get("consumes_quota"))
+                if ev.get("consumes_quota") and (quota_used + max(0, pending_regular_count - reclaimed_quota)) >= DAILY_QUOTA_LIMIT:
+                    continue
+                if supersede_targets:
+                    superseded_paths = {p_old for p_old, _ in supersede_targets}
+                    remaining_active = []
+                    for p_old, ev_old in active_events:
+                        if p_old in superseded_paths:
+                            ev_old["status"] = "superseded"
+                            ev_old["acked_at"] = current.isoformat(timespec="seconds")
+                            _archive_event_unlocked(sdir, p_old, ev_old)
+                            if ev_old.get("consumes_quota"):
+                                pending_regular_count = max(0, pending_regular_count - 1)
+                        else:
+                            remaining_active.append((p_old, ev_old))
+                    active_events = remaining_active
+                    active_dedupe_keys = {str(e.get("dedupe_key") or "") for _, e in active_events}
+                    active_cooldown_keys = {str(e.get("cooldown_key") or "") for _, e in active_events}
             else:
                 if cooldown_key in active_cooldown_keys:
                     continue
@@ -2067,7 +2779,10 @@ def claim_event(
         chosen_ev["delivery_channel"] = "local_chat_only"
         chosen_ev["allow_feishu"] = False
         _write_json_atomic(chosen_path, chosen_ev)
-        return 0, chosen_ev
+        result_ev = dict(chosen_ev)
+        if chosen_ev.get("event_type") in ("position_defense", "portfolio_negative_alpha"):
+            result_ev["rendered_card"] = render_position_action_card(chosen_ev)
+        return 0, result_ev
 
 
 def ack_event(
@@ -2111,13 +2826,19 @@ def ack_event(
         ts_iso = current.isoformat(timespec="seconds")
 
         if norm_status == "delivered":
-            cooldown_until = (current + dt.timedelta(seconds=COOLDOWN_SEC)).isoformat(timespec="seconds")
+            cd_sec = int(ev.get("cooldown_sec") or COOLDOWN_SEC)
+            up_sec = int(ev.get("upgrade_cooldown_sec") or cd_sec)
+            cooldown_until = (current + dt.timedelta(seconds=cd_sec)).isoformat(timespec="seconds")
+            upgrade_until = (current + dt.timedelta(seconds=up_sec)).isoformat(timespec="seconds")
             cd_key = str(ev.get("cooldown_key") or "")
             up_key = ev.get("upgrade_cooldown_key")
             if cd_key:
                 state.setdefault("cooldowns", {})[cd_key] = cooldown_until
             if up_key:
-                state.setdefault("upgrade_cooldowns", {})[str(up_key)] = cooldown_until
+                state.setdefault("upgrade_cooldowns", {})[str(up_key)] = upgrade_until
+            for extra_uk in ev.get("extra_upgrade_cooldown_keys") or []:
+                if isinstance(extra_uk, str) and extra_uk:
+                    state.setdefault("upgrade_cooldowns", {})[extra_uk] = upgrade_until
             if ev.get("consumes_quota"):
                 state["daily_quota_used"] = int(state.get("daily_quota_used") or 0) + 1
             if ev.get("event_type") == "finagent_offline":
