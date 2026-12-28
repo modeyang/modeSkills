@@ -1,5 +1,16 @@
 ## Unreleased
 
+### fix(a-share-intraday-analysis): 对齐盘中哨兵 `:18975` 新鲜度阈值至 `360s` 并动态格式化滞后原因
+
+- **需求**：`sector-heatmap (:18975)` 按 5 分钟（`300s`）周期采集一轮（实测单轮采集耗时约 `17s`），而 `runtime_intraday_sentinel.py` 原硬编码 `HEATMAP_MAX_STALE_AGE_SEC = 180.0`，导致哨兵在刷新前 `3–5.2` 分钟窗口内连续误判 `sampled_at_lag_gt_180s` 并降级请求 `hithink-finance`。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`：将 `HEATMAP_MAX_STALE_AGE_SEC` 从 `180.0` 对齐至 `360.0`（覆盖 5 分钟采集周期与约 1 分钟采集耗时/抖动余量）；将对应降级原因字符串从写死的 `sampled_at_lag_gt_180s(...)` 改为动态格式化 `sampled_at_lag_gt_{int(HEATMAP_MAX_STALE_AGE_SEC)}s(...)`。
+  - `skills-unified/01-investment/a-share-intraday-analysis/tests/test_runtime_intraday_sentinel.py`：同步更新陈旧样例并新增 `test_heatmap_stale_age_threshold_360s_boundary`，覆盖 `age_sec = 290s` / `360s` 不降级与 `age_sec = 370s` 触发 `sampled_at_lag_gt_360s(370.0)` 降级边界。
+  - `control-plane/{registry.json,skills.lock.json}`：同步 `mode/a-share-intraday-analysis` 受影响哈希以满足 `test_intraday_analysis_registration.py` 与 `lock check` 约束。
+- **验证**：`/opt/homebrew/bin/python3.11` 下通过 `a-share-intraday-analysis/tests` 全量单测（115 项）、`tests/skill_harness`、`registry validate`、`lock check` 与 `profile resolve project/modeskills` 全绿。
+- **限制**：本次仅调整 `:18975` 新鲜度阈值与动态原因文案；不改动 `stats.triggered`（按预检触发轮次）与 `daily_quota_used`（按已投递常规事件条数）既有统计口径，亦未触碰本机运行状态或宿主技能软链。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_intraday_sentinel.py,tests/test_runtime_intraday_sentinel.py}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(douyin-parser): 接入 Gemini Developer API 语音转写作为默认优先后端
 
 - **需求**：解决阿里云百炼 DashScope 返回 `code=Arrearage` 欠费导致的抖音视频转写 `partial_success` 问题，在零新增重型 SDK 依赖前提下接入 Google Gemini API，并保留 `auto` / `gemini` / `dashscope` 可配置路由与 DashScope 回退。

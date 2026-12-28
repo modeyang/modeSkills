@@ -133,7 +133,7 @@ INTRADAY_PROMOTION_TURNOVER_PCT = 8.0
 
 # Event 2 thresholds (market light shift)
 HEATMAP_MIN_COVERAGE_PCT = 95.0
-HEATMAP_MAX_STALE_AGE_SEC = 180.0
+HEATMAP_MAX_STALE_AGE_SEC = 360.0  # Align with :18975 5m cycle + ~1m collection/jitter headroom
 RED_DECLINER_SHARE_PCT = 70.0
 RED_MEDIAN_RETURN_PCT = -1.0
 P90_DECLINER_SHARE_PCT = 83.0
@@ -1173,7 +1173,7 @@ def _fetch_intraday_market_breadth(
                 elif age_sec is not None and age_sec < -5.0:
                     fallback_reason = f"sampled_at_future({round(age_sec, 1)}s)"
                 elif age_sec is not None and age_sec > HEATMAP_MAX_STALE_AGE_SEC:
-                    fallback_reason = f"sampled_at_lag_gt_180s({round(age_sec, 1)})"
+                    fallback_reason = f"sampled_at_lag_gt_{int(HEATMAP_MAX_STALE_AGE_SEC)}s({round(age_sec, 1)})"
                 else:
                     return (
                         {
