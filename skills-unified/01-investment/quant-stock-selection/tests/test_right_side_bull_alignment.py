@@ -945,6 +945,7 @@ class RightSideBullAlignmentTests(unittest.TestCase):
             if args[:2] == ("db", "query") and "MAX(date)" in args[3]:
                 return {"ok": True, "data": [{"latest_date": as_of, "as_of_rows": len(series)}]}
             if args[:2] == ("db", "query") and "SELECT DISTINCT date" in args[3]:
+                self.assertNotIn("thscode IN", args[3])
                 dates = (
                     market_dates_override
                     if market_dates_override is not None
@@ -1193,21 +1194,27 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertEqual(by_code["000001.SZ"]["sector_context"]["ma20_scope"], "custom_scope_v1")
         self.assertFalse(by_code["000004.SZ"]["sector_context"]["sector_is_rs_leader"])
         self.assertFalse(by_code["000003.SZ"]["sector_context"]["mapped"])
+        self.assertEqual(tagged["summary"]["excluded_sector_gate_count"], 0)
+        self.assertEqual(tagged["summary"]["excluded_sector_unmapped_count"], 0)
+        self.assertEqual(tagged["summary"]["sector_unmapped_count"], 1)
         self.assertTrue(any("仅作盘后前瞻研究过滤" in u for u in tagged["uncertainties"]))
 
-        # filter mode retains only sector_passed=True and tracks excluded vs unmapped separately.
+        # filter mode retains only sector_passed=True and splits excluded_sector_gate vs excluded_sector_unmapped.
         self.assertEqual(filtered["status"], "eligible")
         self.assertEqual(sorted(c["code"] for c in filtered["candidates"]), ["000001.SZ", "000004.SZ"])
         self.assertEqual(filtered["summary"]["raw_eligible_count"], 4)
         self.assertEqual(filtered["summary"]["eligible_count"], 2)
         self.assertEqual(filtered["summary"]["excluded_sector_gate_count"], 1)
+        self.assertEqual(filtered["summary"]["excluded_sector_unmapped_count"], 1)
         self.assertEqual(filtered["summary"]["sector_unmapped_count"], 1)
+        self.assertEqual(filtered["summary"]["status_counts"]["excluded_sector_gate"], 1)
+        self.assertEqual(filtered["summary"]["status_counts"]["excluded_sector_unmapped"], 1)
         self.assertEqual(filtered["sector_gate"]["candidates_in_qualified_sectors"], 2)
         self.assertEqual(filtered["sector_gate"]["candidates_outside_qualified_sectors"], 1)
         self.assertEqual(filtered["sector_gate"]["unmapped_candidates"], 1)
         f_evals = {r["code"]: r for r in filtered["evaluations"]}
         self.assertEqual(f_evals["000002.SZ"]["status"], "excluded_sector_gate")
-        self.assertEqual(f_evals["000003.SZ"]["status"], "excluded_sector_gate")
+        self.assertEqual(f_evals["000003.SZ"]["status"], "excluded_sector_unmapped")
         self.assertFalse(f_evals["000003.SZ"]["sector_context"]["mapped"])
         # Cluster summary keeps structural hits (including excluded_sector_gate).
         mid_ind = next(x for x in filtered["cluster_summary"]["industries"] if x["name"] == "中性行业")
@@ -1287,7 +1294,7 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertEqual(chosen["sector_code"], "881020.TI")
         self.assertTrue(chosen["sector_passed"])
         self.assertTrue(chosen["sector_is_rs_leader"])
-        self.assertEqual(chosen["ma20_scope"], "ths_industry_l2_90")
+        self.assertIsNone(chosen["ma20_scope"])
 
         # 4. Combo: quiet_days=5 + sector_panel + sector_gate_mode="filter".
         combo_panel = self._make_sector_panel(
@@ -1310,6 +1317,7 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertEqual(combo["summary"]["raw_eligible_count"], 4)
         self.assertEqual(combo["summary"]["excluded_repeat_count"], 1)
         self.assertEqual(combo["summary"]["excluded_sector_gate_count"], 1)
+        self.assertEqual(combo["summary"]["excluded_sector_unmapped_count"], 1)
         self.assertEqual(combo["summary"]["sector_unmapped_count"], 1)
         self.assertEqual(combo["summary"]["eligible_count"], 1)
         self.assertEqual(combo["sector_gate"]["candidates_before_gate"], 3)
@@ -1454,7 +1462,7 @@ class RightSideBullAlignmentTests(unittest.TestCase):
             reordered_state = rsba._build_sector_gate_state(reordered_panel, as_of)
         self.assertEqual(reordered_state["stock_sector_context"]["000001.SZ"]["sector_code"], "881002.TI")
         self.assertTrue(reordered_state["stock_sector_context"]["000001.SZ"]["sector_is_rs_leader"])
-        self.assertTrue(reordered_state["ma20_scope_defaulted"])
+        self.assertIsNone(reordered_state["ma20_scope"])
 
         malformed_panel = {"as_of": as_of, "sectors": [{"code": "881001.TI", "name": "坏", "members": 123}]}
         with self.assertRaises(ValueError):
@@ -1488,6 +1496,172 @@ class RightSideBullAlignmentTests(unittest.TestCase):
                 contextlib.redirect_stderr(stderr_m),
             ):
                 self.assertEqual(rsba.main(), 2)
+
+    def test_coordinator_egm_p0_p1_regressions(self) -> None:
+        bars_repeat = _uptrend_bars(70, step=0.008, thrust_offset=2, thrust_mult=1.8)
+        as_of = bars_repeat[-1]["date"]
+
+        # P0-1: Malformed provenance/membership/snapshot_dates fail BEFORE calling sector_relative_strength.evaluate().
+        malformed_panels = [
+            {"as_of": as_of, "sectors": [], "provenance": {"membership": {"snapshot_dates": None}}},
+            {"as_of": as_of, "sectors": [], "provenance": {"membership": {"snapshot_dates": 123}}},
+            {"as_of": as_of, "sectors": [], "provenance": {"membership": {"snapshot_dates": "2026-03-11"}}},
+            {"as_of": as_of, "sectors": [], "provenance": {"membership": {"snapshot_dates": [""]}}},
+            {"as_of": as_of, "sectors": [], "provenance": {"membership": "bad"}},
+            {"as_of": as_of, "sectors": [], "provenance": []},
+        ]
+        with mock.patch.object(rsba.sector_relative_strength, "evaluate") as eval_mock:
+            for bad_panel in malformed_panels:
+                with self.assertRaises(ValueError):
+                    rsba._build_sector_gate_state(bad_panel, as_of)
+            eval_mock.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_snap = Path(tmp) / "bad_snap.json"
+            bad_snap.write_text(json.dumps(malformed_panels[0]), encoding="utf-8")
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", ["right_side_bull_alignment.py", "--as-of", as_of, "--sector-panel", str(bad_snap)]),
+                contextlib.redirect_stderr(stderr),
+            ):
+                self.assertEqual(rsba.main(), 2)
+
+        # P0-2: check_prior_quiet_window rejects None quiet_days and market_dates=[as_of]; supports min_turnover_yuan and stop_on_first.
+        with self.assertRaises(ValueError):
+            rsba.check_prior_quiet_window(_payload(bars_repeat), None)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            rsba.check_prior_quiet_window(_payload(bars_repeat), 5, market_dates=[as_of])
+        with self.assertRaises(ValueError):
+            rsba.check_prior_quiet_window(_payload(bars_repeat), 5, min_turnover_yuan=-1.0)
+
+        # stop_on_first=True walks newest->oldest and returns only the most recent prior trigger.
+        is_q_all, dates_all = rsba.check_prior_quiet_window(_payload(bars_repeat), 5, stop_on_first=False)
+        is_q_fast, dates_fast = rsba.check_prior_quiet_window(_payload(bars_repeat), 5, stop_on_first=True)
+        self.assertFalse(is_q_all)
+        self.assertEqual(dates_all, [bars_repeat[-3]["date"], bars_repeat[-2]["date"]])
+        self.assertFalse(is_q_fast)
+        self.assertEqual(dates_fast, [bars_repeat[-2]["date"]])
+
+        # min_turnover_yuan alignment: T-2/T-1 pass chart rules but fail turnover floor, T breaks above floor -> NOT repeat!
+        bars_to = [dict(b) for b in bars_repeat]
+        bars_to[-3]["amount"] = 1_000_000.0
+        bars_to[-2]["amount"] = 2_000_000.0
+        bars_to[-1]["amount"] = 80_000_000.0
+        is_q_no_to, dates_no_to = rsba.check_prior_quiet_window(_payload(bars_to), 5)
+        self.assertFalse(is_q_no_to)
+        self.assertEqual(len(dates_no_to), 2)
+        is_q_to, dates_to = rsba.check_prior_quiet_window(_payload(bars_to), 5, min_turnover_yuan=50_000_000.0)
+        self.assertTrue(is_q_to)
+        self.assertEqual(dates_to, [])
+
+        # Missing prior amount also counts as not selected under min_turnover_yuan.
+        bars_to_missing = [dict(b) for b in bars_to]
+        bars_to_missing[-3]["amount"] = None
+        bars_to_missing[-2]["amount"] = None
+        self.assertEqual(rsba.check_prior_quiet_window(_payload(bars_to_missing), 5, min_turnover_yuan=50_000_000.0), (True, []))
+
+        # End-to-end batch scan with quiet_days + min_turnover_yuan keeps fresh breakout & removes old disclaimer.
+        short_41 = _uptrend_bars(41, step=0.009, thrust_offset=0, thrust_mult=1.8)
+        short_as_of = short_41[-1]["date"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(rsba, "_run_hithink_db", side_effect=self._fake_db_from_series({"000001.SZ": bars_to}, as_of)):
+                to_rep = rsba.scan_duckdb(
+                    as_of,
+                    quiet_days=5,
+                    min_turnover_yuan=50_000_000.0,
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=Path(tmp) / "empty",
+                )
+            self.assertEqual([c["code"] for c in to_rep["candidates"]], ["000001.SZ"])
+            self.assertEqual(to_rep["summary"]["excluded_repeat_count"], 0)
+            self.assertFalse(any("未回溯对齐" in u for u in to_rep["uncertainties"]))
+
+            # Short 41-bar candidate in batch quiet_days increments quiet_window_incomplete_count + uncertainty.
+            with mock.patch.object(rsba, "_run_hithink_db", side_effect=self._fake_db_from_series({"000002.SZ": short_41}, short_as_of)):
+                inc_rep = rsba.scan_duckdb(
+                    short_as_of,
+                    quiet_days=5,
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=Path(tmp) / "empty",
+                )
+            self.assertEqual(inc_rep["summary"]["quiet_window_incomplete_count"], 1)
+            self.assertTrue(any("quiet_days=5" in u for u in inc_rep["uncertainties"]))
+
+        # P0-3: Missing ma20_scope returns None; concept codes (885*/886*.TI) and non-881 under ths_industry_l2_90 fail closed.
+        self.assertIsNone(rsba._resolve_ma20_scope({"as_of": as_of, "sectors": []}))
+        for bad_code_panel in (
+            {"as_of": as_of, "sectors": [{"code": "885001.TI", "name": "概念", "members": []}]},
+            {"as_of": as_of, "sectors": [{"code": "886002.TI", "name": "概念2", "members": []}]},
+            {"as_of": as_of, "ma20_scope": "ths_industry_l2_90", "sectors": [{"code": "884001.TI", "name": "非L2", "members": []}]},
+            {"as_of": as_of, "ma20_scope": "ths_industry_l2_90", "sectors": [{"code": "CUSTOM", "name": "自定义", "members": []}]},
+        ):
+            with self.assertRaises(ValueError):
+                rsba._prevalidate_sector_panel(bad_code_panel, as_of)
+
+        # P1-1: Duplicate sector codes (same or mixed case) fail closed; stale DuckDB fails BEFORE calling srs.evaluate.
+        for dup_codes in (("881001.TI", "881001.TI"), ("881001.TI", "881001.ti")):
+            with self.assertRaises(ValueError):
+                rsba._prevalidate_sector_panel(
+                    {
+                        "as_of": as_of,
+                        "sectors": [
+                            {"code": dup_codes[0], "name": "甲", "members": []},
+                            {"code": dup_codes[1], "name": "乙", "members": []},
+                        ],
+                    },
+                    as_of,
+                )
+
+        valid_panel = self._make_sector_panel(as_of, strong_member_codes=["000001.SZ"])
+        with (
+            mock.patch.object(rsba, "_run_hithink_db", return_value={"ok": True, "data": [{"latest_date": "2026-01-01", "as_of_rows": 0}]}),
+            mock.patch.object(rsba.sector_relative_strength, "evaluate") as eval_mock,
+        ):
+            with self.assertRaises(RuntimeError):
+                rsba.scan_duckdb(as_of, sector_panel=valid_panel)
+            eval_mock.assert_not_called()
+
+        # P1-2: coverage.sufficient=False on filter+insufficient_data; tag+insufficient_data preserves pure technical order; symmetric sector_gate schema.
+        bars_high_bias = _uptrend_bars(70, step=0.008, thrust_offset=0, thrust_mult=1.8)
+        bars_high_bias[-1]["close"] = round(bars_high_bias[-1]["close"] * 1.03, 4)
+        bars_high_bias[-1]["high"] = round(bars_high_bias[-1]["close"] * 1.005, 4)
+        bars_low_bias = _uptrend_bars(70, step=0.008, thrust_offset=0, thrust_mult=1.8)
+        small_panel = self._make_sector_panel(as_of, num_sectors=2, strong_member_codes=["000001.SZ"])
+        pair_series = {"000001.SZ": bars_high_bias, "000002.SZ": bars_low_bias}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(rsba, "_run_hithink_db", side_effect=self._fake_db_from_series(pair_series, as_of)):
+                bare = rsba.scan_duckdb(as_of, codes=sorted(pair_series), lock_path=Path(tmp) / "lock", cache_dir=Path(tmp) / "empty")
+                filt_insuff = rsba.scan_duckdb(
+                    as_of,
+                    codes=sorted(pair_series),
+                    sector_panel=small_panel,
+                    sector_gate_mode="filter",
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=Path(tmp) / "empty",
+                )
+                tag_insuff = rsba.scan_duckdb(
+                    as_of,
+                    codes=sorted(pair_series),
+                    sector_panel=small_panel,
+                    sector_gate_mode="tag",
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=Path(tmp) / "empty",
+                )
+        self.assertEqual(bare["sector_gate"]["errors"], [])
+        self.assertEqual(set(bare["sector_gate"].keys()), set(filt_insuff["sector_gate"].keys()))
+        self.assertEqual(filt_insuff["status"], "insufficient_data")
+        self.assertFalse(filt_insuff["coverage"]["sufficient"])
+        # tag + insufficient_data must NOT push mapped 000001.SZ (higher bias) ahead of unmapped 000002.SZ (lower bias).
+        self.assertEqual([c["code"] for c in tag_insuff["candidates"]], ["000002.SZ", "000001.SZ"])
+        self.assertEqual(tag_insuff["summary"]["sector_unmapped_count"], 1)
+        self.assertEqual(tag_insuff["summary"]["excluded_sector_unmapped_count"], 0)
+        self.assertEqual(
+            filt_insuff["summary"]["raw_eligible_count"],
+            filt_insuff["summary"]["eligible_count"]
+            + filt_insuff["summary"]["excluded_repeat_count"]
+            + filt_insuff["summary"]["excluded_sector_gate_count"]
+            + filt_insuff["summary"]["excluded_sector_unmapped_count"],
+        )
 
 
 if __name__ == "__main__":
