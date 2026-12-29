@@ -112,6 +112,7 @@ uncertainties: []
 
 ## Routing boundaries
 
-- 市场状态门由 `a-share-market-state` / `a-share-intraday-analysis` 负责（命名隔离：市场三灯用 `market_light` / `market_tags`，本技能板块阶段用 `sector_stage`）；`build_sector_panel.py` 保留 `881*.TI` 范围并显式标注 `ma20_scope: "ths_industry_l2_90"`，本地 DuckDB 调用经 `~/.cache/hithink-finance-db.lock` 串行。
+- 市场状态门由 `a-share-market-state` / `a-share-intraday-analysis` 负责（命名隔离：市场三灯用 `market_light` / `market_tags`，本技能板块阶段用 `sector_stage`）；`build_sector_panel.py` 保留 `881*.TI` 范围并显式标注 `ma20_scope: "ths_industry_l2_90"`，本地 DuckDB 调用经 `~/.cache/hithink-finance-db.lock` 串行。本地前复权日线落后于 `--as-of` 时默认仍 fail-closed，并在原有报错后附带 `local_latest_date`、`expected_as_of`、`recommended_cmd`；只有显式 `--auto-sync` 才会在同一把锁内执行 `hithink-finance data sync`（可用 `--sync-cmd` 替换），同步后仍未覆盖则非 0 退出并标明 `sync_attempted: true`。本地库日期超前时不自动同步。
+- `right_side_bull_alignment.py` 的批量 JSON 保持原顶层字段，并追加 `cluster_summary` 与 `cluster_meta_available`。样本或只读映射含 `industry` / `concept` 时，按行业与概念统计 `eligible` 家数、占该板块扫描样本比例和 `early_stage` 家数，按命中数降序取 Top 15，用来看二级行业 MA20 仍低、但细分方向已有多只个股先走出右侧多头的早期集群。无元数据时两个列表为空且 `cluster_meta_available: false`。单股 `evaluate()` 字段不变。
 - 新闻/公告检索由相应数据或研究技能负责；本技能只规定证据如何进入复核层。
 - 单一策略参数放在策略 reference；不要把策略阈值散落在编排层、报告模板或供应商 Adapter 中。

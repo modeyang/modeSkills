@@ -516,6 +516,91 @@ class RightSideBullAlignmentTests(unittest.TestCase):
                     rsba.scan_duckdb("2026-12-25", lock_path=Path(tmp) / "test.lock")
         self.assertIn("hithink-finance data sync --format json", str(ctx.exception))
 
+    def test_cluster_summary_groups_early_hits_and_degrades_without_metadata(self) -> None:
+        empty = rsba.summarize_clusters([
+            {"code": "000001.SZ", "status": "eligible", "stage_tag": "early_stage"},
+        ])
+        self.assertFalse(empty["cluster_meta_available"])
+        self.assertEqual(empty["cluster_summary"], {"industries": [], "concepts": []})
+
+        rows = []
+        for idx in range(16):
+            rows.append({
+                "code": f"{idx:06d}.SZ",
+                "status": "eligible",
+                "stage_tag": "early_stage" if idx < 3 else "accelerating",
+                "industry": f"行业{idx:02d}",
+                "concepts": ["机器人"] if idx < 4 else ["半导体"],
+            })
+        rows.append({
+            "code": "600000.SH",
+            "status": "no_match",
+            "stage_tag": None,
+            "industry": "行业00",
+            "concepts": ["机器人"],
+        })
+        summary = rsba.summarize_clusters(rows)
+        self.assertTrue(summary["cluster_meta_available"])
+        industries = summary["cluster_summary"]["industries"]
+        self.assertEqual(len(industries), 15)
+        self.assertEqual(industries[0]["name"], "行业00")
+        self.assertEqual(industries[0]["eligible_count"], 1)
+        self.assertEqual(industries[0]["sample_count"], 2)
+        self.assertEqual(industries[0]["eligible_share"], 0.5)
+        self.assertEqual(industries[0]["early_stage_count"], 1)
+        concepts = summary["cluster_summary"]["concepts"]
+        robot = next(item for item in concepts if item["name"] == "机器人")
+        self.assertEqual(robot["eligible_count"], 4)
+        self.assertEqual(robot["sample_count"], 5)
+        self.assertEqual(robot["early_stage_count"], 3)
+        self.assertGreater(robot["eligible_count"], concepts[1]["eligible_count"] if concepts[0]["name"] == "机器人" else robot["eligible_count"] - 1)
+
+    def test_batch_scan_cluster_fields_follow_sector_map_and_stay_empty_without_it(self) -> None:
+        bars = _uptrend_bars(65, step=0.008, thrust_offset=0, thrust_mult=1.8)
+        as_of = bars[-1]["date"]
+
+        def fake_db(*args: str, lock_path: Path | None = None) -> dict[str, Any]:
+            if args[:2] == ("db", "query") and "MAX(date)" in args[3]:
+                return {"ok": True, "data": [{"latest_date": as_of, "as_of_rows": 1}]}
+            if args[:2] == ("db", "query") and "v_symbol" in args[3]:
+                return {"ok": True, "data": [{"thscode": "000001.SZ", "name": "合成龙头"}]}
+            if args[:2] == ("db", "export"):
+                out_path = Path(args[args.index("--output") + 1])
+                lines = ["thscode,date,open,high,low,close,volume,amount"]
+                for bar in bars:
+                    lines.append(
+                        f"000001.SZ,{bar['date']},{bar['open']},{bar['high']},{bar['low']},{bar['close']},{bar['volume']},80000000"
+                    )
+                out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                return {"ok": True, "data": {"count": 1}}
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir()
+            with mock.patch.object(rsba, "_run_hithink_db", side_effect=fake_db):
+                bare = rsba.scan_duckdb(
+                    as_of,
+                    codes=["000001.SZ"],
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=cache_dir,
+                )
+                mapped = rsba.scan_duckdb(
+                    as_of,
+                    codes=["000001.SZ"],
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=cache_dir,
+                    sector_meta={"000001.SZ": {"industry": "元件", "concepts": ["商业航天"]}},
+                )
+        self.assertFalse(bare["cluster_meta_available"])
+        self.assertEqual(bare["cluster_summary"]["industries"], [])
+        self.assertTrue(mapped["cluster_meta_available"])
+        self.assertEqual(mapped["cluster_summary"]["industries"][0]["name"], "元件")
+        self.assertEqual(mapped["cluster_summary"]["industries"][0]["eligible_count"], 1)
+        self.assertEqual(mapped["cluster_summary"]["concepts"][0]["early_stage_count"], mapped["summary"]["early_stage_count"])
+        self.assertIn("status", mapped)
+        self.assertIn("candidates", mapped)
+
     def test_shared_duckdb_lock_permissions_reentrancy_retries_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             lock_file = Path(tmp) / "sub" / "db.lock"

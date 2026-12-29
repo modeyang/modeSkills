@@ -1,5 +1,18 @@
 ## Unreleased
 
+### feat(intraday, quant): 弱势穿越主线雷达、选股滞后兜底与哨兵主线独立配额
+
+- **需求**：持仓类常规告警占满日配额 8 后，主线板块加速没有保底名额；收盘复盘与竞价直读缺少只读的弱势穿越主线判定；本地前复权日线落后时板块面板只能人工同步，右侧多头扫描也看不出细分方向的早期集群。
+- **实现**：
+  - `runtime_intraday_sentinel.py`：`DAILY_QUOTA_LIMIT` 仍为 8。新增 `BOARD_EVENT_RESERVED_QUOTA = 2` 与 `NON_BOARD_REGULAR_QUOTA_CAP = 6`。`event_type == "board_rapid_move"` 的常规事件只受总配额约束；其他常规事件还须 `non_board_quota_used < 6`。`is_emergency` 两池都不占。`daily_quota_used` 与 `non_board_quota_used` 只在 `ack status=delivered` 时增加；`failed` / `expired` 不扣。`precheck` 把队列里 `pending`/`in_flight` 的常规事件计入 `in_flight_total` 与 `in_flight_non_board`，避免一轮超发。旧 `sentinel_state` 缺 `non_board_quota_used` 时回退为 0。heartbeat 返回的 `stats` 带 `non_board_quota_used` 与 `board_reserved_quota`，中文心跳行不写入这些整数。测试通过 `extra_candidate_events` 注入板块事件，不把持仓急跌改记成板块配额。
+  - `runtime_counter_trend_radar.py`（新增，纯 stdlib）：`--as-of` 下只读判定三条件（弱市相对强度、非 ST 空间龙或当日涨停家数、48 小时独立来源去重）。全中写入 `counter_trend_leaders`，中两项写入 `watchlist_2of3`。同作者复读或相同文案哈希只计 1 次。finagent 缺失或不可读时记 `finagent_unavailable`，查询使用 `file:...?mode=ro`，不写库、不改状态、不读 `portfolio.sqlite`。澄清公告无收入关联且次日未核按钮并继续涨停或收红时输出 `announcement_resilience_flag`（公告打假不死·情绪硬承接，按交易纪律而非财报逻辑参与）。`candidates_filter_note` 写明跳过 90 行业 MA20 滞后门禁，落地须剔除封死一字板与低流动性标的再选可买入中军与 20cm 弹性票。
+  - `build_sector_panel.py`：无 `--auto-sync` 时落后仍 fail-closed，保留原有 prose，并追加 `local_latest_date`、`expected_as_of`、`recommended_cmd`、`sync_attempted: false`。`--auto-sync` 在 DuckDB 文件锁内执行 `hithink-finance data sync`（`--sync-cmd` 或 `sync_runner` 可替换）。同步后仍未覆盖 `as_of` 则非 0 退出且 `sync_attempted: true`。本地日期超前不自动同步。
+  - `right_side_bull_alignment.py`：批量 JSON 追加 `cluster_summary` 与 `cluster_meta_available`。有 `industry` / `concept` 时按命中 `eligible` 家数、样本占比和 `early_stage` 家数降序取行业与概念各 Top 15。无元数据时列表为空。单股 `evaluate()` 字段不变。
+- **自查**：配额只在送达入账；紧急事件穿透；一轮在途预留与升级被配额挡住时不先丢掉旧事件；雷达缺文件退出 0 并写缺口，非法 `--as-of` 退出 2，单测不打开用户默认 finagent 库；同步命令不走 shell，与查询共用 `_duckdb_lock`；集群字段为追加项。测试与文档只用合成代码，不写真实账户或持仓。
+- **验证**：`/opt/homebrew/bin/python3.11` 下 `a-share-intraday-analysis/tests` 168 项、`quant-stock-selection/tests` 32 项；隔离 `HOME` 下 `tests/skill_harness` 66 项；`registry validate` 0 错误（3 条既有未登记技能 warning）；`lock check` 0 差异；`profile resolve project/modeskills` 通过（7 skills / 7737 tokens）。GitHub Actions 与 `mergeStateStatus` 见本 PR，未合并。
+- **限制**：仓库里没有生产路径把实时板块加速编成 `event_type=board_rapid_move`，保底配额对注入或后续接入该类型的事件生效，现有持仓急跌仍走 `position_defense`。雷达不替代 90 行业 MA20 门禁，也不做可买性过滤。`--auto-sync` 默认关闭。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_intraday_sentinel.py,runtime_counter_trend_radar.py},tests/{test_runtime_intraday_sentinel.py,test_runtime_counter_trend_radar.py},SKILL.md,README.md}`、`skills-unified/01-investment/quant-stock-selection/{scripts/{build_sector_panel.py,right_side_bull_alignment.py},tests/{test_build_sector_panel.py,test_right_side_bull_alignment.py},references/{right-side-bull-alignment-v1.md,sector-relative-strength-v1.md},SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 盘中哨兵 T+1/左侧 MA10 纠偏、跨日移动止盈与时间止损
 
 - **需求**：2026-12-29 盘中零 LLM 哨兵暴露三处缺口：买在 MA10 下方或当日 T+1 新仓被反复报 `trend_below_ma10`；`position_peak_pnl_pct` 随按日 `sentinel_state` 清零，没有跨日高水位、分批止盈和移动止盈；趋势破 MA10 没有 `14:30` 前观察 / 尾盘确认分层，也没有按真实交易日计的 3/5 日时间止损只读巡检。

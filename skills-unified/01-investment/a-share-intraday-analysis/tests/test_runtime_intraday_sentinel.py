@@ -1015,7 +1015,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertTrue(ev["is_emergency"])
 
     def test_daily_quota_cap_8_ttl_expiry_hard_catalyst_verb_and_state_chain_sync(self) -> None:
-        # 1) Regular daily quota cap = 8; 9th regular stock is suppressed while limit_down still passes
+        # 1) Non-board regular cap is 6 (board reserve 2, total regular cap still 8).
+        # Nine position_defense plunges are non-board, so only 6 enqueue; limit_down still passes.
         codes = [f"00000{i}.SZ" for i in range(1, 10)]
         _write_ma_cache(self.state_dir, self.trade_date, {
             c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
@@ -1035,13 +1036,18 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(res["enqueued_count"], 8)
-        for _ in range(8):
+        self.assertEqual(res["enqueued_count"], 6)
+        for _ in range(6):
             _, ev = ris.claim_event(now=t0, state_dir=self.state_dir)
             assert ev is not None
-            ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+            self.assertEqual(ev["event_type"], "position_defense")
+            ack = ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
+            self.assertEqual(ack[1]["non_board_quota_used"], ack[1]["daily_quota_used"])
+        self.assertEqual(ack[1]["daily_quota_used"], 6)
+        self.assertEqual(ack[1]["non_board_quota_used"], 6)
 
-        # 9th regular stock blocked by quota=8; but if 9th hits real limit_down, emergency passes!
+        # 7th-9th regular position_defense blocked by the non-board cap of 6.
+        # If 000009 hits a real limit_down, the emergency still passes.
         quotes["000009.SZ"]["cur"] = 10.8
         quotes["000009.SZ"]["pct"] = -10.0
         code_em, res_em = ris.run_precheck(
@@ -1552,7 +1558,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(r_spam["enqueued_count"], 0)
 
     def test_multi_position_hit_sorted_by_severity_and_loss_impact_protects_quota(self) -> None:
-        """Hard Red-Light #5: simultaneous multi-stock hits sort by severity + loss impact so low-risk surges never steal quota (cap=8)."""
+        """Hard Red-Light #5: severity + loss sort so a low-risk surge never steals the non-board cap of 6."""
         _write_ma_cache(self.state_dir, self.trade_date, {
             "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
             "000002.SZ": {"ma10": 8.0, "ma20": 7.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 9.3},
@@ -1568,7 +1574,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "000012.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
         })
         held = _make_holdings([
-            # 000001: low-risk surge +5% (rank 4) — MUST be dropped when regular quota=8 is full!
+            # 000001: low-risk surge +5% (rank 4) — dropped once the non-board cap of 6 is full.
             {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成低危涨", "quantity": 5000, "cost": 10.0, "price": 10.0},
             # 000002: deep_loss warning -8.5%, small loss (-850 yuan) (rank 2)
             {"code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成深亏小", "quantity": 1000, "cost": 10.0, "price": 9.3},
@@ -1610,21 +1616,162 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        # 3 emergencies (deep-loss and two hard stops) do not consume the cap.
-        # 8 regular plunges fill cap=8, so the rank-4 surge 000001.SZ is dropped.
-        self.assertEqual(res["enqueued_count"], 11)
+        # 3 emergencies do not consume the cap.
+        # Non-board regular cap is 6, so the two smallest plunges and the rank-4 surge are dropped.
+        self.assertEqual(res["enqueued_count"], 9)
         claimed_codes: list[str] = []
-        for _ in range(11):
+        for _ in range(9):
             rc, ev = ris.claim_event(now=now, state_dir=self.state_dir)
             self.assertEqual(rc, 0)
             assert ev is not None
             claimed_codes.append(ev["payload"]["thscode"])
         self.assertNotIn("000001.SZ", claimed_codes)
+        self.assertNotIn("000003.SZ", claimed_codes)
+        self.assertNotIn("000010.SZ", claimed_codes)
         self.assertEqual(claimed_codes[0], "000006.SZ")
         self.assertEqual(
             claimed_codes[1:3],
             ["000005.SZ", "000002.SZ"],
         )
+        self.assertEqual(len(claimed_codes[3:]), 6)
+
+    def test_board_reserved_quota_split_ack_failed_and_legacy_state(self) -> None:
+        """6 delivered position_defense alerts leave 2 board_rapid_move slots; the 9th regular event stops."""
+        codes = [f"00000{i}.SZ" for i in range(1, 8)]
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
+            for c in codes
+        })
+        held = _make_holdings([
+            {"code": c[:6], "thscode": c, "exchange": "SZ", "name": f"合成{i}", "quantity": 100, "cost": 10.0, "price": 12.0}
+            for i, c in enumerate(codes, start=1)
+        ])
+
+        def quotes_for(limit_down_code: str | None = None) -> dict[str, dict[str, Any]]:
+            out = {
+                c: {
+                    "name": f"合成{i}", "cur": 11.4, "prev": 12.0, "open": 11.9, "high": 11.9,
+                    "low": 11.3, "pct": -5.0, "turn": 2.0, "limit_up_price": 13.2, "limit_down_price": 10.8,
+                }
+                for i, c in enumerate(codes, start=1)
+            }
+            if limit_down_code:
+                out[limit_down_code]["cur"] = 10.8
+                out[limit_down_code]["pct"] = -10.0
+            return out
+
+        t0 = dt.datetime(2026, 12, 25, 9, 45, tzinfo=SH)
+        first_held = _make_holdings(held["positions"][:6])
+        code, res = ris.run_precheck(
+            now=t0, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: first_held,
+            quote_fetcher=lambda syms: quotes_for(),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(res["enqueued_count"], 6)
+
+        boards = [
+            ris._build_event(
+                trade_date=self.trade_date,
+                event_type="board_rapid_move",
+                dedupe_key=f"board:{i}",
+                cooldown_key=f"board:{i}",
+                payload={"theme": f"合成主线{i}"},
+                now=t0 + dt.timedelta(minutes=5),
+                consumes_quota=True,
+            )
+            for i in (1, 2)
+        ]
+        code_b, res_b = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=5), trade_date=self.trade_date, state_dir=self.state_dir,
+            runtime_dir=self.runtime_dir, finagent_db=None, skip_market_light=True,
+            holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_for(),
+            extra_candidate_events=boards,
+        )
+        self.assertEqual(code_b, 0)
+        self.assertEqual(res_b["enqueued_count"], 2)
+
+        kinds: list[str] = []
+        for _ in range(8):
+            rc, ev = ris.claim_event(now=t0 + dt.timedelta(minutes=6), state_dir=self.state_dir)
+            self.assertEqual(rc, 0)
+            assert ev is not None
+            kinds.append(ev["event_type"])
+            ack_rc, ack = ris.ack_event(
+                event_id=ev["event_id"], status="delivered", now=t0 + dt.timedelta(minutes=6), state_dir=self.state_dir,
+            )
+            self.assertEqual(ack_rc, 0)
+            last_ack = ack
+        self.assertEqual(kinds.count("position_defense"), 6)
+        self.assertEqual(kinds.count("board_rapid_move"), 2)
+        self.assertEqual(last_ack["non_board_quota_used"], 6)
+        self.assertEqual(last_ack["daily_quota_used"], 8)
+
+        third = ris._build_event(
+            trade_date=self.trade_date,
+            event_type="board_rapid_move",
+            dedupe_key="board:3",
+            cooldown_key="board:3",
+            payload={"theme": "合成主线3"},
+            now=t0 + dt.timedelta(minutes=10),
+            consumes_quota=True,
+        )
+        code_9, res_9 = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=10), trade_date=self.trade_date, state_dir=self.state_dir,
+            runtime_dir=self.runtime_dir, finagent_db=None, skip_market_light=True, skip_positions=True,
+            extra_candidate_events=[third],
+        )
+        self.assertEqual(res_9["enqueued_count"], 0)
+
+        code_em, res_em = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=12), trade_date=self.trade_date, state_dir=self.state_dir,
+            runtime_dir=self.runtime_dir, finagent_db=None, skip_market_light=True,
+            holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_for("000007.SZ"),
+        )
+        self.assertEqual(code_em, 0)
+        self.assertEqual(res_em["enqueued_count"], 1)
+        _, ev_em = ris.claim_event(now=t0 + dt.timedelta(minutes=12), state_dir=self.state_dir)
+        assert ev_em is not None
+        self.assertTrue(ev_em["is_emergency"])
+
+        fail_dir = self.root / "fail_ack"
+        _write_ma_cache(fail_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0},
+        })
+        one = _make_holdings([
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成失败", "quantity": 100, "cost": 10.0, "price": 12.0},
+        ])
+        t_fail = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        ris.run_precheck(
+            now=t_fail, trade_date=self.trade_date, state_dir=fail_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: one,
+            quote_fetcher=lambda syms: {
+                "000001.SZ": {"name": "合成失败", "cur": 11.4, "prev": 12.0, "pct": -5.0, "turn": 2.0, "open": 11.9, "high": 11.9, "low": 11.3},
+            },
+        )
+        _, ev_fail = ris.claim_event(now=t_fail, state_dir=fail_dir)
+        assert ev_fail is not None
+        fail_rc, fail_ack = ris.ack_event(event_id=ev_fail["event_id"], status="failed", now=t_fail, state_dir=fail_dir)
+        self.assertEqual(fail_rc, 0)
+        self.assertEqual(fail_ack["status"], "requeued")
+        state_after_fail = ris._load_state_unlocked(fail_dir, self.trade_date)
+        self.assertEqual(int(state_after_fail["daily_quota_used"]), 0)
+        self.assertEqual(int(state_after_fail["non_board_quota_used"]), 0)
+
+        legacy_dir = self.root / "legacy"
+        legacy_dir.mkdir()
+        legacy = ris._default_sentinel_state(self.trade_date)
+        legacy.pop("non_board_quota_used")
+        legacy["daily_quota_used"] = 3
+        (legacy_dir / f"sentinel_state_{self.trade_date}.json").write_text(json.dumps(legacy), encoding="utf-8")
+        loaded = ris._load_state_unlocked(legacy_dir, self.trade_date)
+        self.assertEqual(loaded["non_board_quota_used"], 0)
+        self.assertEqual(loaded["daily_quota_used"], 3)
+        hb = ris.get_heartbeat(trade_date=self.trade_date, state_dir=legacy_dir, now=t0)
+        self.assertEqual(hb["stats"]["non_board_quota_used"], 0)
+        self.assertEqual(hb["stats"]["board_reserved_quota"], 2)
+        self.assertEqual(hb["stats"]["daily_quota_used"], 3)
+        self.assertEqual(ris.scan_privacy(hb["stats"]), [])
 
     def test_action_card_privacy_zero_leak_heartbeat_and_feishu_gate(self) -> None:
         """Hard Red-Light #6: action card fields stay strictly local_chat_only; heartbeat zero-leak; scan_privacy catches payload and rendered_card."""

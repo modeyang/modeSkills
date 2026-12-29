@@ -100,6 +100,10 @@ PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC = 180 * 60        # 180 minutes
 PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Max 1 severe upgrade per day
 HARD_STOP_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Same-tier hard stop at most once per day
 DAILY_QUOTA_LIMIT = 8
+# Regular non-board alerts (position_defense, market_light_shift, …) may use at most 6
+# of the 8 daily slots. The remaining 2 stay available for event_type == board_rapid_move.
+BOARD_EVENT_RESERVED_QUOTA = 2
+NON_BOARD_REGULAR_QUOTA_CAP = DAILY_QUOTA_LIMIT - BOARD_EVENT_RESERVED_QUOTA
 
 # Timeout budgets (total wall-clock <= 10s < Orca --precheck-timeout 15)
 TOTAL_PRECHECK_BUDGET_SEC = 10.0
@@ -671,6 +675,10 @@ def get_heartbeat(
                 stats[key] = val
         if isinstance(existing.get("updated_at"), str):
             stats["updated_at"] = existing["updated_at"]
+    state = _load_state_unlocked(sdir, day_iso)
+    stats["daily_quota_used"] = int(state.get("daily_quota_used") or 0)
+    stats["non_board_quota_used"] = int(state.get("non_board_quota_used") or 0)
+    stats["board_reserved_quota"] = BOARD_EVENT_RESERVED_QUOTA
     line = format_heartbeat_line(stats)
     _assert_heartbeat_privacy(stats, line)
     return {"stats": stats, "line": line, "stats_path": str(path)}
@@ -958,6 +966,7 @@ def _default_sentinel_state(trade_date: str) -> dict[str, Any]:
         "schema_version": 1,
         "trade_date": trade_date,
         "daily_quota_used": 0,
+        "non_board_quota_used": 0,
         "cooldowns": {},
         "upgrade_cooldowns": {},
         "current_market_light": None,
@@ -1087,6 +1096,39 @@ def _event_priority_key(event: dict[str, Any]) -> tuple[Any, ...]:
         -weight_pct,
         str(payload.get("thscode") or ""),
     )
+
+
+def _is_board_quota_event(event: dict[str, Any]) -> bool:
+    """Board reserve applies only to the dedicated board_rapid_move event type."""
+    return str(event.get("event_type") or "") == "board_rapid_move"
+
+
+def _is_regular_quota_event(event: dict[str, Any]) -> bool:
+    return bool(event.get("consumes_quota")) and not event.get("is_emergency")
+
+
+def _regular_quota_blocked(
+    event: dict[str, Any],
+    *,
+    quota_used: int,
+    non_board_used: int,
+    in_flight_total: int,
+    in_flight_non_board: int,
+) -> bool:
+    """True when a regular event must not be enqueued.
+
+    Emergencies are never blocked. board_rapid_move may use any free slot in the
+    total pool of 8. Other regular events also stop once they would occupy more
+    than NON_BOARD_REGULAR_QUOTA_CAP (6), counting delivered acks plus in-flight
+    pending/claimed events.
+    """
+    if not _is_regular_quota_event(event):
+        return False
+    if quota_used + max(0, in_flight_total) >= DAILY_QUOTA_LIMIT:
+        return True
+    if _is_board_quota_event(event):
+        return False
+    return non_board_used + max(0, in_flight_non_board) >= NON_BOARD_REGULAR_QUOTA_CAP
 
 
 def _event_exempt_from_avoidance(event: dict[str, Any]) -> bool:
@@ -3193,6 +3235,7 @@ def run_precheck(
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
     heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
+    extra_candidate_events: list[dict[str, Any]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run one zero-LLM sentinel precheck cycle.
 
@@ -3319,6 +3362,11 @@ def run_precheck(
         err_delta += e3
         deg_delta += d3
 
+    if extra_candidate_events:
+        for extra in extra_candidate_events:
+            if isinstance(extra, dict):
+                candidate_events.append(extra)
+
     # Order candidates by deterministic priority: emergency first, event type, then position severity + loss impact
     candidate_events.sort(key=_event_priority_key)
 
@@ -3404,9 +3452,14 @@ def run_precheck(
         cooldowns = latest_state.get("cooldowns") or {}
         upgrade_cooldowns = latest_state.get("upgrade_cooldowns") or {}
         quota_used = int(latest_state.get("daily_quota_used") or 0)
+        non_board_used = int(latest_state.get("non_board_quota_used") or 0)
         pending_regular_count = sum(
             1 for _, ev in active_events
-            if ev.get("consumes_quota") and not ev.get("is_emergency")
+            if _is_regular_quota_event(ev)
+        )
+        in_flight_non_board = sum(
+            1 for _, ev in active_events
+            if _is_regular_quota_event(ev) and not _is_board_quota_event(ev)
         )
 
         for ev in candidate_events:
@@ -3444,8 +3497,10 @@ def run_precheck(
                         ev_old["status"] = "superseded"
                         ev_old["acked_at"] = current.isoformat(timespec="seconds")
                         _archive_event_unlocked(sdir, p_old, ev_old)
-                        if ev_old.get("consumes_quota") and not ev_old.get("is_emergency"):
+                        if _is_regular_quota_event(ev_old):
                             pending_regular_count = max(0, pending_regular_count - 1)
+                            if not _is_board_quota_event(ev_old):
+                                in_flight_non_board = max(0, in_flight_non_board - 1)
                     else:
                         remaining_active.append((p_old, ev_old))
                 active_events = remaining_active
@@ -3467,8 +3522,18 @@ def run_precheck(
                         and str(ev_old.get("cooldown_key") or "") == cooldown_key
                     )
                 ]
-                reclaimed_quota = sum(1 for _, ev_old in supersede_targets if ev_old.get("consumes_quota"))
-                if ev.get("consumes_quota") and (quota_used + max(0, pending_regular_count - reclaimed_quota)) >= DAILY_QUOTA_LIMIT:
+                reclaimed_quota = sum(1 for _, ev_old in supersede_targets if _is_regular_quota_event(ev_old))
+                reclaimed_non_board = sum(
+                    1 for _, ev_old in supersede_targets
+                    if _is_regular_quota_event(ev_old) and not _is_board_quota_event(ev_old)
+                )
+                if _regular_quota_blocked(
+                    ev,
+                    quota_used=quota_used,
+                    non_board_used=non_board_used,
+                    in_flight_total=pending_regular_count - reclaimed_quota,
+                    in_flight_non_board=in_flight_non_board - reclaimed_non_board,
+                ):
                     continue
                 if supersede_targets:
                     superseded_paths = {p_old for p_old, _ in supersede_targets}
@@ -3478,8 +3543,10 @@ def run_precheck(
                             ev_old["status"] = "superseded"
                             ev_old["acked_at"] = current.isoformat(timespec="seconds")
                             _archive_event_unlocked(sdir, p_old, ev_old)
-                            if ev_old.get("consumes_quota"):
+                            if _is_regular_quota_event(ev_old):
                                 pending_regular_count = max(0, pending_regular_count - 1)
+                                if not _is_board_quota_event(ev_old):
+                                    in_flight_non_board = max(0, in_flight_non_board - 1)
                         else:
                             remaining_active.append((p_old, ev_old))
                     active_events = remaining_active
@@ -3490,7 +3557,13 @@ def run_precheck(
                     continue
                 if _is_cooldown_active(cooldowns, cooldown_key, current):
                     continue
-                if ev.get("consumes_quota") and (quota_used + pending_regular_count) >= DAILY_QUOTA_LIMIT:
+                if _regular_quota_blocked(
+                    ev,
+                    quota_used=quota_used,
+                    non_board_used=non_board_used,
+                    in_flight_total=pending_regular_count,
+                    in_flight_non_board=in_flight_non_board,
+                ):
                     continue
 
             ev_path = _events_dir(sdir) / f"{ev['event_id']}.json"
@@ -3501,8 +3574,10 @@ def run_precheck(
                 active_cooldown_keys.add(cooldown_key)
             enqueued_ids.append(ev["event_id"])
             enqueued_events.append(ev)
-            if ev.get("consumes_quota") and not is_emergency:
+            if _is_regular_quota_event(ev):
                 pending_regular_count += 1
+                if not _is_board_quota_event(ev):
+                    in_flight_non_board += 1
 
         if not skip_positions and (highwater_updates or holdings_resolved_ok):
             with _highwater_lock(aux_rdir):
@@ -3666,6 +3741,8 @@ def ack_event(
                     state.setdefault("upgrade_cooldowns", {})[extra_uk] = upgrade_until
             if ev.get("consumes_quota"):
                 state["daily_quota_used"] = int(state.get("daily_quota_used") or 0) + 1
+                if not ev.get("is_emergency") and not _is_board_quota_event(ev):
+                    state["non_board_quota_used"] = int(state.get("non_board_quota_used") or 0) + 1
             if ev.get("event_type") == "finagent_offline":
                 state["finagent_offline_alerted_today"] = True
             if ev.get("event_type") == "market_light_shift":
@@ -3692,6 +3769,7 @@ def ack_event(
                 "event_id": event_id,
                 "trade_date": day_iso,
                 "daily_quota_used": state["daily_quota_used"],
+                "non_board_quota_used": int(state.get("non_board_quota_used") or 0),
                 "cooldown_key": cd_key,
                 "cooldown_until": cooldown_until,
             }

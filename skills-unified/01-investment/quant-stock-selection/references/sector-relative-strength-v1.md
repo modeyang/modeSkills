@@ -114,6 +114,8 @@ hithink-finance data sync --format json
 
 # 2. 组装板块面板并执行右侧相对强度评估
 python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --as-of YYYY-MM-DD --output /tmp/sector-panel.json
+# 可选：本地 qfq 落后时显式同步后再组装（默认不加该开关，仍 fail-closed）
+python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --as-of YYYY-MM-DD --output /tmp/sector-panel.json --auto-sync
 python3 .agents/skills/quant-stock-selection/scripts/sector_relative_strength.py --input /tmp/sector-panel.json
 python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --self-test
 python3 .agents/skills/quant-stock-selection/scripts/sector_relative_strength.py --self-test
