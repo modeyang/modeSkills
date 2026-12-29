@@ -30,7 +30,7 @@
 
 `scripts/build_sector_panel.py` 使用同花顺行业目录中 `881*.TI` 指数、成分名单及本地 `v_daily_qfq` 前复权日线构造输入。行业与概念目录缓存30天，按需成分名单缓存7天，默认存放于 `~/Library/Caches/INVESTRAG/quant-stock-selection/sector-universe/`；过期时自动刷新，`--refresh-universe` 可强制刷新。概念目录单独缓存，不与行业板块混排。
 
-板块指数与基准日线每次重新查询；股票日线只用本地库。建面板前先增量同步日线，脚本会检查本地 `v_daily_qfq` 最新日期必须严格等于 `as_of`，不会静默接受过期行情。成分缓存日期与 `as_of` 不同则保留候选但将报告降为 `partial`，并在输入 provenance 标出快照日期。`--as-of` 仅支持当日（`Asia/Shanghai`）或当前最新已完成交易日（如周末/节假日/下一交易日 15:00 收盘前复盘上一交易日）；历史回测必须另备历史成分名单。
+板块指数与基准日线每次重新查询；股票日线只用本地库。脚本在发起远端行业批量请求之前检查本地 `v_daily_qfq` 最新日期必须严格等于 `as_of`。落后时默认 fail-closed；加上 `--auto-sync` 才经 `_duckdb_lock.run_hithink_cmd("data", "sync", require_env_file=True, duckdb_timeout=180)` 同步并重读日期，失败摘要带 `sync_attempted: true`。本地日期超前于 `as_of` 时不同步。成分缓存日期与 `as_of` 不同则保留候选但将报告降为 `partial`，并在输入 provenance 标出快照日期。`--as-of` 仅支持当日（`Asia/Shanghai`）或当前最新已完成交易日（如周末/节假日/下一交易日 15:00 收盘前复盘上一交易日）；历史回测必须另备历史成分名单。
 
 ## 板块指标
 
@@ -108,13 +108,10 @@ rank(stock_return_20d within valid sector members) <= ceil(valid_members / 4)
 ## 执行
 
 ```bash
-# 1. 检查本地 DuckDB v_daily_qfq 最新日期（若落后于 --as-of，先执行 data sync，注意不是 db sync）
-hithink-finance db query --sql "SELECT MAX(date) AS latest_date, COUNT(*) AS rows FROM v_daily_qfq" --format json
-hithink-finance data sync --format json
-
-# 2. 组装板块面板并执行右侧相对强度评估
+# 1. 组装板块面板并执行右侧相对强度评估
+# 脚本会在远端行业请求前检查本地 v_daily_qfq。落后且未加 --auto-sync 时直接失败。
 python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --as-of YYYY-MM-DD --output /tmp/sector-panel.json
-# 可选：本地 qfq 落后时显式同步后再组装（默认不加该开关，仍 fail-closed）
+# 可选：落后时由脚本经全局 DuckDB 锁调用 hithink-finance data sync（不是 db sync），超时 180 秒
 python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --as-of YYYY-MM-DD --output /tmp/sector-panel.json --auto-sync
 python3 .agents/skills/quant-stock-selection/scripts/sector_relative_strength.py --input /tmp/sector-panel.json
 python3 .agents/skills/quant-stock-selection/scripts/build_sector_panel.py --self-test

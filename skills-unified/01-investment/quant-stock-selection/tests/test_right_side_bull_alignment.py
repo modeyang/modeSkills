@@ -601,6 +601,51 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertIn("status", mapped)
         self.assertIn("candidates", mapped)
 
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir()
+            (cache_dir / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "元件"}],
+            }), encoding="utf-8")
+            (cache_dir / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [{"thscode": "885001.TI", "name": "商业航天"}],
+            }), encoding="utf-8")
+            (cache_dir / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": [{"code": "000001.SZ", "name": "合成龙头"}],
+            }), encoding="utf-8")
+            (cache_dir / "constituents_885001_TI.json").write_text(json.dumps({
+                "index_code": "885001.TI",
+                "items": [{"code": "000001.sz", "name": "合成龙头"}],
+            }), encoding="utf-8")
+            with mock.patch.object(rsba, "_run_hithink_db", side_effect=fake_db):
+                from_cache = rsba.scan_duckdb(
+                    as_of,
+                    codes=["000001.SZ"],
+                    lock_path=Path(tmp) / "lock",
+                    cache_dir=cache_dir,
+                )
+        self.assertTrue(from_cache["cluster_meta_available"])
+        self.assertEqual(from_cache["cluster_summary"]["industries"][0]["name"], "元件")
+        self.assertEqual(from_cache["cluster_summary"]["concepts"][0]["name"], "商业航天")
+        dropped = rsba.summarize_clusters([
+            {"code": "000001.SZ", "status": "no_match", "industry": "空行业", "concepts": ["空概念"]},
+            {"code": "000002.SZ", "status": "insufficient_data", "industry": "元件", "concepts": ["商业航天"]},
+            {"code": "000003.SZ", "status": "excluded_st", "industry": "元件", "concepts": ["商业航天"]},
+            {"code": "000004.SZ", "status": "eligible", "stage_tag": "early_stage", "industry": "元件", "concepts": ["商业航天"]},
+        ])
+        self.assertEqual([item["name"] for item in dropped["cluster_summary"]["industries"]], ["元件"])
+        self.assertEqual(dropped["cluster_summary"]["industries"][0]["sample_count"], 1)
+        self.assertEqual(dropped["cluster_summary"]["concepts"][0]["sample_count"], 1)
+
+    def test_self_test_rejects_sector_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sector_map = Path(tmp) / "map.json"
+            sector_map.write_text("{}", encoding="utf-8")
+            with mock.patch.object(sys, "argv", ["right_side_bull_alignment.py", "--self-test", "--sector-map", str(sector_map)]):
+                with self.assertRaises(SystemExit):
+                    rsba.main()
+
     def test_shared_duckdb_lock_permissions_reentrancy_retries_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             lock_file = Path(tmp) / "sub" / "db.lock"

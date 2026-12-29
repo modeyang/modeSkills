@@ -1015,8 +1015,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertTrue(ev["is_emergency"])
 
     def test_daily_quota_cap_8_ttl_expiry_hard_catalyst_verb_and_state_chain_sync(self) -> None:
-        # 1) Non-board regular cap is 6 (board reserve 2, total regular cap still 8).
-        # Nine position_defense plunges are non-board, so only 6 enqueue; limit_down still passes.
+        # 1) Position regular cap is 6 (2 slots reserved for non-position regulars; total still 8).
+        # Nine position_defense plunges share the position pool, so only 6 enqueue; limit_down still passes.
         codes = [f"00000{i}.SZ" for i in range(1, 10)]
         _write_ma_cache(self.state_dir, self.trade_date, {
             c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
@@ -1042,11 +1042,11 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             assert ev is not None
             self.assertEqual(ev["event_type"], "position_defense")
             ack = ris.ack_event(event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
-            self.assertEqual(ack[1]["non_board_quota_used"], ack[1]["daily_quota_used"])
+            self.assertEqual(ack[1]["position_quota_used"], ack[1]["daily_quota_used"])
         self.assertEqual(ack[1]["daily_quota_used"], 6)
-        self.assertEqual(ack[1]["non_board_quota_used"], 6)
+        self.assertEqual(ack[1]["position_quota_used"], 6)
 
-        # 7th-9th regular position_defense blocked by the non-board cap of 6.
+        # 7th-9th regular position_defense blocked by the position cap of 6.
         # If 000009 hits a real limit_down, the emergency still passes.
         quotes["000009.SZ"]["cur"] = 10.8
         quotes["000009.SZ"]["pct"] = -10.0
@@ -1617,7 +1617,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         # 3 emergencies do not consume the cap.
-        # Non-board regular cap is 6, so the two smallest plunges and the rank-4 surge are dropped.
+        # Position regular cap is 6, so the two smallest plunges and the rank-4 surge are dropped.
         self.assertEqual(res["enqueued_count"], 9)
         claimed_codes: list[str] = []
         for _ in range(9):
@@ -1635,8 +1635,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         self.assertEqual(len(claimed_codes[3:]), 6)
 
-    def test_board_reserved_quota_split_ack_failed_and_legacy_state(self) -> None:
-        """6 delivered position_defense alerts leave 2 board_rapid_move slots; the 9th regular event stops."""
+    def test_position_quota_reserves_non_position_ack_failed_and_legacy_state(self) -> None:
+        """6 delivered position_defense alerts leave 2 slots for real catalyst_alert and market_light_shift."""
         codes = [f"00000{i}.SZ" for i in range(1, 8)]
         _write_ma_cache(self.state_dir, self.trade_date, {
             c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
@@ -1669,57 +1669,101 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(res["enqueued_count"], 6)
-
-        boards = [
-            ris._build_event(
-                trade_date=self.trade_date,
-                event_type="board_rapid_move",
-                dedupe_key=f"board:{i}",
-                cooldown_key=f"board:{i}",
-                payload={"theme": f"合成主线{i}"},
-                now=t0 + dt.timedelta(minutes=5),
-                consumes_quota=True,
+        for _ in range(6):
+            rc, ev = ris.claim_event(now=t0, state_dir=self.state_dir)
+            self.assertEqual(rc, 0)
+            assert ev is not None
+            self.assertEqual(ev["event_type"], "position_defense")
+            ack_rc, _ack = ris.ack_event(
+                event_id=ev["event_id"], status="delivered", now=t0, state_dir=self.state_dir,
             )
-            for i in (1, 2)
-        ]
-        code_b, res_b = ris.run_precheck(
-            now=t0 + dt.timedelta(minutes=5), trade_date=self.trade_date, state_dir=self.state_dir,
+            self.assertEqual(ack_rc, 0)
+
+        # 7th position regular is blocked even while the reserved slots are still empty.
+        code_7, res_7 = ris.run_precheck(
+            now=t0 + dt.timedelta(minutes=4), trade_date=self.trade_date, state_dir=self.state_dir,
             runtime_dir=self.runtime_dir, finagent_db=None, skip_market_light=True,
             holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes_for(),
-            extra_candidate_events=boards,
         )
-        self.assertEqual(code_b, 0)
-        self.assertEqual(res_b["enqueued_count"], 2)
+        self.assertEqual(res_7["enqueued_count"], 0)
 
+        t1 = t0 + dt.timedelta(minutes=6)
+        fa_db = self.root / "finagent_reserve.db"
+        conn = _create_finagent_db(fa_db)
+        conn.execute(
+            "INSERT INTO ingestion_runs(source, started_at, ended_at, status) VALUES ('x', ?, ?, 'success')",
+            ((t1 - dt.timedelta(minutes=4)).isoformat(), (t1 - dt.timedelta(minutes=2)).isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'seed', 'seed_user', ?, ?, ?)",
+            ((t1 - dt.timedelta(minutes=20)).isoformat(), (t1 - dt.timedelta(minutes=20)).isoformat(), json.dumps({"text": "old"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'cat1', '@CatalystBot', ?, ?, ?)",
+            ((t1 - dt.timedelta(minutes=3)).isoformat(), (t1 - dt.timedelta(minutes=1)).isoformat(), json.dumps({"text": "突发 600519 签约"})),
+        )
+        conn.commit()
+        conn.close()
+        watchlist = self.root / "watchlist.json"
+        watchlist.write_text(
+            json.dumps({"symbols": [{"code": "600519", "exchange": "SH"}, {"code": "600036", "exchange": "SH"}]}),
+            encoding="utf-8",
+        )
+        state_path = self.state_dir / f"sentinel_state_{self.trade_date}.json"
+        seeded = json.loads(state_path.read_text(encoding="utf-8"))
+        seeded["finagent_cursor_id"] = 1
+        seeded["red_streak"] = 1
+        seeded["current_market_light"] = "yellow"
+        state_path.write_text(json.dumps(seeded), encoding="utf-8")
+
+        def quota_light(_url: str, _timeout: float) -> dict[str, Any]:
+            return {
+                "stale": False,
+                "market_breadth": {
+                    "decliner_share_pct": 75.0,
+                    "median_daily_return_pct": -1.5,
+                    "coverage_pct": 99.0,
+                    "sampled_at": (t1 - dt.timedelta(seconds=20)).isoformat(),
+                },
+            }
+
+        code_np, res_np = ris.run_precheck(
+            now=t1, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=fa_db, watchlist_path=watchlist, skip_positions=True,
+            heatmap_fetcher=quota_light,
+        )
+        self.assertEqual(code_np, 0)
+        self.assertEqual(res_np["enqueued_count"], 2)
         kinds: list[str] = []
-        for _ in range(8):
-            rc, ev = ris.claim_event(now=t0 + dt.timedelta(minutes=6), state_dir=self.state_dir)
+        last_ack: dict[str, Any] = {}
+        for _ in range(2):
+            rc, ev = ris.claim_event(now=t1, state_dir=self.state_dir)
             self.assertEqual(rc, 0)
             assert ev is not None
             kinds.append(ev["event_type"])
-            ack_rc, ack = ris.ack_event(
-                event_id=ev["event_id"], status="delivered", now=t0 + dt.timedelta(minutes=6), state_dir=self.state_dir,
+            self.assertFalse(ev["is_emergency"])
+            ack_rc, last_ack = ris.ack_event(
+                event_id=ev["event_id"], status="delivered", now=t1, state_dir=self.state_dir,
             )
             self.assertEqual(ack_rc, 0)
-            last_ack = ack
-        self.assertEqual(kinds.count("position_defense"), 6)
-        self.assertEqual(kinds.count("board_rapid_move"), 2)
-        self.assertEqual(last_ack["non_board_quota_used"], 6)
+        self.assertEqual(set(kinds), {"catalyst_alert", "market_light_shift"})
+        self.assertEqual(last_ack["position_quota_used"], 6)
         self.assertEqual(last_ack["daily_quota_used"], 8)
 
-        third = ris._build_event(
-            trade_date=self.trade_date,
-            event_type="board_rapid_move",
-            dedupe_key="board:3",
-            cooldown_key="board:3",
-            payload={"theme": "合成主线3"},
-            now=t0 + dt.timedelta(minutes=10),
-            consumes_quota=True,
+        t2 = t0 + dt.timedelta(minutes=10)
+        conn = sqlite3.connect(fa_db)
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'cat2', '@CatalystBot', ?, ?, ?)",
+            ((t2 - dt.timedelta(minutes=2)).isoformat(), (t2 - dt.timedelta(minutes=1)).isoformat(), json.dumps({"text": "突发 600036 中标"})),
         )
-        code_9, res_9 = ris.run_precheck(
-            now=t0 + dt.timedelta(minutes=10), trade_date=self.trade_date, state_dir=self.state_dir,
-            runtime_dir=self.runtime_dir, finagent_db=None, skip_market_light=True, skip_positions=True,
-            extra_candidate_events=[third],
+        conn.commit()
+        conn.close()
+        _code_9, res_9 = ris.run_precheck(
+            now=t2, trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            finagent_db=fa_db, watchlist_path=watchlist, skip_positions=True, skip_market_light=True,
         )
         self.assertEqual(res_9["enqueued_count"], 0)
 
@@ -1756,20 +1800,28 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(fail_ack["status"], "requeued")
         state_after_fail = ris._load_state_unlocked(fail_dir, self.trade_date)
         self.assertEqual(int(state_after_fail["daily_quota_used"]), 0)
-        self.assertEqual(int(state_after_fail["non_board_quota_used"]), 0)
+        self.assertEqual(int(state_after_fail["position_quota_used"]), 0)
 
         legacy_dir = self.root / "legacy"
         legacy_dir.mkdir()
         legacy = ris._default_sentinel_state(self.trade_date)
-        legacy.pop("non_board_quota_used")
+        legacy.pop("position_quota_used")
         legacy["daily_quota_used"] = 3
         (legacy_dir / f"sentinel_state_{self.trade_date}.json").write_text(json.dumps(legacy), encoding="utf-8")
         loaded = ris._load_state_unlocked(legacy_dir, self.trade_date)
-        self.assertEqual(loaded["non_board_quota_used"], 0)
+        self.assertEqual(loaded["position_quota_used"], 3)
         self.assertEqual(loaded["daily_quota_used"], 3)
+        clamped_dir = self.root / "legacy_clamp"
+        clamped_dir.mkdir()
+        clamped = ris._default_sentinel_state(self.trade_date)
+        clamped.pop("position_quota_used")
+        clamped["daily_quota_used"] = 8
+        (clamped_dir / f"sentinel_state_{self.trade_date}.json").write_text(json.dumps(clamped), encoding="utf-8")
+        loaded_clamp = ris._load_state_unlocked(clamped_dir, self.trade_date)
+        self.assertEqual(loaded_clamp["position_quota_used"], 6)
         hb = ris.get_heartbeat(trade_date=self.trade_date, state_dir=legacy_dir, now=t0)
-        self.assertEqual(hb["stats"]["non_board_quota_used"], 0)
-        self.assertEqual(hb["stats"]["board_reserved_quota"], 2)
+        self.assertEqual(hb["stats"]["position_quota_used"], 3)
+        self.assertEqual(hb["stats"]["non_position_reserved_quota"], 2)
         self.assertEqual(hb["stats"]["daily_quota_used"], 3)
         self.assertEqual(ris.scan_privacy(hb["stats"]), [])
 

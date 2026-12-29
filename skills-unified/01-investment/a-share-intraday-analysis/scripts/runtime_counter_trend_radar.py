@@ -20,10 +20,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from runtime_intraday_sentinel import _parse_iso_dt
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ENV_INTRADAY_DIR = "MODEBOT_INTRADAY_DIR"
 DEFAULT_INTRADAY_DIR = Path.home() / ".local" / "share" / "modebot-intraday"
 DEFAULT_FINAGENT_DB = Path.home() / ".finagent" / "finagent_monitor_v3.db"
+DEFAULT_SECTOR_CACHE = Path.home() / "Library" / "Caches" / "INVESTRAG" / "quant-stock-selection" / "sector-universe"
+DEFAULT_CUTOFF_TIME = "23:59:59"
 
 DECLINER_WEAK_PCT = 55.0
 OUTPERFORM_MEDIAN_PP = 1.5
@@ -46,6 +50,9 @@ DEFAULT_THEME_KEYWORDS: dict[str, list[str]] = {
     "半导体": ["半导体", "芯片", "光刻"],
     "算力": ["算力", "CPO", "光模块"],
     "低空经济": ["低空经济", "eVTOL", "低空"],
+    "网络安全": ["网络安全", "数据安全", "网络空间安全"],
+    "信创": ["信创", "国产操作系统", "信息技术应用创新"],
+    "后量子密码": ["后量子密码", "后量子", "抗量子"],
 }
 
 
@@ -81,25 +88,35 @@ def _is_st_name(name: str, explicit: Any) -> bool:
     return "ST" in folded
 
 
-def _parse_dt(value: Any) -> dt.datetime | None:
+def _parse_dt(value: Any, *, default_tz: dt.tzinfo = SHANGHAI) -> dt.datetime | None:
+    """Parse a timestamp. Naive values use default_tz. FinAgent rows pass UTC."""
+    if isinstance(value, dt.datetime):
+        parsed = value if value.tzinfo else value.replace(tzinfo=default_tz)
+        return parsed.astimezone(SHANGHAI)
+    parsed = _parse_iso_dt(value, default_tz=default_tz)
+    if parsed is not None:
+        return parsed
     raw = _norm_text(value)
-    if not raw:
-        return None
-    if raw.endswith(("Z", "z")):
-        raw = raw[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(raw)
-    except ValueError:
+    if len(raw) >= 10:
         try:
-            parsed = dt.datetime.combine(dt.date.fromisoformat(raw[:10]), dt.time(15, 0))
+            day = dt.date.fromisoformat(raw[:10])
         except ValueError:
             return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=SHANGHAI)
-    return parsed.astimezone(SHANGHAI)
+        return dt.datetime.combine(day, dt.time(15, 0), tzinfo=SHANGHAI)
+    return None
 
 
-def _walk_lists(payload: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+def _walk_lists(
+    payload: Any,
+    keys: tuple[str, ...],
+    *,
+    descend: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Collect dict rows under keys. Descend only the caller's own path.
+
+    pools and boards are separate trees. Recursing through both would copy a
+    limit-up list that happens to sit beside a board ranking, or the reverse.
+    """
     found: list[dict[str, Any]] = []
     if isinstance(payload, list):
         found.extend(item for item in payload if isinstance(item, dict))
@@ -111,16 +128,18 @@ def _walk_lists(payload: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
         if isinstance(value, list):
             found.extend(item for item in value if isinstance(item, dict))
         elif isinstance(value, dict):
-            found.extend(_walk_lists(value, keys))
-    for nested_key in ("data", "pools", "concept", "boards"):
+            found.extend(_walk_lists(value, keys, descend=descend))
+    for nested_key in descend:
+        if nested_key in keys:
+            continue
         nested = payload.get(nested_key)
-        if isinstance(nested, (dict, list)) and nested_key not in keys:
-            found.extend(_walk_lists(nested, keys))
+        if isinstance(nested, (dict, list)):
+            found.extend(_walk_lists(nested, keys, descend=descend))
     return found
 
 
 def _board_rows(payload: Any) -> list[dict[str, Any]]:
-    rows = _walk_lists(payload, ("rows", "boards", "top", "items"))
+    rows = _walk_lists(payload, ("rows", "boards", "top", "items"), descend=("data", "boards"))
     cleaned: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
@@ -136,12 +155,18 @@ def _board_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def _pool_members(payload: Any) -> list[dict[str, Any]]:
-    rows = _walk_lists(payload, ("ex_st_new_limit_up", "limit_up", "members", "items"))
+    rows = _walk_lists(
+        payload,
+        ("ex_st_new_limit_up", "limit_up", "members", "items"),
+        descend=("data", "pools"),
+    )
     members: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for row in rows:
-        code = _norm_text(row.get("thscode") or row.get("code"))
-        if not code:
+        code = _norm_text(row.get("thscode") or row.get("code")).upper()
+        if not code or code in seen:
             continue
+        seen.add(code)
         boards = _as_float(row.get("continue_day_cnt") if "continue_day_cnt" in row else row.get("board_count"))
         if boards is None:
             boards = _as_float(row.get("consecutive"))
@@ -151,7 +176,6 @@ def _pool_members(payload: Any) -> list[dict[str, Any]]:
             "is_st": _is_st_name(str(row.get("name") or ""), row.get("is_st")),
             "is_new": row.get("is_new") is True,
             "boards": int(boards) if boards is not None else 1,
-            "one_word": row.get("one_word_limit") is True or row.get("sealed_one_word") is True,
             "themes": _member_themes(row),
         })
     return members
@@ -174,7 +198,7 @@ def _member_themes(row: dict[str, Any]) -> list[str]:
 def _announcements(*payloads: Any) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for payload in payloads:
-        found.extend(_walk_lists(payload, ("announcements", "clarifications")))
+        found.extend(_walk_lists(payload, ("announcements", "clarifications"), descend=("data",)))
         if isinstance(payload, dict) and payload.get("clarification_no_revenue") is True:
             found.append(payload)
     return found
@@ -205,20 +229,48 @@ def _match_themes(text: str, keywords: dict[str, list[str]]) -> list[str]:
     return hits
 
 
+def _canonical_labels(text: str, keywords: dict[str, list[str]]) -> list[str]:
+    """Map a concept name onto one keyword bucket when the name is a near-duplicate."""
+    hits = _match_themes(text, keywords)
+    if hits:
+        return hits
+    label = _norm_text(text)
+    return [label] if label else []
+
+
+def _ratio_to_share_pct(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if 0.0 <= value <= 1.0:
+        return value * 100.0
+    return value
+
+
+def _first_dict(source: dict[str, Any], *keys: str) -> dict[str, Any]:
+    for key in keys:
+        value = source.get(key)
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
 def _market_context(payload: Any) -> dict[str, Any]:
     source = payload if isinstance(payload, dict) else {}
     if isinstance(source.get("market"), dict):
         source = {**source, **source["market"]}
-    breadth = source.get("market_breadth") if isinstance(source.get("market_breadth"), dict) else {}
+    breadth = _first_dict(source, "breadth", "close_breadth", "market_breadth")
+    flags = source.get("flags") if isinstance(source.get("flags"), dict) else {}
     decliner = _as_float(source.get("decliner_share_pct"))
     if decliner is None:
-        decliner = _as_float(breadth.get("decliner_share_pct"))
+        decliner = _ratio_to_share_pct(
+            _as_float(breadth.get("decliner_share_pct") if "decliner_share_pct" in breadth else breadth.get("down_ratio"))
+        )
     median = _as_float(source.get("median_pct"))
     if median is None:
         median = _as_float(source.get("median_daily_return_pct"))
     if median is None:
-        median = _as_float(breadth.get("median_daily_return_pct"))
-    light = _norm_text(source.get("market_light") or breadth.get("market_light")).lower() or None
+        median = _as_float(breadth.get("median_pct") if "median_pct" in breadth else breadth.get("median_daily_return_pct"))
+    light = _norm_text(source.get("market_light") or flags.get("market_light") or breadth.get("market_light")).lower() or None
     weak = bool(
         (decliner is not None and decliner >= DECLINER_WEAK_PCT)
         or (median is not None and median < 0)
@@ -256,10 +308,10 @@ def _independent_count(events: list[dict[str, str]]) -> int:
     count = 0
     for event in events:
         author = event.get("author") or ""
-        digest = hashlib.sha256(_norm_text(event.get("text")).encode("utf-8")).hexdigest()
+        digest = _norm_text(event.get("text_hash")) or hashlib.sha256(
+            _norm_text(event.get("text")).encode("utf-8")
+        ).hexdigest()
         if author in seen_authors or digest in seen_hashes:
-            seen_authors.add(author)
-            seen_hashes.add(digest)
             continue
         seen_authors.add(author)
         seen_hashes.add(digest)
@@ -291,12 +343,34 @@ def _load_finagent_events(path: Path | None, *, start: dt.datetime, end: dt.date
         if "raw_events" not in tables:
             return [], "finagent_unavailable"
         columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_events)")}
-        wanted = ["source", "source_post_id", "author_username", "author_name", "created_at", "fetched_at", "raw_json"]
-        select = [name for name in wanted if name in columns]
-        if "raw_json" not in select:
+        wanted = ["id", "source", "source_post_id", "author_username", "author_name", "created_at", "fetched_at", "raw_json"]
+        select = [f"r.{name}" for name in wanted if name in columns]
+        if "r.raw_json" not in select and "r.id" not in select:
             return [], "finagent_unavailable"
+        joins = ""
+        norm_cols: set[str] = set()
+        if "normalized_posts" in tables:
+            norm_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(normalized_posts)")}
+            joins = "LEFT JOIN normalized_posts np ON np.raw_event_id = r.id"
+            if "canonical_text" in norm_cols:
+                select.append("np.canonical_text")
+            if "normalized_text_hash" in norm_cols:
+                select.append("np.normalized_text_hash")
+        lower = start.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        where = ""
+        params: tuple[str, ...] = ()
+        if "created_at" in columns or "fetched_at" in columns:
+            parts = []
+            if "created_at" in columns:
+                parts.append("(r.created_at >= ? OR instr(r.created_at, ',') > 0)")
+            if "fetched_at" in columns:
+                parts.append("(r.fetched_at >= ? OR instr(r.fetched_at, ',') > 0)")
+            where = "WHERE " + " OR ".join(parts)
+            params = tuple(lower for _ in parts)
         rows = conn.execute(
-            f"SELECT {', '.join(select)} FROM raw_events ORDER BY id DESC LIMIT {int(MAX_FINAGENT_ROWS)}"
+            f"SELECT {', '.join(select)} FROM raw_events r {joins} {where} "
+            f"ORDER BY r.id DESC LIMIT {int(MAX_FINAGENT_ROWS)}",
+            params,
         ).fetchall()
     except sqlite3.Error:
         return [], "finagent_unavailable"
@@ -305,13 +379,19 @@ def _load_finagent_events(path: Path | None, *, start: dt.datetime, end: dt.date
     events: list[dict[str, str]] = []
     for row in rows:
         rec = {key: row[key] for key in row.keys()}
-        when = _parse_dt(rec.get("created_at")) or _parse_dt(rec.get("fetched_at"))
+        when = _parse_dt(rec.get("created_at"), default_tz=dt.timezone.utc) or _parse_dt(
+            rec.get("fetched_at"), default_tz=dt.timezone.utc
+        )
         if when is None or when < start or when > end:
             continue
         author = _norm_text(rec.get("author_username") or rec.get("author_name"))
         if not author:
             author = "anon:" + _norm_text(rec.get("source")) + ":" + _norm_text(rec.get("source_post_id"))
-        events.append({"author": author, "text": _event_text(rec)})
+        item = {"author": author, "text": _event_text(rec)}
+        text_hash = _norm_text(rec.get("normalized_text_hash"))
+        if text_hash:
+            item["text_hash"] = text_hash
+        events.append(item)
     return events, None
 
 
@@ -345,15 +425,37 @@ def _theme_bucket() -> dict[str, Any]:
     }
 
 
-def _assign_members(bucket: dict[str, Any], members: list[dict[str, Any]], *, today: bool, keywords: dict[str, list[str]]) -> None:
+def _member_labels(
+    member: dict[str, Any],
+    keywords: dict[str, list[str]],
+    code_themes: dict[str, list[str]],
+) -> list[str]:
+    labels = list(member["themes"])
+    if not labels:
+        labels = list(code_themes.get(member["code"], []))
+    blob = " ".join([member["name"], *labels])
+    canonical: list[str] = []
+    for label in labels:
+        canonical.extend(_canonical_labels(label, keywords))
+    for name in _match_themes(blob, keywords):
+        if name not in canonical:
+            canonical.append(name)
+    return list(dict.fromkeys(canonical))
+
+
+def _assign_members(
+    bucket: dict[str, Any],
+    members: list[dict[str, Any]],
+    *,
+    today: bool,
+    keywords: dict[str, list[str]],
+    code_themes: dict[str, list[str]],
+) -> None:
     key = "limit_ups" if today else "prev_limit_ups"
     for member in members:
         if member["is_st"] or member["is_new"]:
             continue
-        labels = list(member["themes"])
-        blob = " ".join([member["name"], *labels])
-        labels.extend(name for name in _match_themes(blob, keywords) if name not in labels)
-        for label in dict.fromkeys(labels):
+        for label in _member_labels(member, keywords, code_themes):
             bucket.setdefault(label, _theme_bucket())
             bucket[label][key].append(member)
 
@@ -394,9 +496,14 @@ def evaluate(
     events: list[dict[str, str]] | None = None,
     theme_keywords: Any = None,
     finagent_gap: str | None = None,
+    code_themes: dict[str, list[str]] | None = None,
+    announcements: Any = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
 ) -> dict[str, Any]:
     keywords = _keyword_map(theme_keywords)
     context = _market_context(market)
+    themes_by_code = code_themes or {}
     gaps: list[str] = []
     if not context["present"]:
         gaps.append("market_context_missing")
@@ -415,11 +522,19 @@ def evaluate(
     rank_of = {row["name"]: idx + 1 for idx, row in enumerate(ranked)}
     buckets: dict[str, dict[str, Any]] = {}
     for row in board_rows:
-        buckets.setdefault(row["name"], _theme_bucket())
-        buckets[row["name"]]["pct"] = row["pct"]
-        buckets[row["name"]]["rank"] = rank_of.get(row["name"])
-    _assign_members(buckets, _pool_members(pools), today=True, keywords=keywords)
-    _assign_members(buckets, _pool_members(prev_pools), today=False, keywords=keywords)
+        label = _canonical_labels(row["name"], keywords)[0]
+        slot = buckets.setdefault(label, _theme_bucket())
+        previous = slot["pct"]
+        if previous is None or (row["pct"] is not None and float(row["pct"]) > float(previous)):
+            slot["pct"] = row["pct"]
+        slot["rank"] = rank_of.get(row["name"], slot["rank"])
+    today_members = _pool_members(pools)
+    if today_members and not any(member["themes"] for member in today_members) and not themes_by_code:
+        gaps.append("pool_theme_mapping_unavailable")
+    _assign_members(buckets, today_members, today=True, keywords=keywords, code_themes=themes_by_code)
+    _assign_members(buckets, _pool_members(prev_pools), today=False, keywords=keywords, code_themes=themes_by_code)
+    if _boards_are_stale(boards, as_of):
+        gaps.append("boards_as_of_stale")
 
     today_counts = {
         name: sum(1 for item in bucket["limit_ups"])
@@ -428,35 +543,40 @@ def evaluate(
     positive_counts = {name: count for name, count in today_counts.items() if count > 0}
     ordered_counts = sorted(positive_counts.items(), key=lambda item: (-item[1], item[0]))
     limit_rank = {name: idx + 1 for idx, (name, _) in enumerate(ordered_counts)}
-    notes = _announcements(pools, prev_pools, boards, market)
+    notes = _announcements(pools, prev_pools, boards, market, announcements)
     event_rows = events or []
     leaders: list[dict[str, Any]] = []
     watch: list[dict[str, Any]] = []
     resilience_missing = False
+    prev_sizes = {
+        theme: len(info["prev_limit_ups"])
+        for theme, info in buckets.items()
+        if info["prev_limit_ups"]
+    }
+    prev_order = sorted(prev_sizes.items(), key=lambda item: (-item[1], item[0]))
+    prev_top = {theme for theme, _ in prev_order[:LIMIT_UP_RANK_TOP]}
 
     for name in sorted(buckets):
         bucket = buckets[name]
         median = context["median_pct"]
         pct = bucket["pct"]
-        strength = bool(context["weak"]) and (
-            (bucket["rank"] is not None and bucket["rank"] <= CONCEPT_TOP_N)
-            or (
-                pct is not None
-                and median is not None
-                and pct > 0
-                and pct - median >= OUTPERFORM_MEDIAN_PP
-            )
-            or (limit_rank.get(name) is not None and limit_rank[name] <= LIMIT_UP_RANK_TOP)
+        turned_green = pct is not None and pct > 0
+        beats_median = (
+            pct is not None
+            and median is not None
+            and pct - median >= OUTPERFORM_MEDIAN_PP
         )
-        prev_sizes = {
-            theme: len(info["prev_limit_ups"])
-            for theme, info in buckets.items()
-            if info["prev_limit_ups"]
-        }
-        prev_order = sorted(prev_sizes.items(), key=lambda item: (-item[1], item[0]))
-        prev_top = {theme for theme, _ in prev_order[:LIMIT_UP_RANK_TOP]}
-        if context["weak"] and name in prev_top:
-            strength = True
+        today_holds = turned_green or beats_median
+        triggers: list[str] = []
+        if context["weak"] and today_holds and bucket["rank"] is not None and bucket["rank"] <= CONCEPT_TOP_N:
+            triggers.append("concept_top")
+        if context["weak"] and turned_green and beats_median:
+            triggers.append("outperform_median")
+        if context["weak"] and limit_rank.get(name) is not None and limit_rank[name] <= LIMIT_UP_RANK_TOP:
+            triggers.append("limit_up_rank")
+        if context["weak"] and name in prev_top and today_holds:
+            triggers.append("prev_limit_up_rank")
+        strength = bool(triggers)
         max_boards = 0
         for item in [*bucket["limit_ups"], *bucket["prev_limit_ups"]]:
             max_boards = max(max_boards, int(item["boards"]))
@@ -475,6 +595,7 @@ def evaluate(
         facts = {
             "weak_market_relative_strength": {
                 "pass": strength,
+                "triggers": triggers,
                 "board_rank": bucket["rank"],
                 "pct": pct,
                 "median_pct": median,
@@ -522,7 +643,171 @@ def evaluate(
         "unverified_gaps": list(dict.fromkeys(gaps)),
         "candidates_filter_note": FILTER_NOTE,
         "announcement_resilience_flag": any(item["announcement_resilience_flag"] for item in [*leaders, *watch]),
+        "catalyst_window_start": window_start,
+        "catalyst_window_end": window_end,
     }
+
+
+def _boards_are_stale(payload: Any, as_of: str) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    stamp = payload.get("observed_at") or payload.get("as_of")
+    parsed = _parse_dt(stamp) if stamp else None
+    if parsed is None:
+        return False
+    try:
+        day = dt.date.fromisoformat(as_of)
+    except ValueError:
+        return False
+    return parsed.astimezone(SHANGHAI).date() < day
+
+
+def _theme_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        text = _norm_text(value)
+        return [text] if text else []
+    if isinstance(value, dict):
+        found: list[str] = []
+        industry = _norm_text(value.get("industry"))
+        if industry:
+            found.append(industry)
+        concepts = value.get("concepts") or value.get("themes") or []
+        if isinstance(concepts, list):
+            found.extend(_norm_text(item) for item in concepts if _norm_text(item))
+        return list(dict.fromkeys(found))
+    if isinstance(value, list):
+        return list(dict.fromkeys(_norm_text(item) for item in value if _norm_text(item)))
+    return []
+
+
+def _index_code_themes(payload: Any) -> dict[str, list[str]]:
+    """Accept {thscode: themes} or {codes: {thscode: {industry, concepts}}}."""
+    raw = payload
+    if isinstance(raw, dict) and isinstance(raw.get("codes"), dict):
+        raw = raw["codes"]
+    mapped: dict[str, list[str]] = {}
+    if not isinstance(raw, dict):
+        return mapped
+    for key, value in raw.items():
+        if key in ("schema_version", "kind", "source", "fetched_at"):
+            continue
+        code = _norm_text(key).upper()
+        labels = _theme_list(value)
+        if code and labels:
+            mapped[code] = labels
+    return mapped
+
+
+def _catalog_names(path: Path) -> dict[str, str]:
+    payload = _load_json(path)
+    if not isinstance(payload, dict):
+        return {}
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return {}
+    names: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = _norm_text(item.get("thscode") or item.get("index_code")).upper()
+        name = _norm_text(item.get("name"))
+        if code and name:
+            names[code] = name
+    return names
+
+
+def _load_sector_cache(cache_dir: Path | None) -> dict[str, list[str]]:
+    if cache_dir is None or not cache_dir.is_dir():
+        return {}
+    industries = _catalog_names(cache_dir / "catalog_industry.json")
+    concepts = _catalog_names(cache_dir / "catalog_cn_concept.json")
+    mapped: dict[str, list[str]] = {}
+    try:
+        paths = sorted(cache_dir.glob("constituents_*.json"))
+    except OSError:
+        return {}
+    for path in paths:
+        payload = _load_json(path)
+        if not isinstance(payload, dict):
+            continue
+        index_code = _norm_text(payload.get("index_code")).upper()
+        industry = industries.get(index_code)
+        concept = None if industry else concepts.get(index_code)
+        label = industry or concept
+        if not label:
+            continue
+        items = payload.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            code = _norm_text(item.get("code") or item.get("thscode")).upper()
+            if not code:
+                continue
+            slot = mapped.setdefault(code, [])
+            if label not in slot:
+                slot.append(label)
+    return mapped
+
+
+def _merge_code_themes(*maps: dict[str, list[str]]) -> dict[str, list[str]]:
+    merged: dict[str, list[str]] = {}
+    for item in maps:
+        for code, labels in item.items():
+            slot = merged.setdefault(code, [])
+            for label in labels:
+                if label not in slot:
+                    slot.append(label)
+    return merged
+
+
+def _last_jsonl_record(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    last: dict[str, Any] | None = None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            last = payload
+    return last
+
+
+def _default_market_payload(intraday_dir: Path | None, as_of: str) -> Any:
+    if intraday_dir is None or not intraday_dir.is_dir():
+        return None
+    record = _last_jsonl_record(intraday_dir / f"{as_of}.jsonl")
+    if record is not None:
+        return record
+    regime = intraday_dir / f"regime_context_{as_of}.json"
+    return _load_json(regime) if regime.is_file() else None
+
+
+def _catalyst_window(as_of: str, cutoff_time: str | None, as_of_ts: str | None) -> tuple[dt.datetime, dt.datetime]:
+    if as_of_ts:
+        end = _parse_dt(as_of_ts)
+        if end is None:
+            raise ValueError("as_of_ts")
+    else:
+        text = _norm_text(cutoff_time) or DEFAULT_CUTOFF_TIME
+        try:
+            parts = [int(part) for part in text.split(":")]
+            clock = dt.time(*parts)
+        except (TypeError, ValueError):
+            raise ValueError("cutoff_time") from None
+        end = dt.datetime.combine(dt.date.fromisoformat(as_of), clock, tzinfo=SHANGHAI)
+    start = end - dt.timedelta(hours=CATALYST_WINDOW_HOURS)
+    return start, end
 
 
 def _previous_pools_path(intraday_dir: Path, as_of: dt.date) -> Path | None:
@@ -551,6 +836,11 @@ def run_radar(
     finagent_db: Path | None = None,
     events_path: Path | None = None,
     theme_keywords_path: Path | None = None,
+    code_themes_path: Path | None = None,
+    sector_cache_dir: Path | None = None,
+    announcements_path: Path | None = None,
+    cutoff_time: str | None = None,
+    as_of_ts: str | None = None,
 ) -> dict[str, Any]:
     day = dt.date.fromisoformat(as_of)
     root = intraday_dir
@@ -559,20 +849,36 @@ def run_radar(
         pools_path = candidate if candidate.is_file() else None
     if prev_pools_path is None and root is not None:
         prev_pools_path = _previous_pools_path(root, day)
-    end = dt.datetime.combine(day, dt.time(15, 0), tzinfo=SHANGHAI)
-    start = end - dt.timedelta(hours=CATALYST_WINDOW_HOURS)
+    auction_fallback = False
+    if (pools_path is None or not pools_path.is_file()) and prev_pools_path is not None and prev_pools_path.is_file():
+        pools_path = prev_pools_path
+        prev_pools_path = None
+        auction_fallback = True
+    start, end = _catalyst_window(as_of, cutoff_time, as_of_ts)
     db_events, gap = _load_finagent_events(finagent_db, start=start, end=end)
     file_events = _external_events(_load_json(events_path), start=start, end=end)
-    return evaluate(
+    market = _load_json(market_path) if market_path is not None else _default_market_payload(root, as_of)
+    code_themes = _merge_code_themes(
+        _load_sector_cache(sector_cache_dir),
+        _index_code_themes(_load_json(code_themes_path)),
+    )
+    report = evaluate(
         as_of=as_of,
         pools=_load_json(pools_path),
         prev_pools=_load_json(prev_pools_path),
         boards=_load_json(boards_path),
-        market=_load_json(market_path),
+        market=market,
         events=[*db_events, *file_events],
         theme_keywords=_load_json(theme_keywords_path),
         finagent_gap=gap,
+        code_themes=code_themes,
+        announcements=_load_json(announcements_path),
+        window_start=start.isoformat(timespec="seconds"),
+        window_end=end.isoformat(timespec="seconds"),
     )
+    if auction_fallback and "auction_pools_t_minus_1" not in report["unverified_gaps"]:
+        report["unverified_gaps"].append("auction_pools_t_minus_1")
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -586,6 +892,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--finagent-db", type=Path, default=None)
     parser.add_argument("--events-json", type=Path, default=None)
     parser.add_argument("--theme-keywords-json", type=Path, default=None)
+    parser.add_argument("--code-themes-json", type=Path, default=None)
+    parser.add_argument("--sector-cache-dir", type=Path, default=None)
+    parser.add_argument("--announcements-json", type=Path, default=None)
+    parser.add_argument("--cutoff-time", default=DEFAULT_CUTOFF_TIME, help="HH:MM:SS window end on --as-of")
+    parser.add_argument("--as-of-ts", default=None, help="Exact window end; overrides --cutoff-time")
     parser.add_argument("--skip-default-finagent", action="store_true")
     args = parser.parse_args(argv)
     as_of = args.as_of or dt.datetime.now(SHANGHAI).date().isoformat()
@@ -601,6 +912,9 @@ def main(argv: list[str] | None = None) -> int:
     finagent = args.finagent_db
     if finagent is None and args.events_json is None and not args.skip_default_finagent:
         finagent = DEFAULT_FINAGENT_DB
+    sector_cache = args.sector_cache_dir
+    if sector_cache is None and args.code_themes_json is None and DEFAULT_SECTOR_CACHE.is_dir():
+        sector_cache = DEFAULT_SECTOR_CACHE
     try:
         report = run_radar(
             as_of=as_of,
@@ -612,6 +926,11 @@ def main(argv: list[str] | None = None) -> int:
             finagent_db=finagent,
             events_path=args.events_json,
             theme_keywords_path=args.theme_keywords_json,
+            code_themes_path=args.code_themes_json,
+            sector_cache_dir=sector_cache,
+            announcements_path=args.announcements_json,
+            cutoff_time=args.cutoff_time,
+            as_of_ts=args.as_of_ts,
         )
     except OSError as exc:
         print(f"counter-trend radar failed: {exc}", file=sys.stderr)

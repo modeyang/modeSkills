@@ -10,8 +10,6 @@ import datetime as dt
 import json
 import math
 import os
-import shlex
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -263,16 +261,46 @@ def _query_latest_qfq_date() -> str:
     return str(raw_latest).strip()[:10] if raw_latest not in (None, "") else ""
 
 
-def _run_sync_command(cmd: str, runner: Callable[[str], int] | None = None) -> int:
-    """Run an explicit qfq sync under the shared DuckDB file lock."""
-    with _duckdb_file_lock():
-        if runner is not None:
-            return int(runner(cmd))
-        argv = shlex.split(cmd)
-        if not argv:
-            raise RuntimeError("empty --sync-cmd")
-        proc = subprocess.run(argv, check=False, capture_output=True, text=True)
-        return int(proc.returncode)
+def _run_qfq_sync(sync_runner: Callable[[], int] | None = None) -> None:
+    """Sync local qfq bars through the shared DuckDB lock. No arbitrary shell command."""
+    if sync_runner is not None:
+        code = int(sync_runner())
+        if code != 0:
+            raise RuntimeError(f"hithink-finance data sync failed (exit {code})")
+        return
+    run_hithink_cmd(
+        "data",
+        "sync",
+        require_env_file=True,
+        duckdb_timeout=180.0,
+    )
+
+
+def _ensure_qfq_date(
+    as_of: dt.date,
+    *,
+    auto_sync: bool = False,
+    sync_runner: Callable[[], int] | None = None,
+) -> None:
+    target = as_of.isoformat()
+    latest_day = _query_latest_qfq_date()
+    sync_attempted = False
+    sync_error = ""
+    if auto_sync and (not latest_day or latest_day < target):
+        sync_attempted = True
+        try:
+            _run_qfq_sync(sync_runner)
+        except RuntimeError as exc:
+            sync_error = str(exc)
+        latest_day = _query_latest_qfq_date()
+    if latest_day == target:
+        return
+    if not latest_day or latest_day < target:
+        message = str(_lag_error(latest_day, as_of, sync_attempted=sync_attempted))
+        if sync_error:
+            message += f"\nsync_error: {sync_error}"
+        raise RuntimeError(message)
+    raise RuntimeError(_format_qfq_date_mismatch(latest_day, as_of))
 
 
 def _stock_history(
@@ -280,20 +308,9 @@ def _stock_history(
     temp_dir: Path,
     *,
     auto_sync: bool = False,
-    sync_cmd: str | None = None,
-    sync_runner: Callable[[str], int] | None = None,
+    sync_runner: Callable[[], int] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], int]:
-    target = as_of.isoformat()
-    latest_day = _query_latest_qfq_date()
-    sync_attempted = False
-    if auto_sync and (not latest_day or latest_day < target):
-        sync_attempted = True
-        _run_sync_command(sync_cmd or QFQ_SYNC_CMD, sync_runner)
-        latest_day = _query_latest_qfq_date()
-    if latest_day != target:
-        if not latest_day or latest_day < target:
-            raise _lag_error(latest_day, as_of, sync_attempted=sync_attempted)
-        raise RuntimeError(_format_qfq_date_mismatch(latest_day, as_of))
+    _ensure_qfq_date(as_of, auto_sync=auto_sync, sync_runner=sync_runner)
 
     path = temp_dir / "stock_bars.csv"
     sql = (
@@ -326,11 +343,12 @@ def build(
     workers: int,
     *,
     auto_sync: bool = False,
-    sync_cmd: str | None = None,
-    sync_runner: Callable[[str], int] | None = None,
+    sync_runner: Callable[[], int] | None = None,
 ) -> dict[str, Any]:
     now = _now()
     _validate_as_of(as_of, now)
+    # Fail before the industry catalog fan-out. A stale local table must not spend ~200 remote calls.
+    _ensure_qfq_date(as_of, auto_sync=auto_sync, sync_runner=sync_runner)
     cache_ref_day = max(as_of, now.date())
 
     industry_items, industry_cache = _catalog("industry", cache_dir, cache_ref_day, refresh)
@@ -390,7 +408,6 @@ def build(
             as_of,
             Path(temp),
             auto_sync=auto_sync,
-            sync_cmd=sync_cmd,
             sync_runner=sync_runner,
         )
 
@@ -474,9 +491,8 @@ def main() -> int:
     parser.add_argument(
         "--auto-sync",
         action="store_true",
-        help="if local v_daily_qfq lags --as-of, run hithink-finance data sync once and recheck",
+        help="if local v_daily_qfq lags --as-of, run hithink-finance data sync once under the DuckDB lock and recheck",
     )
-    parser.add_argument("--sync-cmd", default=QFQ_SYNC_CMD, help="command used by --auto-sync")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -492,7 +508,6 @@ def main() -> int:
             args.refresh_universe,
             args.workers,
             auto_sync=args.auto_sync,
-            sync_cmd=args.sync_cmd,
         )
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"sector panel build failed: {exc}", file=sys.stderr)

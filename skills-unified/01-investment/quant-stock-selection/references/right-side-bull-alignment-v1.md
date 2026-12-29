@@ -88,7 +88,7 @@ evaluate(payload: dict) -> dict
   - 开启 `--exclude-st` 时，简称取自当前态 `v_symbol`（失败记入 `uncertainties`）及本地缓存，**用于历史 `--as-of` 复盘存在 Point-in-Time 前视偏差**，无简称标的不会静默假装已排除 ST（记入 `st_unverified_missing_name_count` 与 `uncertainties`）；
   - 开启 `--min-turnover-yuan` 时，仅对存在 `as_of` 当日 K 线的标的执行成交额过滤，停牌/缺当日 K 线标的仍交由 `evaluate()` 归入 `insufficient_data`；
 - 批量命中候选的确定性排序规则：`strict_non_chasing`（优先 `true`）→ `stage_tag`（`early_stage` 优先于 `accelerating`）→ `ma5_bias_pct` 升序 → `max_vol_ratio_5d` 降序 → `code` 升序。
-- 批量报告在原顶层字段之外追加 `cluster_meta_available` 与 `cluster_summary`（`industries` / `concepts`，各最多 15 条）。行上或 `--sector-map` / `cache_dir/code_sector_map.json` 提供 `industry`、`concept` 或 `concepts` 时，按名称统计该标签下的扫描样本数、`eligible` 家数、`eligible_share`（eligible/样本，四位小数）和其中 `stage_tag=early_stage` 的家数，排序为命中数降序、早期家数降序、名称升序。这是盘后看「二级行业 20 日均线仍低、细分方向已有至少数只个股率先右侧多头并进」的客观计数，不另造分数。没有任何行业或概念标签时返回空列表并设 `cluster_meta_available: false`。单股 `evaluate()` 不增加这些字段。
+- 批量报告在原顶层字段之外追加 `cluster_meta_available` 与 `cluster_summary`（`industries` / `concepts`，各最多 15 条，且 `eligible_count > 0`）。标签优先来自 `cache_dir` 的 `catalog_industry.json`、可选 `catalog_cn_concept.json` 与 `constituents_*.json`（与简称扫描同一次目录读取），再被可选 `code_sector_map.json` 或 `--sector-map` 覆盖。`sample_count` 只计进入 `evaluate()` 的样本，不含 `excluded_st`、成交额前置排除和 `insufficient_data`。`eligible_share` 为 eligible/样本，四位小数。排序为命中数降序、早期家数降序、名称升序。代码查找使用 `strip().upper()`。没有任何行业或概念标签时返回空列表并设 `cluster_meta_available: false`。单股 `evaluate()` 不增加这些字段。`--self-test` 不能与 `--sector-map` 同用。
 
 ```bash
 python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \

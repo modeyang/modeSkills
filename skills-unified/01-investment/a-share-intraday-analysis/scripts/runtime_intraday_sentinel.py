@@ -100,10 +100,12 @@ PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC = 180 * 60        # 180 minutes
 PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Max 1 severe upgrade per day
 HARD_STOP_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Same-tier hard stop at most once per day
 DAILY_QUOTA_LIMIT = 8
-# Regular non-board alerts (position_defense, market_light_shift, …) may use at most 6
-# of the 8 daily slots. The remaining 2 stay available for event_type == board_rapid_move.
-BOARD_EVENT_RESERVED_QUOTA = 2
-NON_BOARD_REGULAR_QUOTA_CAP = DAILY_QUOTA_LIMIT - BOARD_EVENT_RESERVED_QUOTA
+# Position-domain regular alerts may use at most 6 of the 8 daily slots.
+# The remaining 2 stay available for non-position regulars (catalyst_alert,
+# quota-consuming market_light_shift, and any future board event).
+POSITION_QUOTA_EVENT_TYPES = frozenset({"position_defense", "portfolio_negative_alpha"})
+NON_POSITION_RESERVED_QUOTA = 2
+POSITION_REGULAR_QUOTA_CAP = DAILY_QUOTA_LIMIT - NON_POSITION_RESERVED_QUOTA
 
 # Timeout budgets (total wall-clock <= 10s < Orca --precheck-timeout 15)
 TOTAL_PRECHECK_BUDGET_SEC = 10.0
@@ -677,8 +679,8 @@ def get_heartbeat(
             stats["updated_at"] = existing["updated_at"]
     state = _load_state_unlocked(sdir, day_iso)
     stats["daily_quota_used"] = int(state.get("daily_quota_used") or 0)
-    stats["non_board_quota_used"] = int(state.get("non_board_quota_used") or 0)
-    stats["board_reserved_quota"] = BOARD_EVENT_RESERVED_QUOTA
+    stats["position_quota_used"] = int(state.get("position_quota_used") or 0)
+    stats["non_position_reserved_quota"] = NON_POSITION_RESERVED_QUOTA
     line = format_heartbeat_line(stats)
     _assert_heartbeat_privacy(stats, line)
     return {"stats": stats, "line": line, "stats_path": str(path)}
@@ -966,7 +968,7 @@ def _default_sentinel_state(trade_date: str) -> dict[str, Any]:
         "schema_version": 1,
         "trade_date": trade_date,
         "daily_quota_used": 0,
-        "non_board_quota_used": 0,
+        "position_quota_used": 0,
         "cooldowns": {},
         "upgrade_cooldowns": {},
         "current_market_light": None,
@@ -986,9 +988,19 @@ def _load_state_unlocked(state_dir: Path, trade_date: str) -> dict[str, Any]:
     data = _read_json_safe(path)
     state = _default_sentinel_state(trade_date)
     if isinstance(data, dict) and data.get("trade_date") == trade_date:
+        had_position_quota = (
+            "position_quota_used" in data and data.get("position_quota_used") is not None
+        )
         for key in state:
             if key in data and data[key] is not None:
                 state[key] = data[key]
+        # Hot upgrade: old files counted every regular alert in daily_quota_used.
+        # Treat that whole count as position usage (clamped to the position cap)
+        # so previously delivered non-position alerts cannot punch the reserve.
+        if not had_position_quota:
+            daily = int(state.get("daily_quota_used") or 0)
+            if daily > 0:
+                state["position_quota_used"] = min(daily, POSITION_REGULAR_QUOTA_CAP)
     return state
 
 
@@ -1098,9 +1110,9 @@ def _event_priority_key(event: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def _is_board_quota_event(event: dict[str, Any]) -> bool:
-    """Board reserve applies only to the dedicated board_rapid_move event type."""
-    return str(event.get("event_type") or "") == "board_rapid_move"
+def _is_position_quota_event(event: dict[str, Any]) -> bool:
+    """Position pool: holding defense and portfolio negative-alpha only."""
+    return str(event.get("event_type") or "") in POSITION_QUOTA_EVENT_TYPES
 
 
 def _is_regular_quota_event(event: dict[str, Any]) -> bool:
@@ -1111,24 +1123,26 @@ def _regular_quota_blocked(
     event: dict[str, Any],
     *,
     quota_used: int,
-    non_board_used: int,
+    position_used: int,
     in_flight_total: int,
-    in_flight_non_board: int,
+    in_flight_position: int,
 ) -> bool:
     """True when a regular event must not be enqueued.
 
-    Emergencies are never blocked. board_rapid_move may use any free slot in the
-    total pool of 8. Other regular events also stop once they would occupy more
-    than NON_BOARD_REGULAR_QUOTA_CAP (6), counting delivered acks plus in-flight
-    pending/claimed events.
+    Emergencies are never blocked. Non-position regulars (catalyst_alert,
+    quota-consuming market_light_shift, future board events) may use any free
+    slot in the total pool of 8, so at least NON_POSITION_RESERVED_QUOTA (2)
+    stay available once the position pool is full. Position regulars also stop
+    once they would occupy more than POSITION_REGULAR_QUOTA_CAP (6), counting
+    delivered acks plus in-flight pending/claimed events.
     """
     if not _is_regular_quota_event(event):
         return False
     if quota_used + max(0, in_flight_total) >= DAILY_QUOTA_LIMIT:
         return True
-    if _is_board_quota_event(event):
+    if not _is_position_quota_event(event):
         return False
-    return non_board_used + max(0, in_flight_non_board) >= NON_BOARD_REGULAR_QUOTA_CAP
+    return position_used + max(0, in_flight_position) >= POSITION_REGULAR_QUOTA_CAP
 
 
 def _event_exempt_from_avoidance(event: dict[str, Any]) -> bool:
@@ -3235,7 +3249,6 @@ def run_precheck(
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
     heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
-    extra_candidate_events: list[dict[str, Any]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run one zero-LLM sentinel precheck cycle.
 
@@ -3362,11 +3375,6 @@ def run_precheck(
         err_delta += e3
         deg_delta += d3
 
-    if extra_candidate_events:
-        for extra in extra_candidate_events:
-            if isinstance(extra, dict):
-                candidate_events.append(extra)
-
     # Order candidates by deterministic priority: emergency first, event type, then position severity + loss impact
     candidate_events.sort(key=_event_priority_key)
 
@@ -3452,14 +3460,14 @@ def run_precheck(
         cooldowns = latest_state.get("cooldowns") or {}
         upgrade_cooldowns = latest_state.get("upgrade_cooldowns") or {}
         quota_used = int(latest_state.get("daily_quota_used") or 0)
-        non_board_used = int(latest_state.get("non_board_quota_used") or 0)
+        position_used = int(latest_state.get("position_quota_used") or 0)
         pending_regular_count = sum(
             1 for _, ev in active_events
             if _is_regular_quota_event(ev)
         )
-        in_flight_non_board = sum(
+        in_flight_position = sum(
             1 for _, ev in active_events
-            if _is_regular_quota_event(ev) and not _is_board_quota_event(ev)
+            if _is_regular_quota_event(ev) and _is_position_quota_event(ev)
         )
 
         for ev in candidate_events:
@@ -3499,8 +3507,8 @@ def run_precheck(
                         _archive_event_unlocked(sdir, p_old, ev_old)
                         if _is_regular_quota_event(ev_old):
                             pending_regular_count = max(0, pending_regular_count - 1)
-                            if not _is_board_quota_event(ev_old):
-                                in_flight_non_board = max(0, in_flight_non_board - 1)
+                            if _is_position_quota_event(ev_old):
+                                in_flight_position = max(0, in_flight_position - 1)
                     else:
                         remaining_active.append((p_old, ev_old))
                 active_events = remaining_active
@@ -3523,16 +3531,16 @@ def run_precheck(
                     )
                 ]
                 reclaimed_quota = sum(1 for _, ev_old in supersede_targets if _is_regular_quota_event(ev_old))
-                reclaimed_non_board = sum(
+                reclaimed_position = sum(
                     1 for _, ev_old in supersede_targets
-                    if _is_regular_quota_event(ev_old) and not _is_board_quota_event(ev_old)
+                    if _is_regular_quota_event(ev_old) and _is_position_quota_event(ev_old)
                 )
                 if _regular_quota_blocked(
                     ev,
                     quota_used=quota_used,
-                    non_board_used=non_board_used,
+                    position_used=position_used,
                     in_flight_total=pending_regular_count - reclaimed_quota,
-                    in_flight_non_board=in_flight_non_board - reclaimed_non_board,
+                    in_flight_position=in_flight_position - reclaimed_position,
                 ):
                     continue
                 if supersede_targets:
@@ -3545,8 +3553,8 @@ def run_precheck(
                             _archive_event_unlocked(sdir, p_old, ev_old)
                             if _is_regular_quota_event(ev_old):
                                 pending_regular_count = max(0, pending_regular_count - 1)
-                                if not _is_board_quota_event(ev_old):
-                                    in_flight_non_board = max(0, in_flight_non_board - 1)
+                                if _is_position_quota_event(ev_old):
+                                    in_flight_position = max(0, in_flight_position - 1)
                         else:
                             remaining_active.append((p_old, ev_old))
                     active_events = remaining_active
@@ -3560,9 +3568,9 @@ def run_precheck(
                 if _regular_quota_blocked(
                     ev,
                     quota_used=quota_used,
-                    non_board_used=non_board_used,
+                    position_used=position_used,
                     in_flight_total=pending_regular_count,
-                    in_flight_non_board=in_flight_non_board,
+                    in_flight_position=in_flight_position,
                 ):
                     continue
 
@@ -3576,8 +3584,8 @@ def run_precheck(
             enqueued_events.append(ev)
             if _is_regular_quota_event(ev):
                 pending_regular_count += 1
-                if not _is_board_quota_event(ev):
-                    in_flight_non_board += 1
+                if _is_position_quota_event(ev):
+                    in_flight_position += 1
 
         if not skip_positions and (highwater_updates or holdings_resolved_ok):
             with _highwater_lock(aux_rdir):
@@ -3739,10 +3747,10 @@ def ack_event(
             for extra_uk in ev.get("extra_upgrade_cooldown_keys") or []:
                 if isinstance(extra_uk, str) and extra_uk:
                     state.setdefault("upgrade_cooldowns", {})[extra_uk] = upgrade_until
-            if ev.get("consumes_quota"):
+            if _is_regular_quota_event(ev):
                 state["daily_quota_used"] = int(state.get("daily_quota_used") or 0) + 1
-                if not ev.get("is_emergency") and not _is_board_quota_event(ev):
-                    state["non_board_quota_used"] = int(state.get("non_board_quota_used") or 0) + 1
+                if _is_position_quota_event(ev):
+                    state["position_quota_used"] = int(state.get("position_quota_used") or 0) + 1
             if ev.get("event_type") == "finagent_offline":
                 state["finagent_offline_alerted_today"] = True
             if ev.get("event_type") == "market_light_shift":
@@ -3769,7 +3777,7 @@ def ack_event(
                 "event_id": event_id,
                 "trade_date": day_iso,
                 "daily_quota_used": state["daily_quota_used"],
-                "non_board_quota_used": int(state.get("non_board_quota_used") or 0),
+                "position_quota_used": int(state.get("position_quota_used") or 0),
                 "cooldown_key": cd_key,
                 "cooldown_until": cooldown_until,
             }

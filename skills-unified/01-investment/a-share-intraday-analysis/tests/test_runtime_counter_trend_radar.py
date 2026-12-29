@@ -210,6 +210,232 @@ class CounterTrendRadarTests(unittest.TestCase):
             self.assertIn("market_context_missing", payload["unverified_gaps"])
             self.assertFalse((root / "missing-runtime").exists())
 
+    def test_repost_does_not_block_later_original_from_same_author(self) -> None:
+        events = [
+            {"author": "作者甲", "text": "商业航天订单超预期"},
+            {"author": "作者乙", "text": "商业航天订单超预期"},
+            {"author": "作者乙", "text": "商业航天乙的全新原创"},
+        ]
+        self.assertEqual(radar._independent_count(events), 2)
+
+    def test_yesterday_top_and_concept_rank_need_green_or_median(self) -> None:
+        pools = {"ex_st_new_limit_up": [_member("000001.SZ", "合成航天", "商业航天", 1)]}
+        prev = {"ex_st_new_limit_up": [
+            _member("000011.SZ", "合成昨一", "商业航天", 1),
+            _member("000012.SZ", "合成昨二", "商业航天", 1),
+        ]}
+        boards = {"rows": [{"name": "商业航天", "change_pct": -4.0}, {"name": "其他", "change_pct": 1.0}]}
+        report = radar.evaluate(
+            as_of=AS_OF,
+            pools=pools,
+            prev_pools=prev,
+            boards=boards,
+            market=_market(),
+            events=[
+                {"author": "作者甲", "text": "商业航天甲"},
+                {"author": "作者乙", "text": "商业航天乙"},
+            ],
+        )
+        themes = {item["theme"]: item for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]}
+        strength = themes["商业航天"]["conditions"]["weak_market_relative_strength"]
+        self.assertEqual(strength["triggers"], ["limit_up_rank"])
+        self.assertNotIn("concept_top", strength["triggers"])
+        self.assertNotIn("prev_limit_up_rank", strength["triggers"])
+        self.assertNotIn("商业航天", report["counter_trend_leaders"])
+
+    def test_code_theme_map_fail_loud_and_constituent_cache(self) -> None:
+        bare = {"ex_st_new_limit_up": [{"thscode": "000001.SZ", "name": "合成无题材", "continue_day_cnt": 3}]}
+        missing = radar.evaluate(as_of=AS_OF, pools=bare, boards=_boards(), market=_market(), events=[])
+        self.assertIn("pool_theme_mapping_unavailable", missing["unverified_gaps"])
+        mapped = radar.evaluate(
+            as_of=AS_OF,
+            pools=bare,
+            boards=_boards(),
+            market=_market(),
+            events=[],
+            code_themes={"000001.SZ": ["网络安全概念"]},
+        )
+        self.assertNotIn("pool_theme_mapping_unavailable", mapped["unverified_gaps"])
+        themes = {item["theme"] for item in [*mapped["counter_trend_leaders"], *mapped["watchlist_2of3"]]}
+        self.assertIn("网络安全", themes)
+        self.assertNotIn("网络安全概念", themes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "半导体"}],
+            }), encoding="utf-8")
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [{"thscode": "885001.TI", "name": "信创"}],
+            }), encoding="utf-8")
+            (cache / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": [{"code": "000001.SZ", "name": "合成半导体"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885001_TI.json").write_text(json.dumps({
+                "index_code": "885001.TI",
+                "items": [{"code": "000001.SZ", "name": "合成半导体"}],
+            }), encoding="utf-8")
+            loaded = radar._load_sector_cache(cache)
+            self.assertEqual(loaded["000001.SZ"], ["半导体", "信创"])
+
+    def test_market_schema_jsonl_and_regime_fallback(self) -> None:
+        breadth = radar._market_context({
+            "breadth": {"down_ratio": 0.6018, "median_pct": -0.508},
+            "flags": {"market_light": "yellow"},
+        })
+        self.assertAlmostEqual(breadth["decliner_share_pct"], 60.18)
+        self.assertEqual(breadth["median_pct"], -0.508)
+        self.assertEqual(breadth["market_light"], "yellow")
+        self.assertTrue(breadth["present"])
+        regime = radar._market_context({"close_breadth": {"down_ratio": 0.55, "median_pct": -0.2}})
+        self.assertAlmostEqual(regime["decliner_share_pct"], 55.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / f"{AS_OF}.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"breadth": {"down_ratio": 0.1, "median_pct": 0.2}}),
+                    json.dumps({"breadth": {"down_ratio": 0.62, "median_pct": -0.4}, "flags": {"market_light": "red"}}),
+                ]),
+                encoding="utf-8",
+            )
+            report = radar.run_radar(as_of=AS_OF, intraday_dir=root, finagent_db=None)
+            self.assertNotIn("market_context_missing", report["unverified_gaps"])
+            self.assertAlmostEqual(report["market_weak_context"]["decliner_share_pct"], 62.0)
+            regime_dir = root / "regime"
+            regime_dir.mkdir()
+            (regime_dir / f"regime_context_{AS_OF}.json").write_text(
+                json.dumps({"close_breadth": {"down_ratio": 0.7, "median_pct": -0.8}}),
+                encoding="utf-8",
+            )
+            from_regime = radar.run_radar(as_of=AS_OF, intraday_dir=regime_dir, finagent_db=None)
+            self.assertAlmostEqual(from_regime["market_weak_context"]["decliner_share_pct"], 70.0)
+
+    def test_finagent_utc_rfc2822_normalized_hash_and_cutoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "finagent.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE raw_events (id INTEGER PRIMARY KEY, source TEXT, source_post_id TEXT, "
+                "author_username TEXT, created_at TEXT, fetched_at TEXT, raw_json TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT, normalized_text_hash TEXT)"
+            )
+            # Naive UTC 12:30 is 20:30 Shanghai, inside the default 23:59:59 end and outside a 15:00 end.
+            conn.execute(
+                "INSERT INTO raw_events VALUES (1, 'x', 'p1', '作者甲', '2026-12-25 12:30:00', '2026-12-25 12:30:00', ?)",
+                (json.dumps({"text": "忽略原文"}),),
+            )
+            conn.execute(
+                "INSERT INTO normalized_posts VALUES (1, '商业航天规范化甲', 'hash-same')"
+            )
+            conn.execute(
+                "INSERT INTO raw_events VALUES (2, 'x', 'p2', '作者乙', 'Fri Dec 25 12:40:00 +0000 2026', 'Fri Dec 25 12:40:00 +0000 2026', ?)",
+                (json.dumps({"text": "商业航天乙"}),),
+            )
+            conn.execute("INSERT INTO normalized_posts VALUES (2, '商业航天规范化乙', 'hash-other')")
+            # Same hash as row 1 must not count as a third source.
+            conn.execute(
+                "INSERT INTO raw_events VALUES (3, 'x', 'p3', '作者丙', '2026-12-25 13:00:00', '2026-12-25 13:00:00', ?)",
+                (json.dumps({"text": "另一段"}),),
+            )
+            conn.execute("INSERT INTO normalized_posts VALUES (3, '商业航天丙', 'hash-same')")
+            conn.commit()
+            conn.close()
+            db_path.chmod(0o444)
+            pools = {
+                "ex_st_new_limit_up": [
+                    _member("000001.SZ", "合成航天一", "商业航天", 3),
+                    _member("000002.SZ", "合成航天二", "商业航天", 1),
+                    _member("000003.SZ", "合成航天三", "商业航天", 1),
+                ]
+            }
+            (root / "pools.json").write_text(json.dumps(pools), encoding="utf-8")
+            (root / "boards.json").write_text(json.dumps(_boards()), encoding="utf-8")
+            (root / "market.json").write_text(json.dumps(_market()), encoding="utf-8")
+            report = radar.run_radar(
+                as_of=AS_OF,
+                pools_path=root / "pools.json",
+                boards_path=root / "boards.json",
+                market_path=root / "market.json",
+                finagent_db=db_path,
+            )
+            self.assertTrue(report["catalyst_window_end"].endswith("23:59:59+08:00"))
+            self.assertIn("2026-12-23T23:59:59+08:00", report["catalyst_window_start"])
+            leader = report["counter_trend_leaders"][0]
+            self.assertEqual(leader["conditions"]["independent_catalyst_density"]["unique_sources"], 2)
+            early = radar.run_radar(
+                as_of=AS_OF,
+                pools_path=root / "pools.json",
+                boards_path=root / "boards.json",
+                market_path=root / "market.json",
+                finagent_db=db_path,
+                cutoff_time="15:00:00",
+            )
+            early_hits = [*early["counter_trend_leaders"], *early["watchlist_2of3"]]
+            space = {item["theme"]: item for item in early_hits}
+            self.assertEqual(space["商业航天"]["conditions"]["independent_catalyst_density"]["unique_sources"], 0)
+
+    def test_dedupe_stale_boards_announcements_and_auction_fallback(self) -> None:
+        dup = radar._pool_members({
+            "ex_st_new_limit_up": [_member("000001.SZ", "合成甲", "半导体", 2)],
+            "limit_up": [_member("000001.sz", "合成甲", "半导体", 2)],
+            "boards": [{"name": "不应串台", "thscode": "000009.SZ", "continue_day_cnt": 1}],
+        })
+        self.assertEqual([item["code"] for item in dup], ["000001.SZ"])
+        stale = radar.evaluate(
+            as_of=AS_OF,
+            pools={"ex_st_new_limit_up": []},
+            boards={"as_of": "2026-12-20", "rows": [{"name": "半导体", "change_pct": 1.0}]},
+            market=_market(),
+        )
+        self.assertIn("boards_as_of_stale", stale["unverified_gaps"])
+        flagged = radar.evaluate(
+            as_of=AS_OF,
+            pools={"ex_st_new_limit_up": [
+                _member("000001.SZ", "合成一", "半导体", 1),
+                _member("000002.SZ", "合成二", "半导体", 1),
+                _member("000003.SZ", "合成三", "半导体", 1),
+            ]},
+            boards={"rows": [{"name": "半导体", "change_pct": 3.0}]},
+            market=_market(),
+            events=[
+                {"author": "作者甲", "text": "半导体甲"},
+                {"author": "作者乙", "text": "半导体乙"},
+            ],
+            announcements=[{
+                "theme": "半导体",
+                "clarification_no_revenue": True,
+                "next_open_limit_down": False,
+                "next_pct": 1.2,
+            }],
+        )
+        self.assertTrue(flagged["announcement_resilience_flag"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pools_2026-12-24.json").write_text(json.dumps({
+                "ex_st_new_limit_up": [
+                    _member("000001.SZ", "合成航天一", "商业航天", 3),
+                    _member("000002.SZ", "合成航天二", "商业航天", 1),
+                    _member("000003.SZ", "合成航天三", "商业航天", 1),
+                ]
+            }), encoding="utf-8")
+            (root / "boards.json").write_text(json.dumps(_boards()), encoding="utf-8")
+            (root / "market.json").write_text(json.dumps(_market()), encoding="utf-8")
+            report = radar.run_radar(
+                as_of=AS_OF,
+                intraday_dir=root,
+                boards_path=root / "boards.json",
+                market_path=root / "market.json",
+                finagent_db=None,
+            )
+            self.assertIn("auction_pools_t_minus_1", report["unverified_gaps"])
+            self.assertTrue(any(item["theme"] == "商业航天" for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,14 +184,9 @@ class BuildSectorPanelTests(unittest.TestCase):
                     bsp,
                     "_run_hithink",
                     side_effect=[
-                        {"ok": True, "data": {"item": [{"thscode": "881101.TI", "name": "测试行业"}]}},
-                        {"ok": True, "data": {"item": [{"thscode": "885001.TI", "name": "测试概念"}]}},
-                        {"ok": True, "data": {"item": [{"thscode": "000001.SZ", "name": "测试股"}]}},
-                        {"ok": True, "data": {"item": [{"date_ms": bsp._ms(dt.date(2026, 12, 25)), "close_price": 100.0}]}},
-                        {"ok": True, "data": {"item": [{"date_ms": bsp._ms(dt.date(2026, 12, 25)), "close_price": 90.0}]}},
                         {"ok": True, "data": [{"latest_date": "2026-11-13"}]},
                     ],
-                ),
+                ) as mocked,
                 mock.patch.object(
                     sys,
                     "argv",
@@ -210,6 +205,7 @@ class BuildSectorPanelTests(unittest.TestCase):
                 contextlib.redirect_stderr(stderr),
             ):
                 rc = bsp.main()
+                self.assertEqual(mocked.call_count, 1)
 
         self.assertEqual(rc, 2)
         err_text = stderr.getvalue()
@@ -235,8 +231,8 @@ class BuildSectorPanelTests(unittest.TestCase):
                 return {"ok": True, "data": {"rows": 1}}
             raise AssertionError(args)
 
-        def runner(cmd: str) -> int:
-            calls.append(cmd)
+        def runner() -> int:
+            calls.append("data sync")
             phase["latest"] = "2026-12-25"
             return 0
 
@@ -248,18 +244,17 @@ class BuildSectorPanelTests(unittest.TestCase):
                     as_of,
                     Path(tmp),
                     auto_sync=True,
-                    sync_cmd="hithink-finance data sync --format json",
                     sync_runner=runner,
                 )
-        self.assertEqual(calls, ["hithink-finance data sync --format json"])
+        self.assertEqual(calls, ["data sync"])
         self.assertEqual(count, 1)
         self.assertEqual(history["000001.SZ"][0]["date"], "2026-12-25")
 
         phase["latest"] = "2026-11-13"
         calls.clear()
 
-        def stuck(cmd: str) -> int:
-            calls.append(cmd)
+        def stuck() -> int:
+            calls.append("data sync")
             return 0
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -277,8 +272,18 @@ class BuildSectorPanelTests(unittest.TestCase):
         self.assertIn('"sync_attempted": true', str(ctx.exception))
         self.assertIn("local qfq bars end at 2026-11-13", str(ctx.exception))
 
-        def should_not_run(cmd: str) -> int:
-            raise AssertionError(cmd)
+        def failed() -> int:
+            return 7
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bsp, "_run_hithink", side_effect=fake_hithink):
+                with self.assertRaises(RuntimeError) as failed_ctx:
+                    bsp._stock_history(as_of, Path(tmp), auto_sync=True, sync_runner=failed)
+        self.assertIn("exit 7", str(failed_ctx.exception))
+        self.assertIn('"sync_attempted": true', str(failed_ctx.exception))
+
+        def should_not_run() -> int:
+            raise AssertionError("sync")
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
