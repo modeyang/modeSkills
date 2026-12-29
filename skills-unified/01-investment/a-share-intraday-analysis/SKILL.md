@@ -52,7 +52,7 @@ description: A 股盘中盘面、行业概念强弱、日内动量变化与个�
 | `theme_analysis.py` | 点名主题的板块参与、个股强弱与业务映射 | `references/theme-analysis.md` |
 | `snapshot_store.py` | 同日可比观察点变化、反例、失效条件 | `references/snapshot-store.md` |
 | `holdings_analysis.py` | 独立附加的持仓与组合观察 | `references/holdings-analysis.md` |
-| `runtime_*.py` | 盘中运行底座（日历/DuckDB串行锁/公共盘面与三池同口径/收盘市场状态契约与8指数历史缓存/状态链/飞书幂等/T-1私有盘中及盘前盘后视图与当日持仓 `override`/盘中零 LLM 事件哨兵 `runtime_intraday_sentinel.py`（`refresh-ma-cache`/`precheck`/`claim`/`ack`/`heartbeat`，物理硬锁 `local_chat_only` & `allow_feishu=False`）/双账本飞轮/外源研究账本）；口径与命名隔离：`regime_context_*.json` 为 `close_only`，盘中仅只读消费 T-1 缓存；市场三灯 `market_light` / `market_tags` 不与板块 `sector_stage` 混用 | `README.md` |
+| `runtime_*.py` | 盘中运行底座（日历/DuckDB串行锁/公共盘面与三池同口径/收盘市场状态契约与8指数历史缓存/状态链/飞书幂等/T-1私有盘中及盘前盘后视图与当日持仓 `override`/盘中零 LLM 事件哨兵 `runtime_intraday_sentinel.py`（`refresh-ma-cache`/`precheck`/`claim`/`ack`/`heartbeat`；T+1 锁仓（含盘中 override 新仓）与仅「从未站上 MA10」的左侧反抽、跨日 `position_highwater.json`（送达后才提交止盈标记、独立高水位锁）分批/移动止盈、两段式止损；`runtime_trade_lifecycle.py check-time-stops` 只读巡检 3/5 交易日时间止损（日历缺口标 `calendar_incomplete`）；物理硬锁 `local_chat_only` & `allow_feishu=False`）/双账本飞轮/外源研究账本）；口径与命名隔离：`regime_context_*.json` 为 `close_only`，盘中仅只读消费 T-1 缓存；市场三灯 `market_light` / `market_tags` 不与板块 `sector_stage` 混用 | `README.md` |
 
 上述四离线脚本只读 stdin、输出 stdout，不联网、不读库、不写 INVESTRAG、不启动定时任务；`runtime_*.py` 默认状态目录 `~/.local/share/modebot-intraday/`，详见 `README.md`。实时来源与降级实测见 `references/live-smoke-20261113.md`。
 

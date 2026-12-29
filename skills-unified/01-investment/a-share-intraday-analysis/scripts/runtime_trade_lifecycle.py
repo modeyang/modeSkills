@@ -240,6 +240,38 @@ def _snapshot_passes_quality_gate(payload: dict[str, Any]) -> bool:
 
 # ------------------------------------------------------------------ Trading calendar math
 
+def _time_stop_calendar(
+    as_of_iso: str,
+    open_contracts: list[dict[str, Any]],
+    runtime_dir: str | Path | None,
+) -> tuple[list[str], bool]:
+    """Load every year from the earliest effective date through as_of.
+
+    A missing year cache is calendar_incomplete. as_of itself need not be a trading day.
+    """
+    years = {int(as_of_iso[:4])}
+    for contract in open_contracts:
+        raw = str(contract.get("effective_date") or "")[:4]
+        if raw.isdigit():
+            years.add(int(raw))
+    merged: set[str] = set()
+    incomplete = False
+    for year in range(min(years), max(years) + 1):
+        try:
+            dates, _meta = load_cached_calendar(year, runtime_dir=runtime_dir)
+        except Exception:
+            incomplete = True
+            continue
+        if not dates:
+            incomplete = True
+            continue
+        merged.update(dates)
+    year_prefix = as_of_iso[:4]
+    if not any(d.startswith(year_prefix) and d <= as_of_iso for d in merged):
+        incomplete = True
+    return sorted(merged), incomplete
+
+
 def load_trading_dates(
     anchor_date: str,
     *,
@@ -975,6 +1007,11 @@ def load_lifecycle_overlay(
         "contract_status": contract_status,
         "contract_id": primary.get("contract_id") if primary else None,
         "invalidation_price": primary.get("invalidation_price") if primary else None,
+        "effective_date": primary.get("effective_date") if primary else None,
+        "entry_zone": primary.get("entry_zone") if primary else None,
+        "track": primary.get("track") if primary else None,
+        "decision_id": primary.get("decision_id") if primary else None,
+        "target_hold_days": primary.get("target_hold_days") if primary else None,
         "t_trading_ban": T_TRADING_BAN_TEXT,
         "cooldown_hit": cd_hit,
     }
@@ -1358,6 +1395,249 @@ def audit_week(
 
 # ------------------------------------------------------------------ CLI
 
+# ------------------------------------------------------------------ check-time-stops (read-only)
+
+TIME_STOP_DETACHED_PROFIT_PCT = 2.0
+TIME_STOP_DEFAULT_DAYS_BY_TRACK = {"active": 3, "trend": 5}
+
+
+def _load_price_snapshot(prices: dict[str, Any] | None, prices_path: str | Path | None) -> dict[str, dict[str, float | None]]:
+    """Normalize optional price snapshot JSON into {canonical_code: {price, cost}}."""
+    raw: Any = prices
+    if raw is None and prices_path is not None:
+        path = Path(prices_path).expanduser()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("price snapshot must be a JSON object")
+    positions = raw.get("positions")
+    if isinstance(positions, list):
+        out: dict[str, dict[str, float | None]] = {}
+        for entry in positions:
+            if not isinstance(entry, dict):
+                continue
+            raw_code = entry.get("thscode") or entry.get("code")
+            try:
+                code = _norm_code(raw_code)
+            except ValueError:
+                continue
+            quote = entry.get("quote") if isinstance(entry.get("quote"), dict) else {}
+            price: float | None = None
+            for key in ("cur", "price", "current_price", "last"):
+                val = _safe_float(quote.get(key) if key in quote else entry.get(key))
+                if val is not None and val > 0:
+                    price = val
+                    break
+            cost: float | None = None
+            for key in ("t1_cost", "cost", "cost_price", "avg_cost"):
+                val = _safe_float(entry.get(key))
+                if val is not None and val > 0:
+                    cost = val
+                    break
+            out[code] = {"price": price, "cost": cost}
+        return out
+    for container_key in ("quotes", "prices", "positions"):
+        if isinstance(raw.get(container_key), dict):
+            raw = raw[container_key]
+            break
+
+    out = {}
+    for raw_code, entry in raw.items():
+        if raw_code in ("schema_version", "as_of", "trade_date", "source"):
+            continue
+        try:
+            code = _norm_code(raw_code)
+        except ValueError:
+            continue
+        price: float | None = None
+        cost: float | None = None
+        if isinstance(entry, dict):
+            for key in ("price", "cur", "current_price", "last"):
+                val = _safe_float(entry.get(key))
+                if val is not None and val > 0:
+                    price = val
+                    break
+            for key in ("cost", "cost_price", "avg_cost", "t1_cost"):
+                val = _safe_float(entry.get(key))
+                if val is not None and val > 0:
+                    cost = val
+                    break
+        else:
+            val = _safe_float(entry)
+            if val is not None and val > 0:
+                price = val
+        out[code] = {"price": price, "cost": cost}
+    return out
+
+
+def check_time_stops(
+    *,
+    as_of: str | None = None,
+    prices: dict[str, Any] | None = None,
+    prices_path: str | Path | None = None,
+    lifecycle_path: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Read-only 3/5 trading-day time-stop inspector over open entry contracts.
+
+    Uses cached real trading dates from runtime_calendar (never natural-day math) and never
+    mutates the lifecycle ledger or any position.
+    """
+    current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    as_of_iso = _norm_date(as_of, "date") if as_of else current.date().isoformat()
+    path = resolve_lifecycle_path(lifecycle_path, runtime_dir=runtime_dir)
+    events, ledger_status = read_events(path)
+    if ledger_status == "unreadable":
+        return {
+            "status": "error",
+            "mode": "read_only_diagnostic",
+            "auto_modify_contracts": False,
+            "auto_order": False,
+            "as_of": as_of_iso,
+            "lifecycle_status": "unreadable",
+            "count_basis": "inclusive_of_effective_date",
+            "calendar_incomplete": False,
+            "trading_days_source": "runtime_calendar_cached_trading_dates",
+            "open_contract_count": 0,
+            "time_stop_due_count": 0,
+            "time_stop_due": [],
+            "detached_from_cost_count": 0,
+            "detached_from_cost": [],
+            "not_due_count": 0,
+            "invalid_contracts": [],
+            "error": "lifecycle ledger unreadable",
+        }
+    contracts, _ = _replay_state(events)
+    open_contracts = [c for c in contracts.values() if c.get("status") == "open"]
+    open_contracts.sort(key=lambda c: (str(c.get("effective_date") or ""), str(c.get("contract_id") or "")))
+
+    ordered_dates, calendar_incomplete = _time_stop_calendar(as_of_iso, open_contracts, runtime_dir)
+    snapshot = _load_price_snapshot(prices, prices_path)
+
+    due_items: list[dict[str, Any]] = []
+    detached_items: list[dict[str, Any]] = []
+    not_due_count = 0
+    invalid_contracts: list[dict[str, Any]] = []
+
+    for contract in open_contracts:
+        cid = str(contract.get("contract_id") or "")
+        code_raw = contract.get("code")
+        try:
+            code = _norm_code(code_raw)
+        except ValueError:
+            invalid_contracts.append({"contract_id": cid, "reason": "invalid_code"})
+            continue
+        try:
+            eff_iso = _norm_date(contract.get("effective_date"), "effective_date")
+        except ValueError:
+            invalid_contracts.append({"contract_id": cid, "code": code, "reason": "invalid_effective_date"})
+            continue
+
+        if calendar_incomplete:
+            due_items.append({
+                "contract_id": cid,
+                "code": code,
+                "track": str(contract.get("track") or "").strip().lower() or None,
+                "effective_date": eff_iso,
+                "trading_days_held": None,
+                "target_hold_days": contract.get("target_hold_days"),
+                "price": None,
+                "cost": None,
+                "unrealized_pnl_pct": None,
+                "price_status": "calendar_incomplete",
+                "reason": "calendar_incomplete",
+            })
+            continue
+
+        held_dates = [d for d in ordered_dates if eff_iso <= d <= as_of_iso]
+        trading_days_held = len(held_dates)
+
+        raw_target = contract.get("target_hold_days")
+        track = str(contract.get("track") or "").strip().lower()
+        if isinstance(raw_target, int) and not isinstance(raw_target, bool) and raw_target > 0:
+            target_days = raw_target
+            target_basis = "contract"
+        else:
+            target_days = TIME_STOP_DEFAULT_DAYS_BY_TRACK.get(track, 5)
+            target_basis = "track_default"
+
+        if trading_days_held < target_days:
+            not_due_count += 1
+            continue
+
+        quote = snapshot.get(code) or {}
+        price = quote.get("price")
+        cost = quote.get("cost")
+        unrealized_pct: float | None = None
+        if price is None or price <= 0:
+            price_status = "price_unavailable"
+            reason = "target_hold_days_reached_price_unavailable"
+        elif cost is None or cost <= 0:
+            price_status = "cost_unavailable"
+            reason = "target_hold_days_reached_cost_unavailable"
+        else:
+            unrealized_pct = round((price / cost - 1.0) * 100.0, 4)
+            if unrealized_pct >= TIME_STOP_DETACHED_PROFIT_PCT:
+                detached_items.append({
+                    "contract_id": cid,
+                    "code": code,
+                    "track": track or None,
+                    "effective_date": eff_iso,
+                    "trading_days_held": trading_days_held,
+                    "target_hold_days": target_days,
+                    "price": round(price, 4),
+                    "cost": round(cost, 4),
+                    "unrealized_pnl_pct": unrealized_pct,
+                    "price_status": "available",
+                    "reason": "detached_from_cost_profit_ge_2pct",
+                })
+                continue
+            price_status = "available"
+            reason = "target_hold_days_reached"
+
+        due_items.append({
+            "contract_id": cid,
+            "code": code,
+            "track": track or None,
+            "effective_date": eff_iso,
+            "trading_days_held": trading_days_held,
+            "target_hold_days": target_days,
+            "target_hold_days_basis": target_basis,
+            "price": round(price, 4) if isinstance(price, (int, float)) and not isinstance(price, bool) else None,
+            "cost": round(cost, 4) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
+            "unrealized_pnl_pct": unrealized_pct,
+            "price_status": price_status,
+            "reason": reason,
+        })
+
+    if ledger_status == "corrupt_partial":
+        report_status = "degraded"
+    elif calendar_incomplete:
+        report_status = "degraded"
+    else:
+        report_status = "ok"
+    return {
+        "status": report_status,
+        "mode": "read_only_diagnostic",
+        "auto_modify_contracts": False,
+        "auto_order": False,
+        "as_of": as_of_iso,
+        "lifecycle_status": ledger_status,
+        "count_basis": "inclusive_of_effective_date",
+        "calendar_incomplete": calendar_incomplete,
+        "trading_days_source": "runtime_calendar_cached_trading_dates",
+        "open_contract_count": len(open_contracts),
+        "time_stop_due_count": len(due_items),
+        "time_stop_due": due_items,
+        "detached_from_cost_count": len(detached_items),
+        "detached_from_cost": detached_items,
+        "not_due_count": not_due_count,
+        "invalid_contracts": invalid_contracts,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Local trade lifecycle ledger, cooldowns, pre-trade gate & weekly audit")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1425,6 +1705,11 @@ def main(argv: list[str] | None = None) -> int:
     p_aw.add_argument("--effective-from", default=None)
     p_aw.add_argument("--account", default=None)
     _add_common(p_aw)
+
+    p_ts = sub.add_parser("check-time-stops", help="Read-only 3/5 trading-day time-stop inspector")
+    p_ts.add_argument("--date", default=None, help="As-of trade date YYYY-MM-DD (default today)")
+    p_ts.add_argument("--prices", "--price-snapshot", dest="prices_path", default=None, help="Optional price snapshot JSON path")
+    _add_common(p_ts)
 
     args = parser.parse_args(argv)
     try:
@@ -1495,6 +1780,13 @@ def main(argv: list[str] | None = None) -> int:
                 lifecycle_path=args.lifecycle_path,
                 runtime_dir=args.runtime_dir,
             )
+        elif args.command == "check-time-stops":
+            res = check_time_stops(
+                as_of=args.date,
+                prices_path=args.prices_path,
+                lifecycle_path=args.lifecycle_path,
+                runtime_dir=args.runtime_dir,
+            )
         else:
             res = audit_week(
                 week_end=args.week_end,
@@ -1505,6 +1797,8 @@ def main(argv: list[str] | None = None) -> int:
                 runtime_dir=args.runtime_dir,
             )
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        if args.command == "check-time-stops" and isinstance(res, dict) and res.get("status") == "error":
+            return 1
         return 0
     except Exception as exc:
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
