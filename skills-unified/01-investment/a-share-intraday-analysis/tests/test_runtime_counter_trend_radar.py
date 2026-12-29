@@ -436,6 +436,120 @@ class CounterTrendRadarTests(unittest.TestCase):
             self.assertIn("auction_pools_t_minus_1", report["unverified_gaps"])
             self.assertTrue(any(item["theme"] == "商业航天" for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]))
 
+    def test_synonym_boards_keep_the_best_rank(self) -> None:
+        rows = [{"name": "网络安全", "change_pct": 5.0}]
+        rows.extend({"name": f"填充{i:02d}", "change_pct": 4.0 - i * 0.1} for i in range(11))
+        rows.append({"name": "数据安全", "change_pct": 0.5})
+        report = radar.evaluate(
+            as_of=AS_OF,
+            pools={"ex_st_new_limit_up": [
+                _member("000001.SZ", "合成网安一", "网络安全", 1),
+                _member("000002.SZ", "合成网安二", "网络安全", 1),
+                _member("000003.SZ", "合成网安三", "网络安全", 1),
+            ]},
+            boards={"rows": rows},
+            market=_market(),
+            events=[],
+        )
+        themes = {item["theme"]: item for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]}
+        strength = themes["网络安全"]["conditions"]["weak_market_relative_strength"]
+        self.assertEqual(strength["board_rank"], 1)
+        self.assertIn("concept_top", strength["triggers"])
+
+    def test_comma_rfc2822_parses_and_stays_inside_the_window(self) -> None:
+        expected = dt.datetime(2026, 12, 28, 20, 30, tzinfo=radar.SHANGHAI)
+        for raw in ("Mon, 28 Dec 2026 12:30:00 +0000", "Mon, 28 Dec 2026 12:30:00 GMT"):
+            self.assertEqual(radar._parse_dt(raw, default_tz=dt.timezone.utc), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "finagent.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE raw_events (id INTEGER PRIMARY KEY, source TEXT, author_username TEXT, "
+                "created_at TEXT, raw_json TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO raw_events VALUES (1, 'x', '作者甲', 'Mon, 28 Dec 2026 12:30:00 +0000', ?)",
+                (json.dumps({"text": "商业航天甲"}),),
+            )
+            conn.execute(
+                "INSERT INTO raw_events VALUES (2, 'x', '作者乙', 'Mon, 28 Dec 2026 12:30:00 GMT', ?)",
+                (json.dumps({"text": "商业航天乙"}),),
+            )
+            conn.execute(
+                "INSERT INTO raw_events VALUES (3, 'x', '作者丙', 'Tue, 29 Dec 2026 00:30:00 +0000', ?)",
+                (json.dumps({"text": "商业航天窗外"}),),
+            )
+            conn.commit()
+            conn.close()
+            start = dt.datetime(2026, 12, 28, 0, 0, tzinfo=dt.timezone.utc)
+            end = dt.datetime(2026, 12, 28, 18, 0, tzinfo=dt.timezone.utc)
+            events, gap = radar._load_finagent_events(db_path, start=start, end=end)
+            self.assertIsNone(gap)
+            self.assertEqual({item["author"] for item in events}, {"作者甲", "作者乙"})
+
+    def test_finagent_upper_bound_keeps_history_and_flags_truncation(self) -> None:
+        start = dt.datetime(2026, 12, 23, 15, 59, 59, tzinfo=dt.timezone.utc)
+        end = dt.datetime(2026, 12, 25, 15, 59, 59, tzinfo=dt.timezone.utc)
+        old_limit = radar.MAX_FINAGENT_ROWS
+        radar.MAX_FINAGENT_ROWS = 2
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                crowded = root / "crowded.db"
+                conn = sqlite3.connect(crowded)
+                conn.execute(
+                    "CREATE TABLE raw_events (id INTEGER PRIMARY KEY, source TEXT, author_username TEXT, "
+                    "created_at TEXT, fetched_at TEXT, raw_json TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO raw_events VALUES (1, 'x', '作者甲', '2026-12-25 04:00:00', '2026-12-25 04:00:00', ?)",
+                    (json.dumps({"text": "商业航天窗口内"}),),
+                )
+                conn.execute(
+                    "INSERT INTO raw_events VALUES (2, 'x', '作者新', '2026-12-26 01:00:00', '2026-12-26 01:00:00', ?)",
+                    (json.dumps({"text": "更新挤占一"}),),
+                )
+                conn.execute(
+                    "INSERT INTO raw_events VALUES (3, 'x', '作者更新', '2026-12-26 02:00:00', '2026-12-26 02:00:00', ?)",
+                    (json.dumps({"text": "更新挤占二"}),),
+                )
+                conn.commit()
+                conn.close()
+                events, gap = radar._load_finagent_events(crowded, start=start, end=end)
+                self.assertIsNone(gap)
+                self.assertEqual([item["text"] for item in events], ["商业航天窗口内"])
+
+                capped = root / "capped.db"
+                conn = sqlite3.connect(capped)
+                conn.execute(
+                    "CREATE TABLE raw_events (id INTEGER PRIMARY KEY, source TEXT, author_username TEXT, "
+                    "created_at TEXT, raw_json TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO raw_events VALUES (1, 'x', '作者甲', '2026-12-25 04:00:00', ?)",
+                    (json.dumps({"text": "商业航天甲"}),),
+                )
+                conn.execute(
+                    "INSERT INTO raw_events VALUES (2, 'x', '作者乙', '2026-12-25 05:00:00', ?)",
+                    (json.dumps({"text": "商业航天乙"}),),
+                )
+                conn.commit()
+                conn.close()
+                capped_events, capped_gap = radar._load_finagent_events(capped, start=start, end=end)
+                self.assertEqual(capped_gap, "finagent_query_truncated")
+                self.assertEqual({item["author"] for item in capped_events}, {"作者甲", "作者乙"})
+                report = radar.evaluate(
+                    as_of=AS_OF,
+                    pools={"ex_st_new_limit_up": []},
+                    boards={"rows": []},
+                    market=_market(),
+                    events=capped_events,
+                    finagent_gap=capped_gap,
+                )
+                self.assertIn("finagent_query_truncated", report["unverified_gaps"])
+        finally:
+            radar.MAX_FINAGENT_ROWS = old_limit
+
 
 if __name__ == "__main__":
     unittest.main()

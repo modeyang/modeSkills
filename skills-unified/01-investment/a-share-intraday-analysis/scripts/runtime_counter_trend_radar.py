@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import email.utils
 import hashlib
 import json
 import os
@@ -97,6 +98,15 @@ def _parse_dt(value: Any, *, default_tz: dt.tzinfo = SHANGHAI) -> dt.datetime | 
     if parsed is not None:
         return parsed
     raw = _norm_text(value)
+    if raw:
+        try:
+            rfc = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            rfc = None
+        if rfc is not None:
+            if rfc.tzinfo is None:
+                rfc = rfc.replace(tzinfo=dt.timezone.utc)
+            return rfc.astimezone(SHANGHAI)
     if len(raw) >= 10:
         try:
             day = dt.date.fromisoformat(raw[:10])
@@ -357,25 +367,36 @@ def _load_finagent_events(path: Path | None, *, start: dt.datetime, end: dt.date
             if "normalized_text_hash" in norm_cols:
                 select.append("np.normalized_text_hash")
         lower = start.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        upper = end.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         where = ""
-        params: tuple[str, ...] = ()
+        params: list[str] = []
         if "created_at" in columns or "fetched_at" in columns:
             parts = []
+            # Bound the naive UTC "YYYY-MM-DD HH:MM:SS" form. Offset ISO and RFC2822
+            # do not compare in that order, so they stay in the SQL result and the
+            # Python window below keeps only [start, end].
+            passthrough = "instr({col}, ',') > 0 OR instr({col}, 'T') > 0 OR {col} GLOB '[A-Za-z]*'"
             if "created_at" in columns:
-                parts.append("(r.created_at >= ? OR instr(r.created_at, ',') > 0)")
+                parts.append(
+                    f"(({passthrough.format(col='r.created_at')}) OR (r.created_at >= ? AND r.created_at <= ?))"
+                )
+                params.extend((lower, upper))
             if "fetched_at" in columns:
-                parts.append("(r.fetched_at >= ? OR instr(r.fetched_at, ',') > 0)")
+                parts.append(
+                    f"(({passthrough.format(col='r.fetched_at')}) OR (r.fetched_at >= ? AND r.fetched_at <= ?))"
+                )
+                params.extend((lower, upper))
             where = "WHERE " + " OR ".join(parts)
-            params = tuple(lower for _ in parts)
         rows = conn.execute(
             f"SELECT {', '.join(select)} FROM raw_events r {joins} {where} "
             f"ORDER BY r.id DESC LIMIT {int(MAX_FINAGENT_ROWS)}",
-            params,
+            tuple(params),
         ).fetchall()
     except sqlite3.Error:
         return [], "finagent_unavailable"
     finally:
         conn.close()
+    truncated = len(rows) >= MAX_FINAGENT_ROWS
     events: list[dict[str, str]] = []
     for row in rows:
         rec = {key: row[key] for key in row.keys()}
@@ -392,7 +413,7 @@ def _load_finagent_events(path: Path | None, *, start: dt.datetime, end: dt.date
         if text_hash:
             item["text_hash"] = text_hash
         events.append(item)
-    return events, None
+    return events, ("finagent_query_truncated" if truncated else None)
 
 
 def _external_events(payload: Any, *, start: dt.datetime, end: dt.datetime) -> list[dict[str, str]]:
@@ -527,7 +548,9 @@ def evaluate(
         previous = slot["pct"]
         if previous is None or (row["pct"] is not None and float(row["pct"]) > float(previous)):
             slot["pct"] = row["pct"]
-        slot["rank"] = rank_of.get(row["name"], slot["rank"])
+        rank = rank_of.get(row["name"])
+        if rank is not None and (slot["rank"] is None or rank < slot["rank"]):
+            slot["rank"] = rank
     today_members = _pool_members(pools)
     if today_members and not any(member["themes"] for member in today_members) and not themes_by_code:
         gaps.append("pool_theme_mapping_unavailable")
