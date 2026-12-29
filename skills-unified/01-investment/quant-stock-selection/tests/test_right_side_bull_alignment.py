@@ -638,6 +638,53 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertEqual(dropped["cluster_summary"]["industries"][0]["sample_count"], 1)
         self.assertEqual(dropped["cluster_summary"]["concepts"][0]["sample_count"], 1)
 
+    def test_sector_overlay_merges_fields_and_invalid_input_leaves_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "元件"}],
+            }), encoding="utf-8")
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [{"thscode": "885001.TI", "name": "商业航天"}],
+            }), encoding="utf-8")
+            (cache / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": [
+                    {"code": "000001.SZ", "name": "合成龙头"},
+                    {"code": "000004.SZ", "name": "合成覆盖"},
+                ],
+            }), encoding="utf-8")
+            (cache / "constituents_885001_TI.json").write_text(json.dumps({
+                "index_code": "885001.TI",
+                "items": [
+                    {"code": "000001.SZ", "name": "合成龙头"},
+                    {"code": "000004.SZ", "name": "合成覆盖"},
+                ],
+            }), encoding="utf-8")
+            (cache / "code_sector_map.json").write_text(json.dumps({
+                "000001.SZ": {"concepts": ["量子科技"]},
+            }), encoding="utf-8")
+            merged = rsba._load_sector_meta(cache, {
+                "000001.SZ": {"industry": "  ", "concept": "数据安全"},
+                "000002.SZ": {"industry": "覆盖行业", "concepts": ["信创"]},
+                "000004.SZ": {"industry": "新行业", "concepts": ["量子科技"]},
+            })
+        self.assertEqual(merged["000001.SZ"]["industry"], "元件")
+        self.assertEqual(merged["000001.SZ"]["concepts"], ["商业航天", "量子科技", "数据安全"])
+        self.assertEqual(merged["000002.SZ"], {"industry": "覆盖行业", "concepts": ["信创"]})
+        self.assertEqual(merged["000004.SZ"]["industry"], "新行业")
+        self.assertEqual(merged["000004.SZ"]["concepts"], ["商业航天", "量子科技"])
+        summary = rsba.summarize_clusters([
+            {"code": "000001.SZ", "status": "invalid_input", "industry": "元件", "concepts": ["商业航天"]},
+            {"code": "000002.SZ", "status": "eligible", "stage_tag": "early_stage", "industry": "元件", "concepts": ["商业航天"]},
+        ])
+        self.assertEqual(summary["cluster_summary"]["industries"][0]["sample_count"], 1)
+        self.assertEqual(summary["cluster_summary"]["concepts"][0]["sample_count"], 1)
+        only_invalid = rsba.summarize_clusters([
+            {"code": "000003.SZ", "status": "invalid_input", "industry": "元件", "concepts": ["商业航天"]},
+        ])
+        self.assertFalse(only_invalid["cluster_meta_available"])
+
     def test_self_test_rejects_sector_map(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sector_map = Path(tmp) / "map.json"

@@ -1,5 +1,18 @@
 ## Unreleased
 
+### feat(intraday, quant): 概念成分增量缓存与 15 分钟主线加速哨兵
+
+- **需求**：`sector-universe` 有概念目录但没有 `885*.TI` 成分缓存，右侧集群和穿越雷达在概念维是空的；成分缓存与显式板块映射互相整对象覆盖；哨兵还没有 15 分钟概念加速事件，主线加速会和持仓告警抢同一条配额。
+- **实现**：
+  - `sync_concept_constituents.py`：复用 `run_hithink_cmd` 刷新 `catalog_cn_concept.json`（默认 14 天）并原子写入 `constituents_<code>.json`（默认 7 天）。`--codes` 只拉指定代码；否则按板块 `amount` 取 Top N，去掉宽基/样式噪声，再并上目录里精确匹配的核心概念名。`:18975` 不可达时只同步命中的核心名并写入 `warnings`。单只失败不覆盖旧缓存；全部失败且没有新鲜跳过时退出 1。`--dry-run` 不写文件、不拉成分。
+  - `right_side_bull_alignment.py`：`code_sector_map.json` 与 `--sector-map` 按字段合并。非空 `industry` 才覆盖；`concepts`（含单数 `concept`）去重并集。`summarize_clusters` 把 `invalid_input` 排除出分母。
+  - `runtime_counter_trend_radar.py`：传入 `--code-themes-json` 时仍读取默认 `sector-universe`，除非 `--no-default-sector-cache` 或显式 `--sector-cache-dir`。
+  - `runtime_intraday_sentinel.py`：新增 `sector_mainline_surge`（优先级 4）。不进入 `POSITION_QUOTA_EVENT_TYPES`，因此使用非持仓 2 条保底。`is_emergency=False`、`consumes_quota=True`、`local_chat_only`、`allow_feishu=False`、冷却 180 分钟。五重门禁：09:45 后且不在避让窗、快照 `ready/confirmed/15m` 且 360 秒内、`strengthening` 前 3 且成交额至少 100 亿元、绝对收益/相对强度/当日涨幅同时达标、`ack(delivered)` 后才写 `sector_surge:<code>` 冷却。近 24 小时 FinAgent 独立作者数只读 `mode=ro`，失败记 `None`。`precheck --skip-sector-surge` 可关。
+- **自查**：单测注入 `cmd_runner` / `boards_fetcher` / `concept_rotation_fetcher`，不访问网络，不写用户缓存或生产库。冷却和配额仍只在送达时入账。噪声名单不误伤网络安全、商业航天、稀土永磁等主线名。
+- **验证**：`/opt/homebrew/bin/python3.11` 离线全绿：`quant-stock-selection/tests` 39/39 OK、`a-share-intraday-analysis/tests` 179/179 OK、隔离 `HOME` `tests/skill_harness` 66/66 OK；`registry validate` 0 errors / 3 原有 warnings、`lock check` 0 diffs、`profile resolve project/modeskills` 7819/8000、`agent/global` 7207/8000、`deploy_skills.py` dry-run 通过。未合并。
+- **限制**：核心概念名必须在 `catalog_cn_concept.json` 里精确匹配，匹配不到就跳过，不编造代码。`:18975` 不健康时主线加速静默跳过。不修改本机 `~/.local/share/modebot-intraday/`、`~/.finagent/` 或宿主技能目录。
+- **交付**：`skills-unified/01-investment/quant-stock-selection/{scripts/sync_concept_constituents.py,scripts/right_side_bull_alignment.py,tests/test_sync_concept_constituents.py,tests/test_right_side_bull_alignment.py,SKILL.md}`、`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_counter_trend_radar.py,scripts/runtime_intraday_sentinel.py,tests/test_runtime_counter_trend_radar.py,tests/test_runtime_intraday_sentinel.py,SKILL.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(intraday, quant): 弱势穿越主线雷达、选股滞后兜底与哨兵主线独立配额
 
 - **需求**：持仓类常规告警占满日配额 8 后，主线板块加速没有保底名额；收盘复盘与竞价直读缺少只读的弱势穿越主线判定；本地前复权日线落后时板块面板只能人工同步，右侧多头扫描也看不出细分方向的早期集群。

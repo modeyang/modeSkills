@@ -723,6 +723,16 @@ def _theme_labels(meta: dict[str, Any] | None) -> tuple[str | None, list[str]]:
     return industry_name, list(dict.fromkeys(concepts))
 
 
+def _merge_sector_slot(base: dict[str, Any] | None, overlay: dict[str, Any]) -> dict[str, Any]:
+    """Field-level merge. A non-empty industry replaces; concepts are an ordered union."""
+    industry, concepts = _theme_labels(base)
+    overlay_industry, overlay_concepts = _theme_labels(overlay)
+    return {
+        "industry": overlay_industry or industry,
+        "concepts": list(dict.fromkeys([*concepts, *overlay_concepts])),
+    }
+
+
 def _load_sector_meta(
     cache_dir: Path,
     explicit: dict[str, Any] | None = None,
@@ -745,11 +755,13 @@ def _load_sector_meta(
         if isinstance(raw, dict):
             for code, meta in raw.items():
                 if isinstance(code, str) and isinstance(meta, dict):
-                    merged[code.strip().upper()] = meta
+                    key = code.strip().upper()
+                    merged[key] = _merge_sector_slot(merged.get(key), meta)
     if explicit:
         for code, meta in explicit.items():
             if isinstance(code, str) and isinstance(meta, dict):
-                merged[code.strip().upper()] = meta
+                key = code.strip().upper()
+                merged[key] = _merge_sector_slot(merged.get(key), meta)
     return merged
 
 
@@ -764,6 +776,7 @@ def summarize_clusters(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "excluded_min_turnover",
         "excluded_missing_turnover",
         "insufficient_data",
+        "invalid_input",
     }
     usable = []
     for row in rows:

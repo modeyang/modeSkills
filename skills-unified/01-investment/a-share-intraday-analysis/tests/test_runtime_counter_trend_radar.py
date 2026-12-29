@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -165,6 +167,7 @@ class CounterTrendRadarTests(unittest.TestCase):
                     "--market-json", str(market),
                     "--finagent-db", str(db_path),
                     "--skip-default-finagent",
+                    "--no-default-sector-cache",
                 ])
             finally:
                 sys.stdout = old
@@ -199,6 +202,7 @@ class CounterTrendRadarTests(unittest.TestCase):
                     "--as-of", AS_OF,
                     "--pools-json", str(pools),
                     "--skip-default-finagent",
+                    "--no-default-sector-cache",
                     "--intraday-dir", str(root / "missing-runtime"),
                 ])
             finally:
@@ -549,6 +553,72 @@ class CounterTrendRadarTests(unittest.TestCase):
                 self.assertIn("finagent_query_truncated", report["unverified_gaps"])
         finally:
             radar.MAX_FINAGENT_ROWS = old_limit
+
+    def test_code_themes_json_still_reads_default_sector_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "sector"
+            cache.mkdir()
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [{"thscode": "885001.TI", "name": "信创"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885001_TI.json").write_text(json.dumps({
+                "index_code": "885001.TI",
+                "items": [{"code": "000001.SZ", "name": "合成信创"}],
+            }), encoding="utf-8")
+            themes = root / "themes.json"
+            themes.write_text(json.dumps({"000001.SZ": ["商业航天"]}), encoding="utf-8")
+            pools = root / "pools.json"
+            pools.write_text(json.dumps({
+                "ex_st_new_limit_up": [{
+                    "thscode": "000001.SZ",
+                    "name": "合成无题材",
+                    "is_st": False,
+                    "is_new": False,
+                    "continue_day_cnt": 3,
+                }],
+            }), encoding="utf-8")
+            boards = root / "boards.json"
+            boards.write_text(json.dumps({"rows": [
+                {"name": "信创", "change_pct": 3.0},
+                {"name": "商业航天", "change_pct": 2.5},
+            ]}), encoding="utf-8")
+            market = root / "market.json"
+            market.write_text(json.dumps(_market()), encoding="utf-8")
+
+            def _run(extra: list[str]) -> dict:
+                buf = io.StringIO()
+                old = sys.stdout
+                sys.stdout = buf
+                try:
+                    rc = radar.main([
+                        "--as-of", AS_OF,
+                        "--pools-json", str(pools),
+                        "--boards-json", str(boards),
+                        "--market-json", str(market),
+                        "--code-themes-json", str(themes),
+                        "--skip-default-finagent",
+                        *extra,
+                    ])
+                finally:
+                    sys.stdout = old
+                self.assertEqual(rc, 0)
+                return json.loads(buf.getvalue())
+
+            def _codes(report: dict, theme: str) -> list[str]:
+                for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]:
+                    if item["theme"] == theme:
+                        return item["non_st_limit_up_codes"]
+                return []
+
+            with mock.patch.object(radar, "DEFAULT_SECTOR_CACHE", cache):
+                both = _run([])
+                disabled = _run(["--no-default-sector-cache"])
+        self.assertIn("000001.SZ", _codes(both, "信创"))
+        self.assertIn("000001.SZ", _codes(both, "商业航天"))
+        self.assertNotIn("pool_theme_mapping_unavailable", both["unverified_gaps"])
+        self.assertEqual(_codes(disabled, "信创"), [])
+        self.assertIn("000001.SZ", _codes(disabled, "商业航天"))
 
 
 if __name__ == "__main__":

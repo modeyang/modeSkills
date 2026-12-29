@@ -102,7 +102,7 @@ HARD_STOP_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Same-tier hard stop at most once p
 DAILY_QUOTA_LIMIT = 8
 # Position-domain regular alerts may use at most 6 of the 8 daily slots.
 # The remaining 2 stay available for non-position regulars (catalyst_alert,
-# quota-consuming market_light_shift, and any future board event).
+# quota-consuming market_light_shift, and sector_mainline_surge).
 POSITION_QUOTA_EVENT_TYPES = frozenset({"position_defense", "portfolio_negative_alpha"})
 NON_POSITION_RESERVED_QUOTA = 2
 POSITION_REGULAR_QUOTA_CAP = DAILY_QUOTA_LIMIT - NON_POSITION_RESERVED_QUOTA
@@ -135,8 +135,9 @@ EVENT_TYPE_PRIORITY: dict[str, int] = {
     "market_light_shift": 1,
     "portfolio_negative_alpha": 2,
     "position_defense": 3,
-    "catalyst_alert": 4,
-    "finagent_offline": 5,
+    "sector_mainline_surge": 4,
+    "catalyst_alert": 5,
+    "finagent_offline": 6,
 }
 
 # Position defense & drawdown-reduction thresholds
@@ -184,6 +185,53 @@ FINAGENT_CREATED_LOOKBACK_SEC = 6 * 3600  # 6 hours
 FINAGENT_OFFLINE_THRESHOLD_SEC = 45 * 60  # 45 minutes
 THEME_MULTI_AUTHOR_WINDOW_SEC = 30 * 60   # 30 minutes
 MAX_WATCHLIST_SYMBOLS = 50
+
+# Event 4: 15-minute concept mainline acceleration (non-position reserved quota).
+SECTOR_SURGE_START_TIME = dt.time(9, 45)
+SECTOR_SURGE_COOLDOWN_SEC = 180 * 60
+SECTOR_SURGE_TIMEOUT_SEC = 3.0
+SECTOR_SURGE_MIN_AMOUNT_YUAN = 10_000_000_000.0
+SECTOR_SURGE_MIN_ABS_RET_PCT = 1.5
+SECTOR_SURGE_MIN_REL_STRENGTH_PCT = 1.0
+SECTOR_SURGE_MIN_DAILY_CHANGE_PCT = 2.0
+SECTOR_SURGE_TOP_N = 3
+SECTOR_SURGE_CATALYST_LOOKBACK_SEC = 24 * 3600
+SECTOR_SURGE_FUTURE_SKEW_SEC = 60.0
+# Same noise口径 as quant-stock-selection/scripts/sync_concept_constituents.py.
+SECTOR_SURGE_NOISE_SUBSTRINGS: tuple[str, ...] = (
+    "同花顺",
+    "融资融券",
+    "沪股通",
+    "深股通",
+    "转融券",
+    "富时罗素",
+    "标普道琼斯",
+    "MSCI",
+    "央视",
+    "证金",
+    "百元股",
+    "微盘股",
+    "高价股",
+    "低价股",
+    "破净",
+    "亏损股",
+    "绩优",
+    "ST",
+    "新股",
+    "次新股",
+    "昨日涨停",
+    "昨日连板",
+    "股权转让",
+    "高送转",
+    "沪深300",
+    "中证500",
+    "中证1000",
+    "中证2000",
+    "上证50",
+    "创业板指",
+    "科创50",
+    "北证50",
+)
 
 GENERIC_SECTOR_BLOCKLIST: frozenset[str] = frozenset({
     "机器人", "软件", "汽车", "算力", "ai", "芯片", "医药", "化工",
@@ -1130,7 +1178,7 @@ def _regular_quota_blocked(
     """True when a regular event must not be enqueued.
 
     Emergencies are never blocked. Non-position regulars (catalyst_alert,
-    quota-consuming market_light_shift, future board events) may use any free
+    quota-consuming market_light_shift, sector_mainline_surge) may use any free
     slot in the total pool of 8, so at least NON_POSITION_RESERVED_QUOTA (2)
     stay available once the position pool is full. Position regulars also stop
     once they would occupy more than POSITION_REGULAR_QUOTA_CAP (6), counting
@@ -3228,6 +3276,244 @@ def _evaluate_finagent_events(
     return events, 0, 0
 
 
+# ------------------------------------------------------------------ Event 4: 15m concept mainline surge
+
+def _sector_surge_base_url(sector_heatmap_url: str | None) -> str:
+    return validate_loopback_base_url(
+        sector_heatmap_url or os.environ.get("SECTOR_HEATMAP_BASE_URL") or DEFAULT_SECTOR_HEATMAP_URL
+    )
+
+
+def _fetch_concept_rotation_summary(base_url: str, timeout: float) -> dict[str, Any]:
+    """GET /api/rotation/summary?window=15&universe=concept&view=summary on the loopback heatmap."""
+    base = validate_loopback_base_url(base_url)
+    url = f"{base}/api/rotation/summary?window=15&universe=concept&view=summary"
+    payload = fetch_loopback_json(url, timeout=min(float(timeout), SECTOR_SURGE_TIMEOUT_SEC))
+    if not isinstance(payload, dict):
+        raise RuntimeError("concept rotation summary is not an object")
+    return payload
+
+
+def _is_sector_surge_noise(name: str) -> bool:
+    text = str(name or "").strip()
+    if not text or text == "概念":
+        return True
+    folded = text.casefold()
+    if folded in {item.casefold() for item in GENERIC_SECTOR_BLOCKLIST}:
+        return True
+    for needle in SECTOR_SURGE_NOISE_SUBSTRINGS:
+        if needle.isascii() and needle.isalpha():
+            if re.search(rf"(?<![A-Za-z]){re.escape(needle)}(?![A-Za-z])", text, re.IGNORECASE):
+                return True
+        elif needle.casefold() in folded:
+            return True
+    return False
+
+
+def _blank_reason(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    return False
+
+
+def _catalyst_sample_note(count: int | None) -> str:
+    if count is None or count <= 0:
+        return ""
+    magnitude = 10 ** int(math.log10(count))
+    return f"~{magnitude}"
+
+
+def _finagent_concept_author_count(
+    finagent_db: Path,
+    concept: str,
+    now: dt.datetime,
+    timeout: float,
+) -> int | None:
+    """Distinct authors mentioning ``concept`` in the last 24h. Read-only URI, no query flags beyond mode=ro."""
+    needle = concept.strip()
+    if not needle:
+        return None
+    try:
+        conn = _open_readonly_sqlite(finagent_db, timeout=min(SQLITE_BUSY_TIMEOUT_SEC, max(0.1, timeout)))
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "raw_events" not in tables:
+            return None
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_events)").fetchall()}
+        author_user = "r.author_username" if "author_username" in columns else "NULL"
+        author_name = "r.author_name" if "author_name" in columns else "NULL"
+        created = "r.created_at" if "created_at" in columns else "NULL"
+        raw_json = "r.raw_json" if "raw_json" in columns else "NULL"
+        join = ""
+        canonical = "NULL"
+        if "normalized_posts" in tables:
+            norm_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(normalized_posts)").fetchall()}
+            if "canonical_text" in norm_cols:
+                canonical = "np.canonical_text"
+                join = "LEFT JOIN normalized_posts np ON np.raw_event_id = r.id"
+        sql = (
+            f"SELECT {author_user} AS author_username, {author_name} AS author_name, "
+            f"{created} AS created_at, {raw_json} AS raw_json, {canonical} AS canonical_text "
+            f"FROM raw_events r {join} ORDER BY r.id DESC LIMIT 2000"
+        )
+        rows = conn.execute(sql).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+    cutoff = now - dt.timedelta(seconds=SECTOR_SURGE_CATALYST_LOOKBACK_SEC)
+    authors: set[str] = set()
+    for row in rows:
+        created_dt = _parse_iso_dt(row["created_at"], default_tz=dt.timezone.utc)
+        if created_dt is None or created_dt < cutoff or created_dt > now + dt.timedelta(seconds=SECTOR_SURGE_FUTURE_SKEW_SEC):
+            continue
+        blob = _extract_event_text(dict(row))
+        if needle.casefold() not in blob.casefold():
+            continue
+        author = _normalize_handle(str(row["author_username"] or row["author_name"] or ""))
+        if author:
+            authors.add(author)
+    return len(authors)
+
+
+def _rotation_snapshot_unhealthy(
+    payload: dict[str, Any],
+    *,
+    trade_date: str,
+    now: dt.datetime,
+) -> tuple[bool, dt.datetime | None]:
+    if payload.get("stale") is not False:
+        return True, None
+    if str(payload.get("collection_state") or "").strip() != "ready":
+        return True, None
+    if not _blank_reason(payload.get("collection_error")):
+        return True, None
+    window = payload.get("window")
+    if not isinstance(window, dict):
+        return True, None
+    minutes = window.get("minutes")
+    if isinstance(minutes, bool) or minutes != 15 or window.get("provisional") is not False or window.get("status") != "confirmed":
+        return True, None
+    snapshot_dt = _parse_iso_dt(payload.get("snapshot_time"))
+    if snapshot_dt is None or snapshot_dt.astimezone(SHANGHAI).date().isoformat() != trade_date:
+        return True, None
+    age = (now.astimezone(SHANGHAI) - snapshot_dt.astimezone(SHANGHAI)).total_seconds()
+    if age < -SECTOR_SURGE_FUTURE_SKEW_SEC or age > HEATMAP_MAX_STALE_AGE_SEC:
+        return True, None
+    return False, snapshot_dt
+
+
+def _evaluate_sector_surge_events(
+    *,
+    trade_date: str,
+    now: dt.datetime,
+    deadline: float,
+    in_avoidance: bool,
+    sector_heatmap_url: str | None,
+    concept_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None,
+    finagent_db: Path | None,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Evaluate sector_mainline_surge. Unhealthy snapshots degrade quietly and emit nothing."""
+    clock = now.astimezone(SHANGHAI).timetz().replace(tzinfo=None)
+    if clock < SECTOR_SURGE_START_TIME or in_avoidance:
+        return [], 0, 0
+    remaining = deadline - time.monotonic()
+    if remaining < MIN_STEP_BUDGET_SEC:
+        return [], 0, 0
+    try:
+        base_url = _sector_surge_base_url(sector_heatmap_url)
+        fetcher = concept_rotation_fetcher or _fetch_concept_rotation_summary
+        payload = fetcher(base_url, min(remaining, SECTOR_SURGE_TIMEOUT_SEC))
+        if not isinstance(payload, dict):
+            return [], 0, 1
+    except Exception:
+        return [], 0, 1
+
+    unhealthy, snapshot_dt = _rotation_snapshot_unhealthy(payload, trade_date=trade_date, now=now)
+    if unhealthy or snapshot_dt is None:
+        return [], 0, 1
+
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    strengthening = summary.get("strengthening")
+    if not isinstance(strengthening, list):
+        return [], 0, 0
+    window = payload.get("window") if isinstance(payload.get("window"), dict) else {}
+    snap_id = str(payload.get("snapshot_id") or "").strip() or snapshot_dt.isoformat(timespec="seconds")
+    events: list[dict[str, Any]] = []
+    for row in strengthening[:SECTOR_SURGE_TOP_N]:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("code") or "").strip()
+        name = str(row.get("name") or "").strip()
+        if not code or not name or str(row.get("status") or "") != "strengthening":
+            continue
+        if _is_sector_surge_noise(name):
+            continue
+        if not _blank_reason(row.get("missing_reason")) or not _blank_reason(row.get("relative_strength_missing_reason")):
+            continue
+        amount = _parse_float(row.get("amount"))
+        abs_ret = _parse_float(row.get("absolute_return_pct"))
+        rel = _parse_float(row.get("relative_strength_pct"))
+        daily = _parse_float(row.get("daily_change_pct"))
+        if amount is None or amount < SECTOR_SURGE_MIN_AMOUNT_YUAN:
+            continue
+        if abs_ret is None or abs_ret < SECTOR_SURGE_MIN_ABS_RET_PCT:
+            continue
+        if rel is None or rel < SECTOR_SURGE_MIN_REL_STRENGTH_PCT:
+            continue
+        if daily is None or daily < SECTOR_SURGE_MIN_DAILY_CHANGE_PCT:
+            continue
+        catalyst_count: int | None = None
+        if finagent_db is not None and finagent_db.is_file() and (deadline - time.monotonic()) >= MIN_STEP_BUDGET_SEC:
+            catalyst_count = _finagent_concept_author_count(
+                finagent_db,
+                name,
+                now,
+                deadline - time.monotonic(),
+            )
+        elapsed = _parse_float(row.get("elapsed_minutes"))
+        if elapsed is None:
+            elapsed = _parse_float(window.get("elapsed_minutes"))
+        events.append(
+            _build_event(
+                trade_date=trade_date,
+                event_type="sector_mainline_surge",
+                dedupe_key=f"sector_surge:{trade_date}:{code}:{snap_id}",
+                cooldown_key=f"sector_surge:{code}",
+                cooldown_sec=SECTOR_SURGE_COOLDOWN_SEC,
+                is_emergency=False,
+                consumes_quota=True,
+                now=now,
+                payload={
+                    "code": code,
+                    "name": name,
+                    "snapshot_time": snapshot_dt.isoformat(timespec="seconds"),
+                    "snapshot_id": str(payload.get("snapshot_id") or "") or None,
+                    "window_minutes": 15,
+                    "elapsed_minutes": elapsed,
+                    "absolute_return_pct": abs_ret,
+                    "relative_strength_pct": rel,
+                    "daily_change_pct": daily,
+                    "amount_yuan": amount,
+                    "amount_yi": round(amount / 1e8, 2),
+                    "breadth": row.get("breadth"),
+                    "finagent_catalyst_count": catalyst_count,
+                    "catalyst_sample_note": _catalyst_sample_note(catalyst_count),
+                },
+            )
+        )
+    return events, 0, 0
+
+
 # ------------------------------------------------------------------ 2.2 precheck / claim / ack
 
 def run_precheck(
@@ -3245,10 +3531,12 @@ def run_precheck(
     skip_positions: bool = False,
     skip_market_light: bool = False,
     skip_finagent: bool = False,
+    skip_sector_surge: bool = False,
     holdings_loader: Callable[[], dict[str, Any]] | None = None,
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
     heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
+    concept_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run one zero-LLM sentinel precheck cycle.
 
@@ -3352,6 +3640,22 @@ def run_precheck(
         candidate_events.extend(light_events)
         err_delta += e2
         deg_delta += d2
+
+    # Event 4: 15m concept mainline surge. Cooldown and quota stay in ack(delivered).
+    if not skip_sector_surge:
+        fa_for_surge = Path(finagent_db).expanduser() if finagent_db else None
+        surge_events, e4, d4 = _evaluate_sector_surge_events(
+            trade_date=day_iso,
+            now=current,
+            deadline=deadline,
+            in_avoidance=in_avoidance,
+            sector_heatmap_url=sector_heatmap_url,
+            concept_rotation_fetcher=concept_rotation_fetcher,
+            finagent_db=fa_for_surge,
+        )
+        candidate_events.extend(surge_events)
+        err_delta += e4
+        deg_delta += d4
 
     # Event 3: FinAgent catalyst & offline self-check
     # Skip Event 3 during avoidance windows so non-emergency catalyst cursors are NOT swallowed.
@@ -3839,6 +4143,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pre.add_argument("--skip-positions", action="store_true")
     p_pre.add_argument("--skip-market-light", action="store_true")
     p_pre.add_argument("--skip-finagent", action="store_true")
+    p_pre.add_argument("--skip-sector-surge", action="store_true")
 
     p_claim = sub.add_parser("claim", help="Lease oldest consumable event for 10m under flock")
     p_claim.add_argument("--now", default=None)
@@ -3893,6 +4198,7 @@ def main(argv: list[str] | None = None) -> int:
                 skip_positions=args.skip_positions,
                 skip_market_light=args.skip_market_light,
                 skip_finagent=args.skip_finagent,
+                skip_sector_surge=args.skip_sector_surge,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return code

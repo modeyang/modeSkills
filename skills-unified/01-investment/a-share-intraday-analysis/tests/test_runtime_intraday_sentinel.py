@@ -8,6 +8,7 @@ merging, limit-down cooldown upgrade, and CLI end-to-end flows.
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import json
 import sqlite3
 import stat
@@ -17,6 +18,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -122,8 +124,16 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.state_dir = self.runtime_dir / "sentinel"
         self.trade_date = "2026-12-25"
         _seed_calendar(self.runtime_dir, ["2026-12-23", "2026-12-24", "2026-12-25"])
+        # Keep the suite offline even when :18975 is serving live concept rotation.
+        self._surge_block = mock.patch.object(
+            ris,
+            "_fetch_concept_rotation_summary",
+            side_effect=OSError("sector surge offline in unit tests"),
+        )
+        self._surge_block.start()
 
     def tearDown(self) -> None:
+        self._surge_block.stop()
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------ Hard Red-Light #1
@@ -2439,6 +2449,349 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertIn("全轨道默认禁做日内倒 T", card_corrupt)
         self.assertIn("账本部分损坏", card_corrupt)
         self.assertNotIn("冷静期提示：", card_corrupt)
+
+    def _surge_row(
+        self,
+        code: str = "885343.TI",
+        name: str = "稀土永磁",
+        *,
+        amount: float = 27_023_885_000.0,
+        abs_ret: float = 1.8,
+        rel: float = 1.2,
+        daily: float = 2.4,
+        status: str = "strengthening",
+    ) -> dict[str, Any]:
+        return {
+            "code": code,
+            "name": name,
+            "status": status,
+            "amount": amount,
+            "absolute_return_pct": abs_ret,
+            "relative_strength_pct": rel,
+            "daily_change_pct": daily,
+            "elapsed_minutes": 15.0,
+            "missing_reason": None,
+            "relative_strength_missing_reason": None,
+            "breadth": None,
+        }
+
+    def _surge_payload(self, now: dt.datetime, rows: list[dict[str, Any]], **overrides: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "schema_version": 1,
+            "snapshot_id": "snap-15m",
+            "snapshot_time": (now - dt.timedelta(seconds=30)).isoformat(),
+            "stale": False,
+            "collection_error": None,
+            "collection_state": "ready",
+            "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"},
+            "summary": {"strengthening": rows},
+        }
+        payload.update(overrides)
+        return payload
+
+    def _run_surge(
+        self,
+        now: dt.datetime,
+        payload: dict[str, Any],
+        *,
+        state_dir: Path | None = None,
+        finagent_db: Path | None = None,
+        skip_sector_surge: bool = False,
+        **extra: Any,
+    ) -> tuple[int, dict[str, Any], list[tuple[str, float]]]:
+        calls: list[tuple[str, float]] = []
+
+        def _fetch(base_url: str, timeout: float) -> dict[str, Any]:
+            calls.append((base_url, timeout))
+            return payload
+
+        code, res = ris.run_precheck(
+            now=now,
+            trade_date=self.trade_date,
+            state_dir=state_dir or self.state_dir,
+            runtime_dir=self.runtime_dir,
+            finagent_db=finagent_db,
+            skip_positions=True,
+            skip_market_light=True,
+            skip_finagent=True,
+            skip_sector_surge=skip_sector_surge,
+            concept_rotation_fetcher=None if skip_sector_surge else _fetch,
+            **extra,
+        )
+        return code, res, calls
+
+    def test_sector_mainline_surge_gates_quota_cooldown_and_finagent_count(self) -> None:
+        self.assertEqual(ris.EVENT_TYPE_PRIORITY["sector_mainline_surge"], 4)
+        self.assertNotIn("sector_mainline_surge", ris.POSITION_QUOTA_EVENT_TYPES)
+        self.assertFalse(ris._is_sector_surge_noise("网络安全"))
+        self.assertFalse(ris._is_sector_surge_noise("数据安全"))
+        self.assertFalse(ris._is_sector_surge_noise("稀土永磁"))
+        self.assertFalse(ris._is_sector_surge_noise("后量子密码"))
+        self.assertFalse(ris._is_sector_surge_noise("Starlink"))
+        self.assertFalse(ris._is_sector_surge_noise("EAST"))
+        self.assertFalse(ris._is_sector_surge_noise("商业航天"))
+        self.assertFalse(ris._is_sector_surge_noise("固态电池"))
+        self.assertFalse(ris._is_sector_surge_noise("人形机器人"))
+        self.assertTrue(ris._is_sector_surge_noise("ST板块"))
+        self.assertTrue(ris._is_sector_surge_noise("*ST概念"))
+        self.assertTrue(ris._is_sector_surge_noise("融资融券"))
+        self.assertTrue(ris._is_sector_surge_noise("半导体"))
+        self.assertTrue(ris._is_sector_surge_noise("概念"))
+        source = inspect.getsource(ris._open_readonly_sqlite)
+        self.assertIn('uri = f"file:{encoded}?mode=ro"', source)
+        self.assertNotIn("immutable=", source.split("uri =", 1)[1])
+
+        now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=SH)
+        positive_dir = self.root / "surge_positive"
+        code, res, calls = self._run_surge(now, self._surge_payload(now, [self._surge_row()]), state_dir=positive_dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertLess(calls[0][1], ris.SECTOR_SURGE_TIMEOUT_SEC + 0.01)
+        self.assertLess(res["elapsed_ms"], 10_000)
+        state = ris._load_state_unlocked(positive_dir, self.trade_date)
+        self.assertEqual(state["cooldowns"], {})
+        self.assertEqual(state["daily_quota_used"], 0)
+        _, ev = ris.claim_event(now=now, state_dir=positive_dir)
+        assert ev is not None
+        self.assertEqual(ev["event_type"], "sector_mainline_surge")
+        self.assertFalse(ev["is_emergency"])
+        self.assertTrue(ev["consumes_quota"])
+        self.assertEqual(ev["delivery_channel"], "local_chat_only")
+        self.assertFalse(ev["allow_feishu"])
+        self.assertEqual(ev["cooldown_sec"], 10800)
+        self.assertEqual(ev["cooldown_key"], "sector_surge:885343.TI")
+        self.assertEqual(ev["payload"]["amount_yi"], 270.24)
+        self.assertIsNone(ev["payload"]["finagent_catalyst_count"])
+        self.assertEqual(ev["payload"]["catalyst_sample_note"], "")
+        self.assertEqual(ev["payload"]["window_minutes"], 15)
+        ris.ack_event(event_id=ev["event_id"], status="delivered", now=now, state_dir=positive_dir)
+        cooled = ris._load_state_unlocked(positive_dir, self.trade_date)
+        self.assertIn("sector_surge:885343.TI", cooled["cooldowns"])
+        self.assertEqual(cooled["daily_quota_used"], 1)
+        self.assertEqual(cooled["position_quota_used"], 0)
+
+        later = now + dt.timedelta(minutes=40)
+        both = self._surge_payload(later, [
+            self._surge_row(),
+            self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0),
+        ], snapshot_id="snap-later")
+        code_cd, res_cd, _ = self._run_surge(later, both, state_dir=positive_dir)
+        self.assertEqual(code_cd, 0)
+        self.assertEqual(res_cd["enqueued_count"], 1)
+        _, ev_other = ris.claim_event(now=later, state_dir=positive_dir)
+        assert ev_other is not None
+        self.assertEqual(ev_other["payload"]["code"], "885975.TI")
+
+        failed_dir = self.root / "surge_failed_ack"
+        fail_now = dt.datetime(2026, 12, 25, 10, 5, tzinfo=SH)
+        self._run_surge(fail_now, self._surge_payload(fail_now, [self._surge_row()]), state_dir=failed_dir)
+        _, ev_fail = ris.claim_event(now=fail_now, state_dir=failed_dir)
+        assert ev_fail is not None
+        ris.ack_event(event_id=ev_fail["event_id"], status="failed", now=fail_now, state_dir=failed_dir)
+        self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["cooldowns"], {})
+        _, ev_retry = ris.claim_event(now=fail_now + dt.timedelta(minutes=1), state_dir=failed_dir)
+        assert ev_retry is not None
+        ris.ack_event(
+            event_id=ev_retry["event_id"],
+            status="failed",
+            now=fail_now + dt.timedelta(minutes=2),
+            state_dir=failed_dir,
+        )
+        self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["daily_quota_used"], 0)
+        self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["cooldowns"], {})
+        again, again_res, _ = self._run_surge(
+            fail_now + dt.timedelta(minutes=3),
+            self._surge_payload(fail_now, [self._surge_row()], snapshot_id="snap-after-fail"),
+            state_dir=failed_dir,
+        )
+        self.assertEqual(again, 0)
+        self.assertEqual(again_res["enqueued_count"], 1)
+
+        # Position regulars fill 6 slots; surge still takes a reserved non-position slot.
+        codes = [f"60000{i}.SH" for i in range(1, 7)]
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
+            for c in codes
+        })
+        held = _make_holdings([
+            {"code": c[:6], "thscode": c, "exchange": "SH", "name": f"合成{i}", "quantity": 100, "cost": 10.0, "price": 12.0}
+            for i, c in enumerate(codes)
+        ])
+        quotes = {
+            c: {"name": "合成", "cur": 11.4, "prev": 12.0, "open": 11.9, "high": 11.9, "low": 11.3, "pct": -5.0, "turn": 2.0, "limit_up_price": 13.2, "limit_down_price": 10.8}
+            for c in codes
+        }
+        quota_now = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
+        q_code, q_res = ris.run_precheck(
+            now=quota_now,
+            trade_date=self.trade_date,
+            state_dir=self.state_dir,
+            runtime_dir=self.runtime_dir,
+            finagent_db=None,
+            skip_market_light=True,
+            holdings_loader=lambda: held,
+            quote_fetcher=lambda _syms: quotes,
+        )
+        self.assertEqual(q_code, 0)
+        self.assertEqual(q_res["enqueued_count"], 6)
+        for _ in range(6):
+            _, claimed = ris.claim_event(now=quota_now, state_dir=self.state_dir)
+            assert claimed is not None
+            self.assertEqual(claimed["event_type"], "position_defense")
+            ris.ack_event(event_id=claimed["event_id"], status="delivered", now=quota_now, state_dir=self.state_dir)
+        surge_now = quota_now + dt.timedelta(minutes=10)
+        s_code, s_res, _ = self._run_surge(
+            surge_now,
+            self._surge_payload(surge_now, [self._surge_row()], snapshot_id="snap-quota"),
+            state_dir=self.state_dir,
+        )
+        self.assertEqual(s_code, 0)
+        self.assertEqual(s_res["enqueued_count"], 1)
+        _, surge_ev = ris.claim_event(now=surge_now, state_dir=self.state_dir)
+        assert surge_ev is not None
+        self.assertEqual(surge_ev["event_type"], "sector_mainline_surge")
+        ack = ris.ack_event(event_id=surge_ev["event_id"], status="delivered", now=surge_now, state_dir=self.state_dir)
+        self.assertEqual(ack[1]["daily_quota_used"], 7)
+        self.assertEqual(ack[1]["position_quota_used"], 6)
+
+        early = dt.datetime(2026, 12, 25, 9, 40, tzinfo=SH)
+        avoid = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
+        for label, stamp in (("early", early), ("avoid", avoid)):
+            _code, _res, seen = self._run_surge(
+                stamp,
+                self._surge_payload(stamp, [self._surge_row()]),
+                state_dir=self.root / f"surge_{label}",
+            )
+            self.assertEqual(seen, [], label)
+            self.assertEqual(_res["enqueued_count"], 0, label)
+
+        negatives: list[tuple[str, dict[str, Any]]] = [
+            ("stale", self._surge_payload(now, [self._surge_row()], stale=True)),
+            ("state", self._surge_payload(now, [self._surge_row()], collection_state="partial")),
+            ("error", self._surge_payload(now, [self._surge_row()], collection_error="upstream")),
+            ("provisional", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": True, "status": "confirmed"})),
+            ("unconfirmed", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "partial"})),
+            ("minutes", self._surge_payload(now, [self._surge_row()], window={"minutes": 5, "elapsed_minutes": 5.0, "provisional": False, "status": "confirmed"})),
+            ("minutes_bool", self._surge_payload(now, [self._surge_row()], window={"minutes": True, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"})),
+            ("aged", self._surge_payload(now, [self._surge_row()], snapshot_time=(now - dt.timedelta(seconds=361)).isoformat())),
+            ("future_skew", self._surge_payload(now, [self._surge_row()], snapshot_time=(now + dt.timedelta(seconds=61)).isoformat())),
+            ("amount", self._surge_payload(now, [self._surge_row(amount=9_999_999_999.0)])),
+            ("noise", self._surge_payload(now, [self._surge_row(name="融资融券")])),
+            ("abs", self._surge_payload(now, [self._surge_row(abs_ret=1.49)])),
+            ("rel", self._surge_payload(now, [self._surge_row(rel=0.99)])),
+            ("daily", self._surge_payload(now, [self._surge_row(daily=1.99)])),
+            ("rank4", self._surge_payload(now, [
+                self._surge_row("885001.TI", "噪声一", abs_ret=0.1),
+                self._surge_row("885002.TI", "噪声二", rel=0.1),
+                self._surge_row("885003.TI", "噪声三", daily=0.1),
+                self._surge_row("885004.TI", "应被截断"),
+            ])),
+        ]
+        for label, payload in negatives:
+            neg_dir = self.root / f"surge_neg_{label}"
+            neg_code, neg_res, neg_calls = self._run_surge(now, payload, state_dir=neg_dir)
+            self.assertEqual(neg_calls and 1, 1, label)
+            self.assertEqual(neg_res["enqueued_count"], 0, label)
+            self.assertEqual(neg_code, 1, label)
+            if label in {"stale", "state", "error", "provisional", "unconfirmed", "minutes", "minutes_bool", "aged", "future_skew"}:
+                self.assertGreaterEqual(neg_res["stats"]["degraded"], 1, label)
+
+        fa_db = self.root / "surge_finagent.db"
+        conn = _create_finagent_db(fa_db, wal_mode=False)
+        conn.execute(
+            "CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT)"
+        )
+        created = (now - dt.timedelta(hours=2)).isoformat()
+        old = (now - dt.timedelta(hours=30)).isoformat()
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'a', 'author_a', '甲', ?, ?, ?)",
+            (created, created, json.dumps({"text": "稀土永磁订单"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'b', 'author_b', '乙', ?, ?, '{}')",
+            (created, created),
+        )
+        conn.execute(
+            "INSERT INTO normalized_posts(raw_event_id, canonical_text) VALUES (2, ?)",
+            ("稀土永磁独立观点",),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'c', 'author_a', '甲', ?, ?, ?)",
+            (created, created, json.dumps({"text": "稀土永磁重复"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'd', 'author_old', '旧', ?, ?, ?)",
+            (old, old, json.dumps({"text": "稀土永磁过期"})),
+        )
+        conn.commit()
+        conn.close()
+        fa_db.chmod(0o444)
+        counted = ris._finagent_concept_author_count(fa_db, "稀土永磁", now, 1.0)
+        self.assertEqual(counted, 2)
+        fa_dir = self.root / "surge_fa"
+        fa_code, _fa_res, _ = self._run_surge(
+            now,
+            self._surge_payload(now, [self._surge_row()], snapshot_id="snap-fa"),
+            state_dir=fa_dir,
+            finagent_db=fa_db,
+        )
+        self.assertEqual(fa_code, 0)
+        _, fa_ev = ris.claim_event(now=now, state_dir=fa_dir)
+        assert fa_ev is not None
+        self.assertEqual(fa_ev["payload"]["finagent_catalyst_count"], 2)
+        self.assertEqual(fa_ev["payload"]["catalyst_sample_note"], "~1")
+        missing = ris._finagent_concept_author_count(self.root / "missing.db", "稀土永磁", now, 1.0)
+        self.assertIsNone(missing)
+
+        skip_calls: list[str] = []
+        skip_code, skip_res = ris.run_precheck(
+            now=now,
+            trade_date=self.trade_date,
+            state_dir=self.root / "surge_skip",
+            runtime_dir=self.runtime_dir,
+            finagent_db=None,
+            skip_positions=True,
+            skip_market_light=True,
+            skip_finagent=True,
+            skip_sector_surge=True,
+            concept_rotation_fetcher=lambda _base, _timeout: skip_calls.append("called") or {},
+        )
+        self.assertEqual(skip_calls, [])
+        self.assertEqual(skip_code, 1)
+        self.assertLess(skip_res["elapsed_ms"], 10_000)
+
+        self._surge_block.stop()
+        try:
+            with mock.patch.object(ris, "fetch_loopback_json", return_value={"ok": True}) as fetched:
+                body = ris._fetch_concept_rotation_summary("http://127.0.0.1:18975", 9)
+            self.assertEqual(body, {"ok": True})
+            requested = fetched.call_args.args[0]
+            self.assertIn("/api/rotation/summary?", requested)
+            self.assertIn("window=15", requested)
+            self.assertIn("universe=concept", requested)
+            self.assertIn("view=summary", requested)
+            self.assertEqual(fetched.call_args.kwargs["timeout"], ris.SECTOR_SURGE_TIMEOUT_SEC)
+        finally:
+            self._surge_block.start()
+
+        with mock.patch.object(ris, "run_precheck", return_value=(1, {"status": "idle"})) as pre:
+            rc = ris.main([
+                "precheck",
+                "--skip-sector-surge",
+                "--now", now.isoformat(),
+                "--trade-date", self.trade_date,
+                "--state-dir", str(self.root / "cli-surge"),
+                "--runtime-dir", str(self.runtime_dir),
+                "--skip-positions",
+                "--skip-market-light",
+                "--skip-finagent",
+            ])
+        self.assertEqual(rc, 1)
+        self.assertTrue(pre.call_args.kwargs["skip_sector_surge"])
 
 
 if __name__ == "__main__":

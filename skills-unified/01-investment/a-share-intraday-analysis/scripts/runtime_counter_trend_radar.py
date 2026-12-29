@@ -917,6 +917,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--theme-keywords-json", type=Path, default=None)
     parser.add_argument("--code-themes-json", type=Path, default=None)
     parser.add_argument("--sector-cache-dir", type=Path, default=None)
+    parser.add_argument(
+        "--no-default-sector-cache",
+        action="store_true",
+        help="Do not read the default sector-universe cache when --sector-cache-dir is omitted",
+    )
     parser.add_argument("--announcements-json", type=Path, default=None)
     parser.add_argument("--cutoff-time", default=DEFAULT_CUTOFF_TIME, help="HH:MM:SS window end on --as-of")
     parser.add_argument("--as-of-ts", default=None, help="Exact window end; overrides --cutoff-time")
@@ -936,7 +941,7 @@ def main(argv: list[str] | None = None) -> int:
     if finagent is None and args.events_json is None and not args.skip_default_finagent:
         finagent = DEFAULT_FINAGENT_DB
     sector_cache = args.sector_cache_dir
-    if sector_cache is None and args.code_themes_json is None and DEFAULT_SECTOR_CACHE.is_dir():
+    if sector_cache is None and not args.no_default_sector_cache and DEFAULT_SECTOR_CACHE.is_dir():
         sector_cache = DEFAULT_SECTOR_CACHE
     try:
         report = run_radar(
