@@ -21,7 +21,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from runtime_intraday_sentinel import _parse_iso_dt
+from runtime_intraday_sentinel import (
+    SECTOR_SURGE_NOISE_SUBSTRINGS as CONCEPT_NOISE_SUBSTRINGS,
+    _parse_iso_dt,
+    is_noise_concept_name,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ENV_INTRADAY_DIR = "MODEBOT_INTRADAY_DIR"
@@ -39,6 +43,7 @@ TODAY_LIMIT_UP_MIN = 3
 MIN_INDEPENDENT_SOURCES = 2
 CATALYST_WINDOW_HOURS = 48
 MAX_FINAGENT_ROWS = 5000
+MAX_CONCEPT_CONSTITUENTS = 600
 
 FILTER_NOTE = (
     "跳过 90 行业 MA20 滞后门禁。筛选落地须剔除封死一字板与低流动性标的，再选可买入中军与 20cm 弹性票。"
@@ -212,6 +217,25 @@ def _announcements(*payloads: Any) -> list[dict[str, Any]]:
         if isinstance(payload, dict) and payload.get("clarification_no_revenue") is True:
             found.append(payload)
     return found
+
+
+def _explicit_keyword_map(override: Any) -> dict[str, list[str]]:
+    raw = override
+    if isinstance(raw, dict) and isinstance(raw.get("themes"), dict):
+        raw = raw["themes"]
+    explicit: dict[str, list[str]] = {}
+    if isinstance(raw, dict):
+        for name, words in raw.items():
+            label = _norm_text(name)
+            if not label:
+                continue
+            terms = [label]
+            if isinstance(words, list):
+                terms.extend(w for w in (_norm_text(item) for item in words) if w)
+            elif isinstance(words, str) and _norm_text(words):
+                terms.append(_norm_text(words))
+            explicit[label] = list(dict.fromkeys(terms))
+    return explicit
 
 
 def _keyword_map(override: Any) -> dict[str, list[str]]:
@@ -535,7 +559,13 @@ def evaluate(
     if boards is None:
         gaps.append("boards_unavailable")
 
-    board_rows = _board_rows(boards)
+    explicit_keywords = _explicit_keyword_map(theme_keywords)
+    board_rows = [
+        row
+        for row in _board_rows(boards)
+        if not is_noise_concept_name(row["name"])
+        or (explicit_keywords and bool(_match_themes(row["name"], explicit_keywords)))
+    ]
     ranked = sorted(
         [row for row in board_rows if row["pct"] is not None],
         key=lambda row: (-float(row["pct"]), row["name"]),
@@ -762,6 +792,8 @@ def _load_sector_cache(cache_dir: Path | None) -> dict[str, list[str]]:
         items = payload.get("items")
         if not isinstance(items, list):
             continue
+        if concept and (is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
+            continue
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -917,6 +949,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--theme-keywords-json", type=Path, default=None)
     parser.add_argument("--code-themes-json", type=Path, default=None)
     parser.add_argument("--sector-cache-dir", type=Path, default=None)
+    parser.add_argument(
+        "--no-default-sector-cache",
+        action="store_true",
+        help="Do not read the default sector-universe cache when --sector-cache-dir is omitted",
+    )
     parser.add_argument("--announcements-json", type=Path, default=None)
     parser.add_argument("--cutoff-time", default=DEFAULT_CUTOFF_TIME, help="HH:MM:SS window end on --as-of")
     parser.add_argument("--as-of-ts", default=None, help="Exact window end; overrides --cutoff-time")
@@ -936,7 +973,7 @@ def main(argv: list[str] | None = None) -> int:
     if finagent is None and args.events_json is None and not args.skip_default_finagent:
         finagent = DEFAULT_FINAGENT_DB
     sector_cache = args.sector_cache_dir
-    if sector_cache is None and args.code_themes_json is None and DEFAULT_SECTOR_CACHE.is_dir():
+    if sector_cache is None and not args.no_default_sector_cache and DEFAULT_SECTOR_CACHE.is_dir():
         sector_cache = DEFAULT_SECTOR_CACHE
     try:
         report = run_radar(

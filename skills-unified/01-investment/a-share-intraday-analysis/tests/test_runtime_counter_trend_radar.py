@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -165,6 +167,7 @@ class CounterTrendRadarTests(unittest.TestCase):
                     "--market-json", str(market),
                     "--finagent-db", str(db_path),
                     "--skip-default-finagent",
+                    "--no-default-sector-cache",
                 ])
             finally:
                 sys.stdout = old
@@ -199,6 +202,7 @@ class CounterTrendRadarTests(unittest.TestCase):
                     "--as-of", AS_OF,
                     "--pools-json", str(pools),
                     "--skip-default-finagent",
+                    "--no-default-sector-cache",
                     "--intraday-dir", str(root / "missing-runtime"),
                 ])
             finally:
@@ -549,6 +553,150 @@ class CounterTrendRadarTests(unittest.TestCase):
                 self.assertIn("finagent_query_truncated", report["unverified_gaps"])
         finally:
             radar.MAX_FINAGENT_ROWS = old_limit
+
+    def test_code_themes_json_still_reads_default_sector_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "sector"
+            cache.mkdir()
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [{"thscode": "885001.TI", "name": "信创"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885001_TI.json").write_text(json.dumps({
+                "index_code": "885001.TI",
+                "items": [{"code": "000001.SZ", "name": "合成信创"}],
+            }), encoding="utf-8")
+            themes = root / "themes.json"
+            themes.write_text(json.dumps({"000001.SZ": ["商业航天"]}), encoding="utf-8")
+            pools = root / "pools.json"
+            pools.write_text(json.dumps({
+                "ex_st_new_limit_up": [{
+                    "thscode": "000001.SZ",
+                    "name": "合成无题材",
+                    "is_st": False,
+                    "is_new": False,
+                    "continue_day_cnt": 3,
+                }],
+            }), encoding="utf-8")
+            boards = root / "boards.json"
+            boards.write_text(json.dumps({"rows": [
+                {"name": "信创", "change_pct": 3.0},
+                {"name": "商业航天", "change_pct": 2.5},
+            ]}), encoding="utf-8")
+            market = root / "market.json"
+            market.write_text(json.dumps(_market()), encoding="utf-8")
+
+            def _run(extra: list[str]) -> dict:
+                buf = io.StringIO()
+                old = sys.stdout
+                sys.stdout = buf
+                try:
+                    rc = radar.main([
+                        "--as-of", AS_OF,
+                        "--pools-json", str(pools),
+                        "--boards-json", str(boards),
+                        "--market-json", str(market),
+                        "--code-themes-json", str(themes),
+                        "--skip-default-finagent",
+                        *extra,
+                    ])
+                finally:
+                    sys.stdout = old
+                self.assertEqual(rc, 0)
+                return json.loads(buf.getvalue())
+
+            def _codes(report: dict, theme: str) -> list[str]:
+                for item in [*report["counter_trend_leaders"], *report["watchlist_2of3"]]:
+                    if item["theme"] == theme:
+                        return item["non_st_limit_up_codes"]
+                return []
+
+            with mock.patch.object(radar, "DEFAULT_SECTOR_CACHE", cache):
+                both = _run([])
+                disabled = _run(["--no-default-sector-cache"])
+        self.assertIn("000001.SZ", _codes(both, "信创"))
+        self.assertIn("000001.SZ", _codes(both, "商业航天"))
+        self.assertNotIn("pool_theme_mapping_unavailable", both["unverified_gaps"])
+        self.assertEqual(_codes(disabled, "信创"), [])
+        self.assertIn("000001.SZ", _codes(disabled, "商业航天"))
+
+    def test_large_or_noise_concept_bucket_filtered_in_radar_cache_only(self) -> None:
+        self.assertEqual(radar.MAX_CONCEPT_CONSTITUENTS, 600)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "大行业"}],
+            }), encoding="utf-8")
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [
+                    {"thscode": "885010.TI", "name": "超级概念"},
+                    {"thscode": "885011.TI", "name": "国企改革"},
+                    {"thscode": "885012.TI", "name": "人工智能"},
+                    {"thscode": "885013.TI", "name": "中型概念"},
+                ],
+            }), encoding="utf-8")
+            mid_items = [{"code": f"{i:06d}.SZ", "name": f"中合成{i}"} for i in range(1, 508)]
+            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 602)]
+            (cache / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": big_items,
+            }), encoding="utf-8")
+            (cache / "constituents_885010_TI.json").write_text(json.dumps({
+                "index_code": "885010.TI",
+                "items": big_items,
+            }), encoding="utf-8")
+            (cache / "constituents_885011_TI.json").write_text(json.dumps({
+                "index_code": "885011.TI",
+                "items": [{"code": "000001.SZ", "name": "合成1"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885012_TI.json").write_text(json.dumps({
+                "index_code": "885012.TI",
+                "items": [{"code": "000001.SZ", "name": "合成1"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885013_TI.json").write_text(json.dumps({
+                "index_code": "885013.TI",
+                "items": mid_items,
+            }), encoding="utf-8")
+            mapped = radar._load_sector_cache(cache)
+            merged = radar._merge_code_themes(mapped, {"000001.SZ": ["国企改革"]})
+        self.assertEqual(mapped["000001.SZ"], ["大行业", "人工智能", "中型概念"])
+        self.assertEqual(merged["000001.SZ"], ["大行业", "人工智能", "中型概念", "国企改革"])
+
+    def test_board_rows_filter_noise_unless_explicit_theme_keywords_match(self) -> None:
+        boards = {"rows": [
+            {"name": "国企改革", "change_pct": 9.0},
+            {"name": "海峡两岸", "change_pct": 8.0},
+            {"name": "商业航天", "change_pct": 3.0},
+        ]}
+        filtered = radar.evaluate(
+            as_of=AS_OF,
+            boards=boards,
+            market=_market(),
+            pools={"ex_st_new_limit_up": [
+                _member("000001.SZ", "合成航天", "商业航天", 3),
+                _member("000002.SZ", "合成国企", "国企改革", 3),
+            ]},
+        )
+        themes_default = [row["theme"] for row in [*filtered["counter_trend_leaders"], *filtered["watchlist_2of3"]]]
+        # 国企改革 board row was stripped before ranking/bucketing so 商业航天 takes board_rank=1.
+        self.assertIn("商业航天", themes_default)
+        aerospace = next(row for row in filtered["watchlist_2of3"] if row["theme"] == "商业航天")
+        self.assertEqual(aerospace["conditions"]["weak_market_relative_strength"]["board_rank"], 1)
+        gq_default = next((row for row in [*filtered["counter_trend_leaders"], *filtered["watchlist_2of3"]] if row["theme"] == "国企改革"), None)
+        if gq_default is not None:
+            self.assertIsNone(gq_default["conditions"]["weak_market_relative_strength"]["board_rank"])
+        self.assertNotIn("海峡两岸", themes_default)
+
+        exempt = radar.evaluate(
+            as_of=AS_OF,
+            boards=boards,
+            market=_market(),
+            theme_keywords={"国企改革": ["国企改革"]},
+            pools={"ex_st_new_limit_up": [_member("000001.SZ", "合成国企", "国企改革", 3)]},
+        )
+        exempt_themes = [row["theme"] for row in [*exempt["counter_trend_leaders"], *exempt["watchlist_2of3"]]]
+        self.assertIn("国企改革", exempt_themes)
+        self.assertNotIn("海峡两岸", exempt_themes)
 
 
 if __name__ == "__main__":

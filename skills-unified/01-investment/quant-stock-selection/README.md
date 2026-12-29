@@ -6,6 +6,8 @@
 
 右侧多头并进见 [`references/right-side-bull-alignment-v1.md`](references/right-side-bull-alignment-v1.md)。批量扫描 JSON 保持原字段，并追加 `cluster_summary` 与 `cluster_meta_available`。有行业或概念标签时按命中 `eligible` 家数降序给出 Top 15，含样本占比和 `early_stage` 家数；无标签时列表为空。
 
+概念成分缓存增量同步由 [`scripts/sync_concept_constituents.py`](scripts/sync_concept_constituents.py) 负责（`885*/886*.TI`，默认 `~/Library/Caches/INVESTRAG/quant-stock-selection/sector-universe`）：`catalog_cn_concept.json` TTL 14 天、`constituents_<code>.json` TTL 7 天（空 `items: []` 自动重拉自愈），经 `run_hithink_cmd(..., require_env_file=True)` 原子写入；内置 19 项 `<=600` 核心细分 `CORE_CONCEPT_NAMES`（移除 `人工智能`/`芯片概念`/`DeepSeek概念` 大桶；目录缺失写 `core_concept_not_in_catalog:<name>` 告警）与 71 项共享宽篮/财报/地域/样式噪声表（与哨兵完全一致，纯 ASCII 词边界匹配）；`--boards-url` 强校验回环主机且非回环 fail-fast 退出 2、`--boards-json` 兼容顶层 JSON 数组或对象；空成分不覆写既有健康缓存并记 `empty_constituents:<code>`，超过 `MAX_CONCEPT_CONSTITUENTS = 600` 正常写入并记入 `oversized_count`/`oversized_codes`；`skip_fresh` 不进 `warnings`，`--dry-run` 输出至独立 `planned_codes`；最后一只不多余 `sleep`；双故障导致 0 选中且非 `--dry-run` 时返回 exit 1。下游 `right_side_bull_alignment.py` 与 `runtime_counter_trend_radar.py` 对概念成分缓存命中噪声表或 `len(items) > 600` 时跳过挂载标签（行业 `881*.TI` 与显式映射不受 600 限制）。
+
 离线测试：
 
 ```bash
