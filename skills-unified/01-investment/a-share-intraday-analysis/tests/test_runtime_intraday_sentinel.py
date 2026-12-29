@@ -340,7 +340,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         })
         held = _make_holdings([
             {"code": "300001", "thscode": "300001.SZ", "exchange": "SZ", "name": "合成创业", "quantity": 100, "cost": 25.0, "price": 27.0},
-            {"code": "688001", "thscode": "688001.SH", "exchange": "SH", "name": "合成科创", "quantity": 100, "cost": 30.0, "price": 32.0},
+            {"code": "688001", "thscode": "688001.SH", "exchange": "SH", "name": "合成科创", "quantity": 100, "cost": 33.4, "price": 32.0},
             {"code": "430001", "thscode": "430001.BJ", "exchange": "BJ", "name": "合成北交", "quantity": 100, "cost": 7.5, "price": 8.0},
         ])
         # At 09:45 (first 15m of trading):
@@ -481,13 +481,14 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
     def test_red_light_5_crash_lease_no_double_consume_retry_once_and_late_cooldown(self) -> None:
         """Hard Red-Light #5: claim without ack blocks double-consume for 10m, retries once after lease, no early cooldown."""
         _write_ma_cache(self.state_dir, self.trade_date, {
-            "000001.SZ": {"ma10": 13.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.6},
+            "000001.SZ": {"ma10": 13.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 13.4},
         })
         held = _make_holdings([
-            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成主板", "quantity": 100, "cost": 12.0, "price": 12.6},
+            {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成主板", "quantity": 100, "cost": 13.4, "price": 13.4},
         ])
+        # Right-trend break: cost 13.4 >= MA10 13, price 12.8 is below MA10 and above the -6% stop (12.596).
         quotes = {
-            "000001.SZ": {"name": "合成主板", "cur": 12.0, "prev": 12.6, "open": 12.5, "high": 12.5, "low": 11.95, "pct": -4.76, "turn": 2.0, "limit_up_price": 13.86, "limit_down_price": 11.34},
+            "000001.SZ": {"name": "合成主板", "cur": 12.8, "prev": 13.4, "open": 13.2, "high": 13.2, "low": 12.7, "pct": -4.48, "turn": 2.0, "limit_up_price": 14.74, "limit_down_price": 12.06},
         }
         t0 = dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH)
 
@@ -1492,11 +1493,14 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(res8["enqueued_count"], 1)
         _, ev8 = ris.claim_event(now=t0, state_dir=self.state_dir)
         assert ev8 is not None
-        self.assertFalse(ev8["is_emergency"])
-        self.assertTrue(ev8["consumes_quota"])
+        # Main-board static hard stop is -6%, so -8.5% is already hard_stop_immediate (emergency, no quota).
+        self.assertTrue(ev8["is_emergency"])
+        self.assertFalse(ev8["consumes_quota"])
         dl_conds = [c for c in ev8["payload"]["conditions"] if c["type"] == "deep_loss_alert"]
         self.assertEqual(len(dl_conds), 1)
         self.assertEqual(dl_conds[0]["severity"], "warning")
+        hard_conds = [c for c in ev8["payload"]["conditions"] if c["type"] == "hard_stop"]
+        self.assertEqual(hard_conds[0]["stop_stage"], "hard_stop_immediate")
         ris.ack_event(event_id=ev8["event_id"], status="delivered", now=t0, state_dir=self.state_dir)
 
         # Within 120m cooldown at -8.8%: suppressed!
@@ -1587,19 +1591,19 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        # 1 emergency (000006) + 8 regular quota slots; low-risk surge 000001 dropped!
-        self.assertEqual(res["enqueued_count"], 9)
+        # Main-board -8.5% is inside the -6% hard stop, so 000002/000005 are emergency and free regular quota.
+        # 3 emergencies + 7 regulars (6 plunges and the +5% partial/surge) = 10. Nothing is past the cap of 8.
+        self.assertEqual(res["enqueued_count"], 10)
         claimed_codes: list[str] = []
-        for _ in range(9):
+        for _ in range(10):
             rc, ev = ris.claim_event(now=now, state_dir=self.state_dir)
             self.assertEqual(rc, 0)
             assert ev is not None
             claimed_codes.append(ev["payload"]["thscode"])
         self.assertEqual(
             claimed_codes,
-            ["000006.SZ", "000005.SZ", "000002.SZ", "000004.SZ", "000007.SZ", "000008.SZ", "000009.SZ", "000010.SZ", "000003.SZ"],
+            ["000005.SZ", "000006.SZ", "000002.SZ", "000004.SZ", "000007.SZ", "000008.SZ", "000009.SZ", "000010.SZ", "000003.SZ", "000001.SZ"],
         )
-        self.assertNotIn("000001.SZ", claimed_codes)
 
     def test_action_card_privacy_zero_leak_heartbeat_and_feishu_gate(self) -> None:
         """Hard Red-Light #6: action card fields stay strictly local_chat_only; heartbeat zero-leak; scan_privacy catches payload and rendered_card."""
@@ -1731,22 +1735,24 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(res["enqueued_count"], 2)
 
+        # -9% is already through the main-board -6% hard stop, so the position card is emergency and claims first.
         buf1 = io.StringIO()
         with redirect_stdout(buf1):
             rc1 = ris.main(["claim", "--now", now.isoformat(), "--state-dir", str(self.state_dir)])
         self.assertEqual(rc1, 0)
         ev1 = json.loads(buf1.getvalue())
-        self.assertEqual(ev1["event_type"], "portfolio_negative_alpha")
-        self.assertIn("组合负 Alpha 失血", ev1["rendered_card"])
+        self.assertEqual(ev1["event_type"], "position_defense")
+        self.assertIn("【持仓行动卡片】合成渲染测试 (000001.SZ)", ev1["rendered_card"])
+        self.assertNotIn("持仓防守位 None", ev1["rendered_card"])
+        self.assertIn("hard_stop_immediate", ev1["rendered_card"])
 
         buf2 = io.StringIO()
         with redirect_stdout(buf2):
             rc2 = ris.main(["claim", "--now", now.isoformat(), "--state-dir", str(self.state_dir)])
         self.assertEqual(rc2, 0)
         ev2 = json.loads(buf2.getvalue())
-        self.assertEqual(ev2["event_type"], "position_defense")
-        self.assertIn("【持仓行动卡片】合成渲染测试 (000001.SZ)", ev2["rendered_card"])
-        self.assertNotIn("持仓防守位 None", ev2["rendered_card"])
+        self.assertEqual(ev2["event_type"], "portfolio_negative_alpha")
+        self.assertIn("组合负 Alpha 失血", ev2["rendered_card"])
 
         # Non-position event (market_light_shift) MUST NOT have rendered_card attached
         sdir_mkt = self.root / "sentinel_mkt_no_card"
@@ -1838,8 +1844,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
     def test_p1_2_portfolio_negative_alpha_upgrade_and_position_defense_coexist_without_swallowing(self) -> None:
         """P1-2 regression: portfolio_negative_alpha severe upgrade & position_defense (emergency + regular) coexist in priority order."""
         _write_ma_cache(self.state_dir, self.trade_date, {
-            "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
-            "000002.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000002.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
         })
         held = _make_holdings([
             {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成暴跌", "quantity": 2000, "cost": 10.0, "price": 10.0},
@@ -1889,7 +1895,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         """P1-5 regression: clearing a position purges pos:<code> cooldowns, intraday peak PnL, and pending alerts so same-day re-entry is never swallowed."""
         ov_path = self.runtime_dir / "intraday_position_overrides.json"
         _write_ma_cache(self.state_dir, self.trade_date, {
-            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 6.0, "track": "active", "prev_close_for_ex_div": 10.0},
             "000002.SZ": {"ma10": 10.0, "ma20": 9.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
         })
         held = _make_holdings([
@@ -2176,23 +2182,24 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        # Same event count as before: no new quota-consuming event types introduced
+        # Same event count as before: no new quota-consuming event types introduced.
+        # Hard stop makes the position card emergency, so it claims ahead of portfolio alpha.
         self.assertEqual(res["enqueued_count"], 2)
 
         rc1, ev1 = ris.claim_event(now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=lc_path)
         self.assertEqual(rc1, 0)
-        self.assertEqual(ev1["event_type"], "portfolio_negative_alpha")
-        self.assertNotIn("lifecycle_overlay", ev1)
+        self.assertEqual(ev1["event_type"], "position_defense")
+        ov = ev1["lifecycle_overlay"]
+        self.assertEqual(ov["contract_status"], "open_below_invalidation")
+        self.assertTrue(ov["cooldown_hit"])
+        self.assertIn("已破契约失效位", ev1["rendered_card"])
+        self.assertIn("全轨道默认禁做日内倒 T", ev1["rendered_card"])
+        self.assertIn("冷静期提示：现价高于上次退出价 8.8", ev1["rendered_card"])
 
         rc2, ev2 = ris.claim_event(now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=lc_path)
         self.assertEqual(rc2, 0)
-        self.assertEqual(ev2["event_type"], "position_defense")
-        ov = ev2["lifecycle_overlay"]
-        self.assertEqual(ov["contract_status"], "open_below_invalidation")
-        self.assertTrue(ov["cooldown_hit"])
-        self.assertIn("已破契约失效位", ev2["rendered_card"])
-        self.assertIn("全轨道默认禁做日内倒 T", ev2["rendered_card"])
-        self.assertIn("冷静期提示：现价高于上次退出价 8.8", ev2["rendered_card"])
+        self.assertEqual(ev2["event_type"], "portfolio_negative_alpha")
+        self.assertNotIn("lifecycle_overlay", ev2)
 
         # cur <= exit_price MUST NOT emit cooldown_hit hint
         below_ov = rtl.load_lifecycle_overlay(
@@ -2204,9 +2211,9 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         corrupt_lc = self.root / "corrupt_lifecycle.jsonl"
         corrupt_lc.write_text("{not valid json\n", encoding="utf-8")
         card_corrupt = ris.render_position_action_card(
-            ev2,
+            ev1,
             lifecycle_overlay=ris._load_position_lifecycle_overlay(
-                ev2, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=corrupt_lc,
+                ev1, state_dir=self.state_dir, runtime_dir=self.runtime_dir, lifecycle_path=corrupt_lc,
             ),
         )
         self.assertIn("全轨道默认禁做日内倒 T", card_corrupt)
