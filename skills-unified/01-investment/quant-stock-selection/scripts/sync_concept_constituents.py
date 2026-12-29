@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import sys
@@ -32,6 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _duckdb_lock import run_hithink_cmd
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 CODE_PATTERN = re.compile(r"^[0-9]{6}\.(TI|SH|SZ|BJ)$")
 DEFAULT_CACHE_DIR = (
     Path.home() / "Library" / "Caches" / "INVESTRAG" / "quant-stock-selection" / "sector-universe"
@@ -40,26 +42,33 @@ DEFAULT_BOARDS_URL = "http://127.0.0.1:18975/api/boards?kind=concept"
 BOARDS_TIMEOUT_SEC = 5.0
 CATALOG_NAME = "catalog_cn_concept.json"
 
-# Exact catalog names. Missing names are ignored; codes are never invented.
+# Exact catalog names verified against real catalog_cn_concept.json. Missing names emit warnings.
 CORE_CONCEPT_NAMES: tuple[str, ...] = (
     "网络安全",
     "数据安全",
     "信创",
-    "后量子密码",
     "量子科技",
     "商业航天",
     "卫星导航",
     "人形机器人",
     "创新药",
     "算力租赁",
-    "CPO",
-    "共封装光学",
-    "半导体",
+    "东数西算(算力)",
+    "共封装光学(CPO)",
+    "芯片概念",
+    "第三代半导体",
+    "存储芯片",
+    "先进封装",
+    "光刻机",
+    "光刻胶",
     "低空经济",
     "固态电池",
+    "人工智能",
+    "AI智能体",
+    "DeepSeek概念",
 )
 
-# Keep in sync with SECTOR_SURGE_NOISE_SUBSTRINGS in runtime_intraday_sentinel.py.
+# Keep in sync with SECTOR_SURGE_NOISE_SUBSTRINGS (sentinel) and CONCEPT_NOISE_SUBSTRINGS (radar).
 NOISE_NAME_SUBSTRINGS: tuple[str, ...] = (
     "同花顺",
     "融资融券",
@@ -93,6 +102,39 @@ NOISE_NAME_SUBSTRINGS: tuple[str, ...] = (
     "创业板指",
     "科创50",
     "北证50",
+    "国企改革",
+    "央企",
+    "专精特新",
+    "中字头",
+    "一带一路",
+    "西部大开发",
+    "粤港澳",
+    "大湾区",
+    "长三角",
+    "京津冀",
+    "雄安",
+    "自贸区",
+    "人民币贬值",
+    "预增",
+    "预亏",
+    "季报",
+    "中报",
+    "年报",
+    "高股息",
+    "摘帽",
+    "举牌",
+    "壳资源",
+    "创投",
+    "参股",
+    "超跌",
+    "破发",
+    "回购",
+    "股权激励",
+    "员工持股",
+    "机构重仓",
+    "基金重仓",
+    "社保重仓",
+    "QFII",
 )
 
 
@@ -101,14 +143,14 @@ def _default_now() -> dt.datetime:
 
 
 def _default_cmd_runner(*args: str) -> dict[str, Any]:
-    return run_hithink_cmd(*args)
+    return run_hithink_cmd(*args, require_env_file=True)
 
 
 def _default_boards_fetcher(url: str, timeout: float) -> Any:
-    scheme = urllib.parse.urlparse(url).scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(f"unsupported boards url scheme: {url!r}")
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.scheme.lower() not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
+        raise ValueError(f"boards url must use loopback http(s): {url!r}")
+    request = urllib.request.Request(url.strip(), headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         raw = response.read()
     return json.loads(raw.decode("utf-8"))
@@ -140,11 +182,15 @@ def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
         raise
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
+def _read_json_any(path: Path) -> Any:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeError, TypeError):
         return None
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    value = _read_json_any(path)
     return value if isinstance(value, dict) else None
 
 
@@ -226,13 +272,17 @@ def _catalog_name_index(payload: dict[str, Any] | None) -> dict[str, str]:
     return found
 
 
-def _core_codes(catalog: dict[str, Any] | None) -> list[str]:
+def _core_codes(catalog: dict[str, Any] | None, warnings: list[str] | None = None) -> list[str]:
     index = _catalog_name_index(catalog)
     codes: list[str] = []
     seen: set[str] = set()
     for name in CORE_CONCEPT_NAMES:
         code = index.get(name)
-        if code and code not in seen and not _is_noise_name(name):
+        if not code:
+            if warnings is not None:
+                warnings.append(f"core_concept_not_in_catalog:{name}")
+            continue
+        if code not in seen and not _is_noise_name(name):
             seen.add(code)
             codes.append(code)
     return codes
@@ -366,7 +416,7 @@ def sync_concept_constituents(
         board_codes: list[str] = []
         boards_payload: Any = None
         if boards_json is not None:
-            boards_payload = _read_json(boards_json)
+            boards_payload = _read_json_any(boards_json)
             if boards_payload is None:
                 warnings.append(f"boards_json_unreadable:{boards_json.name}")
             else:
@@ -380,11 +430,11 @@ def sync_concept_constituents(
                 board_codes = []
         selected = list(board_codes)
         seen = set(selected)
-        for code in _core_codes(catalog):
+        for code in _core_codes(catalog, warnings):
             if code not in seen:
                 selected.append(code)
                 seen.add(code)
-        if not board_codes and boards_json is None and codes is None and any(
+        if selected and not board_codes and boards_json is None and codes is None and any(
             item == "boards_unavailable" for item in warnings
         ):
             warnings.append("degraded_to_core_whitelist")
@@ -395,36 +445,44 @@ def sync_concept_constituents(
     fetched_count = 0
     skipped_fresh_count = 0
     failed: list[str] = []
+    to_fetch: list[str] = []
     for code in selected:
         path = cache_dir / f"constituents_{code.replace('.', '_')}.json"
         cached = None if refresh else _fresh_payload(path, ttl_days, today)
         if cached is not None and str(cached.get("index_code") or "").strip().upper() == code:
             skipped_fresh_count += 1
-            warnings.append(f"skip_fresh:{code}")
             continue
-        if dry_run:
-            warnings.append(f"dry_run_plan:{code}")
-            continue
-        try:
-            result = runner("index", "constituents", "--thscode", code)
-            items = _items_of(result)
-            if items is None:
-                raise RuntimeError(f"index constituents {code} returned invalid items")
-            payload = {
-                "schema_version": 1,
-                "kind": "constituents",
-                "index_code": code,
-                "source": "hithink-finance index.constituents",
-                "fetched_at": now.isoformat(timespec="seconds"),
-                "items": _normalize_constituents(items),
-            }
-            _write_json_atomic(path, payload)
-            fetched_count += 1
-        except Exception as exc:
-            failed.append(code)
-            warnings.append(f"constituents_failed:{code}:{type(exc).__name__}")
-        if sleep_sec > 0:
-            sleeper(sleep_sec)
+        to_fetch.append(code)
+
+    planned_codes = list(to_fetch) if dry_run else []
+    if not dry_run:
+        for idx, code in enumerate(to_fetch):
+            path = cache_dir / f"constituents_{code.replace('.', '_')}.json"
+            try:
+                result = runner("index", "constituents", "--thscode", code)
+                items = _items_of(result)
+                if items is None:
+                    raise RuntimeError(f"index constituents {code} returned invalid items")
+                normalized = _normalize_constituents(items)
+                if not normalized:
+                    failed.append(code)
+                    warnings.append(f"empty_constituents:{code}")
+                else:
+                    payload = {
+                        "schema_version": 1,
+                        "kind": "constituents",
+                        "index_code": code,
+                        "source": "hithink-finance index.constituents",
+                        "fetched_at": now.isoformat(timespec="seconds"),
+                        "items": normalized,
+                    }
+                    _write_json_atomic(path, payload)
+                    fetched_count += 1
+            except Exception as exc:
+                failed.append(code)
+                warnings.append(f"constituents_failed:{code}:{type(exc).__name__}")
+            if sleep_sec > 0 and idx + 1 < len(to_fetch):
+                sleeper(sleep_sec)
 
     summary = {
         "selected_count": len(selected),
@@ -432,6 +490,7 @@ def sync_concept_constituents(
         "skipped_fresh_count": skipped_fresh_count,
         "failed_count": len(failed),
         "failed": failed,
+        "planned_codes": planned_codes,
         "warnings": warnings,
         "catalog_refreshed": catalog_refreshed,
         "cache_dir": str(cache_dir),
@@ -461,8 +520,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sleep-sec", type=float, default=0.2)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    if args.top_n < 0 or args.ttl_days < 0 or args.catalog_ttl_days < 0 or args.sleep_sec < 0:
-        print("ttl, top-n and sleep-sec must be non-negative", file=sys.stderr)
+    if (
+        args.top_n < 0
+        or args.ttl_days < 0
+        or args.catalog_ttl_days < 0
+        or not math.isfinite(args.sleep_sec)
+        or args.sleep_sec < 0
+    ):
+        print("ttl, top-n and sleep-sec must be non-negative finite numbers", file=sys.stderr)
         return 2
     try:
         codes = _parse_codes(args.codes) if args.codes is not None else None

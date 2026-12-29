@@ -620,6 +620,41 @@ class CounterTrendRadarTests(unittest.TestCase):
         self.assertEqual(_codes(disabled, "信创"), [])
         self.assertIn("000001.SZ", _codes(disabled, "商业航天"))
 
+    def test_large_or_noise_concept_bucket_filtered_in_radar_cache_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "大行业"}],
+            }), encoding="utf-8")
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [
+                    {"thscode": "885010.TI", "name": "超级概念"},
+                    {"thscode": "885011.TI", "name": "国企改革"},
+                    {"thscode": "885012.TI", "name": "人工智能"},
+                ],
+            }), encoding="utf-8")
+            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 252)]
+            (cache / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": big_items,
+            }), encoding="utf-8")
+            (cache / "constituents_885010_TI.json").write_text(json.dumps({
+                "index_code": "885010.TI",
+                "items": big_items,
+            }), encoding="utf-8")
+            (cache / "constituents_885011_TI.json").write_text(json.dumps({
+                "index_code": "885011.TI",
+                "items": [{"code": "000001.SZ", "name": "合成1"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885012_TI.json").write_text(json.dumps({
+                "index_code": "885012.TI",
+                "items": [{"code": "000001.SZ", "name": "合成1"}],
+            }), encoding="utf-8")
+            mapped = radar._load_sector_cache(cache)
+            merged = radar._merge_code_themes(mapped, {"000001.SZ": ["国企改革"]})
+        self.assertEqual(mapped["000001.SZ"], ["大行业", "人工智能"])
+        self.assertEqual(merged["000001.SZ"], ["大行业", "人工智能", "国企改革"])
+
 
 if __name__ == "__main__":
     unittest.main()

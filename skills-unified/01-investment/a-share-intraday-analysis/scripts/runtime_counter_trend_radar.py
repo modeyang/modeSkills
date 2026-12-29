@@ -13,6 +13,7 @@ import email.utils
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -39,6 +40,90 @@ TODAY_LIMIT_UP_MIN = 3
 MIN_INDEPENDENT_SOURCES = 2
 CATALYST_WINDOW_HOURS = 48
 MAX_FINAGENT_ROWS = 5000
+MAX_CONCEPT_CONSTITUENTS = 250
+
+# Keep in sync with sync_concept_constituents.py and runtime_intraday_sentinel.py.
+CONCEPT_NOISE_SUBSTRINGS: tuple[str, ...] = (
+    "同花顺",
+    "融资融券",
+    "沪股通",
+    "深股通",
+    "转融券",
+    "富时罗素",
+    "标普道琼斯",
+    "MSCI",
+    "央视",
+    "证金",
+    "百元股",
+    "微盘股",
+    "高价股",
+    "低价股",
+    "破净",
+    "亏损股",
+    "绩优",
+    "ST",
+    "新股",
+    "次新股",
+    "昨日涨停",
+    "昨日连板",
+    "股权转让",
+    "高送转",
+    "沪深300",
+    "中证500",
+    "中证1000",
+    "中证2000",
+    "上证50",
+    "创业板指",
+    "科创50",
+    "北证50",
+    "国企改革",
+    "央企",
+    "专精特新",
+    "中字头",
+    "一带一路",
+    "西部大开发",
+    "粤港澳",
+    "大湾区",
+    "长三角",
+    "京津冀",
+    "雄安",
+    "自贸区",
+    "人民币贬值",
+    "预增",
+    "预亏",
+    "季报",
+    "中报",
+    "年报",
+    "高股息",
+    "摘帽",
+    "举牌",
+    "壳资源",
+    "创投",
+    "参股",
+    "超跌",
+    "破发",
+    "回购",
+    "股权激励",
+    "员工持股",
+    "机构重仓",
+    "基金重仓",
+    "社保重仓",
+    "QFII",
+)
+
+
+def _is_noise_concept_name(name: str) -> bool:
+    text = str(name or "").strip()
+    if not text:
+        return True
+    folded = text.casefold()
+    for needle in CONCEPT_NOISE_SUBSTRINGS:
+        if needle.isascii() and needle.isalpha():
+            if re.search(rf"(?<![A-Za-z]){re.escape(needle)}(?![A-Za-z])", text, re.IGNORECASE):
+                return True
+        elif needle.casefold() in folded:
+            return True
+    return False
 
 FILTER_NOTE = (
     "跳过 90 行业 MA20 滞后门禁。筛选落地须剔除封死一字板与低流动性标的，再选可买入中军与 20cm 弹性票。"
@@ -761,6 +846,8 @@ def _load_sector_cache(cache_dir: Path | None) -> dict[str, list[str]]:
             continue
         items = payload.get("items")
         if not isinstance(items, list):
+            continue
+        if concept and (_is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
             continue
         for item in items:
             if not isinstance(item, dict):

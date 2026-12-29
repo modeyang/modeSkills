@@ -29,8 +29,10 @@ from _duckdb_lock import (
     resolve_duckdb_lock_path,
     run_hithink_cmd,
 )
+from sync_concept_constituents import _is_noise_name as _is_noise_concept_name
 
 STRATEGY_ID = "right-side-bull-alignment-v1"
+MAX_CONCEPT_CONSTITUENTS = 250
 STRATEGY_VERSION = "1.0.0"
 MIN_BARS = 40
 ABOVE_MA20_WINDOW = 10
@@ -641,6 +643,8 @@ def _scan_sector_cache(cache_dir: Path) -> tuple[dict[str, str], dict[str, dict[
         items = payload.get("items")
         if not isinstance(items, list):
             continue
+        if concept and (_is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
+            concept = None
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -733,6 +737,14 @@ def _merge_sector_slot(base: dict[str, Any] | None, overlay: dict[str, Any]) -> 
     }
 
 
+def _unwrap_sector_map(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    if isinstance(raw.get("codes"), dict):
+        return raw["codes"]
+    return raw
+
+
 def _load_sector_meta(
     cache_dir: Path,
     explicit: dict[str, Any] | None = None,
@@ -752,13 +764,15 @@ def _load_sector_meta(
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, UnicodeError):
             raw = None
-        if isinstance(raw, dict):
-            for code, meta in raw.items():
+        entries = _unwrap_sector_map(raw)
+        if entries is not None:
+            for code, meta in entries.items():
                 if isinstance(code, str) and isinstance(meta, dict):
                     key = code.strip().upper()
                     merged[key] = _merge_sector_slot(merged.get(key), meta)
-    if explicit:
-        for code, meta in explicit.items():
+    explicit_entries = _unwrap_sector_map(explicit)
+    if explicit_entries is not None:
+        for code, meta in explicit_entries.items():
             if isinstance(code, str) and isinstance(meta, dict):
                 key = code.strip().upper()
                 merged[key] = _merge_sector_slot(merged.get(key), meta)

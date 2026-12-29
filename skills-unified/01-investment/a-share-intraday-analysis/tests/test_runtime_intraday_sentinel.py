@@ -124,11 +124,18 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.state_dir = self.runtime_dir / "sentinel"
         self.trade_date = "2026-12-25"
         _seed_calendar(self.runtime_dir, ["2026-12-23", "2026-12-24", "2026-12-25"])
-        # Keep the suite offline even when :18975 is serving live concept rotation.
+        # Keep the suite offline without injecting false degraded errors into legacy tests.
+        self._orig_eval_surge = ris._evaluate_sector_surge_events
+
+        def _offline_surge_guard(**kwargs: Any) -> tuple[list[dict[str, Any]], int, int]:
+            if kwargs.get("concept_rotation_fetcher") is None:
+                return [], 0, 0
+            return self._orig_eval_surge(**kwargs)
+
         self._surge_block = mock.patch.object(
             ris,
-            "_fetch_concept_rotation_summary",
-            side_effect=OSError("sector surge offline in unit tests"),
+            "_evaluate_sector_surge_events",
+            side_effect=_offline_surge_guard,
         )
         self._surge_block.start()
 
@@ -714,6 +721,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                     quote_fetcher=_must_not_call,
                     heatmap_fetcher=_must_not_call,
                     hithink_breadth_fetcher=_must_not_call,
+                    concept_rotation_fetcher=_must_not_call,
                 )
                 self.assertEqual(code, 1)
                 self.assertEqual(res["enqueued_count"], 0)
@@ -2483,6 +2491,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "stale": False,
             "collection_error": None,
             "collection_state": "ready",
+            "universe": "ths_concept",
             "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"},
             "summary": {"strengthening": rows},
         }
@@ -2496,6 +2505,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         *,
         state_dir: Path | None = None,
         finagent_db: Path | None = None,
+        skip_finagent: bool = True,
         skip_sector_surge: bool = False,
         **extra: Any,
     ) -> tuple[int, dict[str, Any], list[tuple[str, float]]]:
@@ -2513,7 +2523,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=finagent_db,
             skip_positions=True,
             skip_market_light=True,
-            skip_finagent=True,
+            skip_finagent=skip_finagent,
             skip_sector_surge=skip_sector_surge,
             concept_rotation_fetcher=None if skip_sector_surge else _fetch,
             **extra,
@@ -2522,25 +2532,19 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
 
     def test_sector_mainline_surge_gates_quota_cooldown_and_finagent_count(self) -> None:
         self.assertEqual(ris.EVENT_TYPE_PRIORITY["sector_mainline_surge"], 4)
+        self.assertEqual(ris.SECTOR_SURGE_DAILY_CAP, 2)
+        self.assertEqual(ris.SECTOR_SURGE_TOP_N, 1)
+        self.assertFalse(hasattr(ris, "_catalyst_sample_note"))
         self.assertNotIn("sector_mainline_surge", ris.POSITION_QUOTA_EVENT_TYPES)
-        self.assertFalse(ris._is_sector_surge_noise("网络安全"))
-        self.assertFalse(ris._is_sector_surge_noise("数据安全"))
-        self.assertFalse(ris._is_sector_surge_noise("稀土永磁"))
-        self.assertFalse(ris._is_sector_surge_noise("后量子密码"))
-        self.assertFalse(ris._is_sector_surge_noise("Starlink"))
-        self.assertFalse(ris._is_sector_surge_noise("EAST"))
-        self.assertFalse(ris._is_sector_surge_noise("商业航天"))
-        self.assertFalse(ris._is_sector_surge_noise("固态电池"))
-        self.assertFalse(ris._is_sector_surge_noise("人形机器人"))
-        self.assertTrue(ris._is_sector_surge_noise("ST板块"))
-        self.assertTrue(ris._is_sector_surge_noise("*ST概念"))
-        self.assertTrue(ris._is_sector_surge_noise("融资融券"))
-        self.assertTrue(ris._is_sector_surge_noise("半导体"))
-        self.assertTrue(ris._is_sector_surge_noise("概念"))
+        for allowed in ("网络安全", "数据安全", "稀土永磁", "后量子密码", "Starlink", "EAST", "商业航天", "固态电池", "人形机器人", "人工智能", "军工", "芯片概念", "共封装光学(CPO)", "DeepSeek概念"):
+            self.assertFalse(ris._is_sector_surge_noise(allowed), allowed)
+        for blocked in ("ST板块", "*ST概念", "融资融券", "国企改革", "QFII重仓", "概念"):
+            self.assertTrue(ris._is_sector_surge_noise(blocked), blocked)
         source = inspect.getsource(ris._open_readonly_sqlite)
         self.assertIn('uri = f"file:{encoded}?mode=ro"', source)
         self.assertNotIn("immutable=", source.split("uri =", 1)[1])
 
+        # Default now=10:00 (30e8 threshold); verify afternoon 13:15 uses 100e8.
         now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=SH)
         positive_dir = self.root / "surge_positive"
         code, res, calls = self._run_surge(now, self._surge_payload(now, [self._surge_row()]), state_dir=positive_dir)
@@ -2551,6 +2555,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         state = ris._load_state_unlocked(positive_dir, self.trade_date)
         self.assertEqual(state["cooldowns"], {})
         self.assertEqual(state["daily_quota_used"], 0)
+        self.assertEqual(state["sector_surge_quota_used"], 0)
         _, ev = ris.claim_event(now=now, state_dir=positive_dir)
         assert ev is not None
         self.assertEqual(ev["event_type"], "sector_mainline_surge")
@@ -2561,26 +2566,73 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(ev["cooldown_sec"], 10800)
         self.assertEqual(ev["cooldown_key"], "sector_surge:885343.TI")
         self.assertEqual(ev["payload"]["amount_yi"], 270.24)
+        self.assertEqual(ev["payload"]["min_amount_threshold_yi"], 30.0)
         self.assertIsNone(ev["payload"]["finagent_catalyst_count"])
-        self.assertEqual(ev["payload"]["catalyst_sample_note"], "")
+        self.assertNotIn("catalyst_sample_note", ev["payload"])
         self.assertEqual(ev["payload"]["window_minutes"], 15)
-        ris.ack_event(event_id=ev["event_id"], status="delivered", now=now, state_dir=positive_dir)
+        ack1 = ris.ack_event(event_id=ev["event_id"], status="delivered", now=now, state_dir=positive_dir)
+        self.assertEqual(ack1[1]["sector_surge_quota_used"], 1)
         cooled = ris._load_state_unlocked(positive_dir, self.trade_date)
         self.assertIn("sector_surge:885343.TI", cooled["cooldowns"])
         self.assertEqual(cooled["daily_quota_used"], 1)
         self.assertEqual(cooled["position_quota_used"], 0)
+        self.assertEqual(cooled["sector_surge_quota_used"], 1)
 
-        later = now + dt.timedelta(minutes=40)
-        both = self._surge_payload(later, [
+        # Duplicate pending check and cooldown expiry recovery.
+        dup_now = now + dt.timedelta(minutes=40)
+        both = self._surge_payload(dup_now, [
             self._surge_row(),
-            self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0),
+            self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0, rel=1.1),
         ], snapshot_id="snap-later")
-        code_cd, res_cd, _ = self._run_surge(later, both, state_dir=positive_dir)
+        # Rank 1 is cooled down, so rank 2 is selected first by the filter? No, Top 1 picks 885343.TI which is cooled down.
+        code_same, res_same, _ = self._run_surge(dup_now, both, state_dir=positive_dir)
+        self.assertEqual(code_same, 1)
+        self.assertEqual(res_same["enqueued_count"], 0)
+        other_payload = self._surge_payload(dup_now, [
+            self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0, rel=1.3),
+        ], snapshot_id="snap-other")
+        code_cd, res_cd, _ = self._run_surge(dup_now, other_payload, state_dir=positive_dir)
         self.assertEqual(code_cd, 0)
         self.assertEqual(res_cd["enqueued_count"], 1)
-        _, ev_other = ris.claim_event(now=later, state_dir=positive_dir)
+        # Re-running while pending deduplicates.
+        _, res_pending, _ = self._run_surge(
+            dup_now + dt.timedelta(minutes=1),
+            self._surge_payload(dup_now + dt.timedelta(minutes=1), [
+                self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0, rel=1.3),
+            ], snapshot_id="snap-other-2"),
+            state_dir=positive_dir,
+        )
+        self.assertEqual(res_pending["enqueued_count"], 0)
+        _, ev_other = ris.claim_event(now=dup_now, state_dir=positive_dir)
         assert ev_other is not None
         self.assertEqual(ev_other["payload"]["code"], "885975.TI")
+        ack2 = ris.ack_event(event_id=ev_other["event_id"], status="delivered", now=dup_now, state_dir=positive_dir)
+        self.assertEqual(ack2[1]["sector_surge_quota_used"], 2)
+
+        # Independent daily cap SECTOR_SURGE_DAILY_CAP = 2 blocks 3rd distinct surge without touching position cap.
+        cap_now = dt.datetime(2026, 12, 25, 13, 20, tzinfo=SH)
+        code_cap, res_cap, _ = self._run_surge(
+            cap_now,
+            self._surge_payload(cap_now, [self._surge_row("885728.TI", "人工智能", amount=15_000_000_000.0)], snapshot_id="snap-cap3"),
+            state_dir=positive_dir,
+        )
+        self.assertEqual(code_cap, 1)
+        self.assertEqual(res_cap["enqueued_count"], 0)
+
+        # Cooldown expiry recovery (>180m later in a fresh cap state).
+        exp_dir = self.root / "surge_cd_expire"
+        self._run_surge(now, self._surge_payload(now, [self._surge_row()]), state_dir=exp_dir)
+        _, ev_e1 = ris.claim_event(now=now, state_dir=exp_dir)
+        assert ev_e1 is not None
+        ris.ack_event(event_id=ev_e1["event_id"], status="delivered", now=now, state_dir=exp_dir)
+        after_cd = now + dt.timedelta(minutes=195)
+        rc_exp, res_exp, _ = self._run_surge(
+            after_cd,
+            self._surge_payload(after_cd, [self._surge_row()], snapshot_id="snap-after-cd"),
+            state_dir=exp_dir,
+        )
+        self.assertEqual(rc_exp, 0)
+        self.assertEqual(res_exp["enqueued_count"], 1)
 
         failed_dir = self.root / "surge_failed_ack"
         fail_now = dt.datetime(2026, 12, 25, 10, 5, tzinfo=SH)
@@ -2598,6 +2650,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             state_dir=failed_dir,
         )
         self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["daily_quota_used"], 0)
+        self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["sector_surge_quota_used"], 0)
         self.assertEqual(ris._load_state_unlocked(failed_dir, self.trade_date)["cooldowns"], {})
         again, again_res, _ = self._run_surge(
             fail_now + dt.timedelta(minutes=3),
@@ -2607,7 +2660,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(again, 0)
         self.assertEqual(again_res["enqueued_count"], 1)
 
-        # Position regulars fill 6 slots; surge still takes a reserved non-position slot.
+        # Position regulars fill 6 slots; surge fills slots 7 and 8, then total cap 8 blocks.
         codes = [f"60000{i}.SH" for i in range(1, 7)]
         _write_ma_cache(self.state_dir, self.trade_date, {
             c: {"ma10": 15.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 12.0}
@@ -2639,20 +2692,45 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             assert claimed is not None
             self.assertEqual(claimed["event_type"], "position_defense")
             ris.ack_event(event_id=claimed["event_id"], status="delivered", now=quota_now, state_dir=self.state_dir)
+        # Old state file compatibility: missing sector_surge_quota_used defaults to 0.
+        st_path = ris.sentinel_state_path(self.trade_date, self.state_dir)
+        st_obj = json.loads(st_path.read_text(encoding="utf-8"))
+        st_obj.pop("sector_surge_quota_used", None)
+        st_path.write_text(json.dumps(st_obj), encoding="utf-8")
         surge_now = quota_now + dt.timedelta(minutes=10)
         s_code, s_res, _ = self._run_surge(
             surge_now,
-            self._surge_payload(surge_now, [self._surge_row()], snapshot_id="snap-quota"),
+            self._surge_payload(surge_now, [self._surge_row()], snapshot_id="snap-quota-7"),
             state_dir=self.state_dir,
         )
         self.assertEqual(s_code, 0)
         self.assertEqual(s_res["enqueued_count"], 1)
         _, surge_ev = ris.claim_event(now=surge_now, state_dir=self.state_dir)
         assert surge_ev is not None
-        self.assertEqual(surge_ev["event_type"], "sector_mainline_surge")
         ack = ris.ack_event(event_id=surge_ev["event_id"], status="delivered", now=surge_now, state_dir=self.state_dir)
         self.assertEqual(ack[1]["daily_quota_used"], 7)
         self.assertEqual(ack[1]["position_quota_used"], 6)
+        self.assertEqual(ack[1]["sector_surge_quota_used"], 1)
+        s2_code, _, _ = self._run_surge(
+            surge_now + dt.timedelta(minutes=1),
+            self._surge_payload(surge_now + dt.timedelta(minutes=1), [self._surge_row("885728.TI", "人工智能")], snapshot_id="snap-quota-8"),
+            state_dir=self.state_dir,
+        )
+        self.assertEqual(s2_code, 0)
+        _, surge_ev2 = ris.claim_event(now=surge_now + dt.timedelta(minutes=1), state_dir=self.state_dir)
+        assert surge_ev2 is not None
+        ack_full = ris.ack_event(event_id=surge_ev2["event_id"], status="delivered", now=surge_now + dt.timedelta(minutes=1), state_dir=self.state_dir)
+        self.assertEqual(ack_full[1]["daily_quota_used"], 8)
+        self.assertTrue(ris._regular_quota_blocked(
+            {"event_type": "catalyst_alert", "consumes_quota": True, "is_emergency": False},
+            quota_used=8, position_used=6, in_flight_total=0, in_flight_position=0,
+        ))
+        # Surge cap never eats position budget when positions still have room.
+        self.assertFalse(ris._regular_quota_blocked(
+            {"event_type": "position_defense", "consumes_quota": True, "is_emergency": False},
+            quota_used=2, position_used=0, in_flight_total=0, in_flight_position=0,
+            sector_surge_used=2, in_flight_sector_surge=0,
+        ))
 
         early = dt.datetime(2026, 12, 25, 9, 40, tzinfo=SH)
         avoid = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
@@ -2665,27 +2743,77 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertEqual(seen, [], label)
             self.assertEqual(_res["enqueued_count"], 0, label)
 
+        # Time-tiered amount thresholds: 09:50=30yi, 10:40=60yi, 13:15=100yi.
+        for label, stamp, ok_amt, bad_amt, expected_yi in (
+            ("early_tier", dt.datetime(2026, 12, 25, 9, 50, tzinfo=SH), 3_000_000_000.0, 2_990_000_000.0, 30.0),
+            ("mid_tier", dt.datetime(2026, 12, 25, 10, 40, tzinfo=SH), 6_000_000_000.0, 5_990_000_000.0, 60.0),
+            ("pm_tier", dt.datetime(2026, 12, 25, 13, 15, tzinfo=SH), 10_000_000_000.0, 9_990_000_000.0, 100.0),
+        ):
+            bad_code, _, _ = self._run_surge(stamp, self._surge_payload(stamp, [self._surge_row(amount=bad_amt)]), state_dir=self.root / f"{label}_bad")
+            self.assertEqual(bad_code, 1, label)
+            ok_dir = self.root / f"{label}_ok"
+            ok_code, _, _ = self._run_surge(stamp, self._surge_payload(stamp, [self._surge_row(amount=ok_amt)]), state_dir=ok_dir)
+            self.assertEqual(ok_code, 0, label)
+            _, ok_ev = ris.claim_event(now=stamp, state_dir=ok_dir)
+            assert ok_ev is not None
+            self.assertEqual(ok_ev["payload"]["min_amount_threshold_yi"], expected_yi, label)
+
+        # Full-matrix filtering picks rank #4 over weak top 3, falls back to rows, and ranks deterministically.
+        rank4_dir = self.root / "surge_rank4"
+        rank4_payload = {
+            **self._surge_payload(now, []),
+            "rows": [
+                self._surge_row("885001.TI", "噪声一", abs_ret=0.1),
+                self._surge_row("885002.TI", "噪声二", rel=0.1),
+                self._surge_row("885003.TI", "噪声三", daily=0.1),
+                self._surge_row("885728.ti", "人工智能", rel=1.4, abs_ret=1.9, amount=12_000_000_000.0),
+                self._surge_row("885700.TI", "军工", rel=1.6, abs_ret=1.7, amount=11_000_000_000.0),
+            ],
+        }
+        r4_code, r4_res, _ = self._run_surge(now, rank4_payload, state_dir=rank4_dir)
+        self.assertEqual(r4_code, 0)
+        self.assertEqual(r4_res["enqueued_count"], 1)
+        _, r4_ev = ris.claim_event(now=now, state_dir=rank4_dir)
+        assert r4_ev is not None
+        self.assertEqual(r4_ev["payload"]["code"], "885700.TI")
+        self.assertLess(
+            ris._event_priority_key({"event_type": "sector_mainline_surge", "is_emergency": False, "payload": {"relative_strength_pct": 1.6, "absolute_return_pct": 1.7, "amount_yuan": 1e10, "code": "885700.TI"}}),
+            ris._event_priority_key({"event_type": "sector_mainline_surge", "is_emergency": False, "payload": {"relative_strength_pct": 1.4, "absolute_return_pct": 1.9, "amount_yuan": 2e10, "code": "885728.TI"}}),
+        )
+
+        # Provisional/unconfirmed waits quietly (degraded=0); real faults degrade (degraded>=1).
+        for label, payload in (
+            ("provisional", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": True, "status": "confirmed"})),
+            ("unconfirmed", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "partial"})),
+        ):
+            w_code, w_res, _ = self._run_surge(now, payload, state_dir=self.root / f"surge_wait_{label}")
+            self.assertEqual(w_code, 1, label)
+            self.assertEqual(w_res["stats"]["degraded"], 0, label)
+
         negatives: list[tuple[str, dict[str, Any]]] = [
             ("stale", self._surge_payload(now, [self._surge_row()], stale=True)),
             ("state", self._surge_payload(now, [self._surge_row()], collection_state="partial")),
             ("error", self._surge_payload(now, [self._surge_row()], collection_error="upstream")),
-            ("provisional", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": True, "status": "confirmed"})),
-            ("unconfirmed", self._surge_payload(now, [self._surge_row()], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "partial"})),
+            ("error_cat", self._surge_payload(now, [self._surge_row()], error_category="timeout")),
+            ("http_500", self._surge_payload(now, [self._surge_row()], http_status=500)),
+            ("http_bool", self._surge_payload(now, [self._surge_row()], http_status=True)),
+            ("wrong_universe", self._surge_payload(now, [self._surge_row()], universe="ths_industry")),
             ("minutes", self._surge_payload(now, [self._surge_row()], window={"minutes": 5, "elapsed_minutes": 5.0, "provisional": False, "status": "confirmed"})),
             ("minutes_bool", self._surge_payload(now, [self._surge_row()], window={"minutes": True, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"})),
             ("aged", self._surge_payload(now, [self._surge_row()], snapshot_time=(now - dt.timedelta(seconds=361)).isoformat())),
+            ("cross_day", self._surge_payload(now, [self._surge_row()], snapshot_time=(now - dt.timedelta(days=1)).isoformat())),
             ("future_skew", self._surge_payload(now, [self._surge_row()], snapshot_time=(now + dt.timedelta(seconds=61)).isoformat())),
-            ("amount", self._surge_payload(now, [self._surge_row(amount=9_999_999_999.0)])),
             ("noise", self._surge_payload(now, [self._surge_row(name="融资融券")])),
             ("abs", self._surge_payload(now, [self._surge_row(abs_ret=1.49)])),
             ("rel", self._surge_payload(now, [self._surge_row(rel=0.99)])),
             ("daily", self._surge_payload(now, [self._surge_row(daily=1.99)])),
-            ("rank4", self._surge_payload(now, [
-                self._surge_row("885001.TI", "噪声一", abs_ret=0.1),
-                self._surge_row("885002.TI", "噪声二", rel=0.1),
-                self._surge_row("885003.TI", "噪声三", daily=0.1),
-                self._surge_row("885004.TI", "应被截断"),
-            ])),
+            ("nan_amt", self._surge_payload(now, [self._surge_row(amount=float("nan"))])),
+            ("inf_rel", self._surge_payload(now, [self._surge_row(rel=float("inf"))])),
+            ("bool_daily", self._surge_payload(now, [self._surge_row(daily=True)])),
+            ("non_str_code", self._surge_payload(now, [{**self._surge_row(), "code": 885343}])),
+            ("wrong_status", self._surge_payload(now, [self._surge_row(status="weakening")])),
+            ("missing_reason", self._surge_payload(now, [{**self._surge_row(), "missing_reason": "gap"}])),
+            ("rs_missing_reason", self._surge_payload(now, [{**self._surge_row(), "relative_strength_missing_reason": "gap"}])),
         ]
         for label, payload in negatives:
             neg_dir = self.root / f"surge_neg_{label}"
@@ -2693,20 +2821,37 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertEqual(neg_calls and 1, 1, label)
             self.assertEqual(neg_res["enqueued_count"], 0, label)
             self.assertEqual(neg_code, 1, label)
-            if label in {"stale", "state", "error", "provisional", "unconfirmed", "minutes", "minutes_bool", "aged", "future_skew"}:
+            if label in {"stale", "state", "error", "error_cat", "http_500", "http_bool", "wrong_universe", "minutes", "minutes_bool", "aged", "cross_day", "future_skew"}:
                 self.assertGreaterEqual(neg_res["stats"]["degraded"], 1, label)
 
+        # Budget exhausted yields degraded=1.
+        _evs, _err, deg_budget = self._orig_eval_surge(
+            trade_date=self.trade_date,
+            now=now,
+            deadline=time.monotonic() - 1.0,
+            in_avoidance=False,
+            sector_heatmap_url=None,
+            concept_rotation_fetcher=lambda *_a: (_ for _ in ()).throw(AssertionError("should not fetch")),
+            finagent_db=None,
+        )
+        self.assertEqual(deg_budget, 1)
+
+        # Event 3 runs before Event 4, and skip_finagent=True never queries finagent_db.
+        order: list[str] = []
+        orig_ev3 = ris._evaluate_finagent_events
+        orig_ev4 = ris._evaluate_sector_surge_events
         fa_db = self.root / "surge_finagent.db"
-        conn = _create_finagent_db(fa_db, wal_mode=False)
+        conn = _create_finagent_db(fa_db, wal_mode=True)
         conn.execute(
             "CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT)"
         )
         created = (now - dt.timedelta(hours=2)).isoformat()
+        rfc_ts = dt.datetime(2026, 12, 25, 0, 30, tzinfo=dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
         old = (now - dt.timedelta(hours=30)).isoformat()
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'a', 'author_a', '甲', ?, ?, ?)",
-            (created, created, json.dumps({"text": "稀土永磁订单"})),
+            (created, created, json.dumps({"text": "稀土永磁与CPO订单"})),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
@@ -2715,37 +2860,62 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         conn.execute(
             "INSERT INTO normalized_posts(raw_event_id, canonical_text) VALUES (2, ?)",
-            ("稀土永磁独立观点",),
+            ("DeepSeek独立观点",),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
-            "VALUES ('x', 'c', 'author_a', '甲', ?, ?, ?)",
-            (created, created, json.dumps({"text": "稀土永磁重复"})),
+            "VALUES ('x', 'c', '', '', ?, ?, ?)",
+            (rfc_ts, created, json.dumps({"text": "CPO RFC2822 匿名作者"})),
+        )
+        # Missing created_at falls back to fetched_at; uncommitted-to-main-file WAL visibility check!
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'd', 'author_wal', '丙', NULL, ?, ?)",
+            (created, json.dumps({"text": "算力租赁 催化"})),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
-            "VALUES ('x', 'd', 'author_old', '旧', ?, ?, ?)",
-            (old, old, json.dumps({"text": "稀土永磁过期"})),
+            "VALUES ('x', 'e', 'author_old', '旧', ?, ?, ?)",
+            (old, old, json.dumps({"text": "CPO 过期"})),
         )
         conn.commit()
-        conn.close()
-        fa_db.chmod(0o444)
-        counted = ris._finagent_concept_author_count(fa_db, "稀土永磁", now, 1.0)
-        self.assertEqual(counted, 2)
-        fa_dir = self.root / "surge_fa"
-        fa_code, _fa_res, _ = self._run_surge(
-            now,
-            self._surge_payload(now, [self._surge_row()], snapshot_id="snap-fa"),
-            state_dir=fa_dir,
-            finagent_db=fa_db,
-        )
-        self.assertEqual(fa_code, 0)
-        _, fa_ev = ris.claim_event(now=now, state_dir=fa_dir)
-        assert fa_ev is not None
-        self.assertEqual(fa_ev["payload"]["finagent_catalyst_count"], 2)
-        self.assertEqual(fa_ev["payload"]["catalyst_sample_note"], "~1")
-        missing = ris._finagent_concept_author_count(self.root / "missing.db", "稀土永磁", now, 1.0)
-        self.assertIsNone(missing)
+        # Keep WAL writer open without checkpointing to verify live WAL read-only visibility.
+        try:
+            self.assertEqual(ris._concept_search_terms("共封装光学(CPO)"), ["共封装光学", "CPO"])
+            self.assertEqual(ris._concept_search_terms("东数西算(算力)"), ["东数西算", "算力"])
+            self.assertEqual(ris._concept_search_terms("DeepSeek概念"), ["DeepSeek"])
+            self.assertEqual(ris._finagent_concept_author_count(fa_db, "共封装光学(CPO)", now, 1.0), 2)
+            self.assertEqual(ris._finagent_concept_author_count(fa_db, "东数西算(算力)", now, 1.0), 1)
+            self.assertEqual(ris._finagent_concept_author_count(fa_db, "DeepSeek概念", now, 1.0), 1)
+
+            with mock.patch.object(ris, "_evaluate_finagent_events", side_effect=lambda **kw: (order.append("ev3"), orig_ev3(**kw))[1]), \
+                 mock.patch.object(ris, "_evaluate_sector_surge_events", side_effect=lambda **kw: (order.append("ev4"), orig_ev4(**kw))[1]):
+                fa_code, _fa_res, _ = self._run_surge(
+                    now,
+                    self._surge_payload(now, [self._surge_row("886033.TI", "共封装光学(CPO)")], snapshot_id="snap-fa"),
+                    state_dir=self.root / "surge_fa",
+                    finagent_db=fa_db,
+                    skip_finagent=False,
+                )
+            self.assertEqual(fa_code, 0)
+            self.assertEqual(order, ["ev3", "ev4"])
+            _, fa_ev = ris.claim_event(now=now, state_dir=self.root / "surge_fa")
+            assert fa_ev is not None
+            self.assertEqual(fa_ev["payload"]["finagent_catalyst_count"], 2)
+            self.assertNotIn("catalyst_sample_note", fa_ev["payload"])
+
+            with mock.patch.object(ris, "_finagent_concept_author_count", side_effect=AssertionError("must not read when skip_finagent=True")):
+                skip_fa_code, _, _ = self._run_surge(
+                    now,
+                    self._surge_payload(now, [self._surge_row("886033.TI", "共封装光学(CPO)")], snapshot_id="snap-skip-fa"),
+                    state_dir=self.root / "surge_skip_fa",
+                    finagent_db=fa_db,
+                    skip_finagent=True,
+                )
+            self.assertEqual(skip_fa_code, 0)
+        finally:
+            conn.close()
+        self.assertIsNone(ris._finagent_concept_author_count(self.root / "missing.db", "稀土永磁", now, 1.0))
 
         skip_calls: list[str] = []
         skip_code, skip_res = ris.run_precheck(
@@ -2767,14 +2937,16 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self._surge_block.stop()
         try:
             with mock.patch.object(ris, "fetch_loopback_json", return_value={"ok": True}) as fetched:
-                body = ris._fetch_concept_rotation_summary("http://127.0.0.1:18975", 9)
+                body = ris._fetch_concept_rotation_summary(" http://127.0.0.1:18975/extra?foo=bar#frag ", 9)
             self.assertEqual(body, {"ok": True})
             requested = fetched.call_args.args[0]
-            self.assertIn("/api/rotation/summary?", requested)
-            self.assertIn("window=15", requested)
-            self.assertIn("universe=concept", requested)
-            self.assertIn("view=summary", requested)
+            self.assertEqual(
+                requested,
+                "http://127.0.0.1:18975/api/rotation/summary?window=15&universe=concept&view=matrix&limit=400",
+            )
             self.assertEqual(fetched.call_args.kwargs["timeout"], ris.SECTOR_SURGE_TIMEOUT_SEC)
+            with self.assertRaises(RuntimeError):
+                ris._fetch_concept_rotation_summary("https://example.com:443", 3)
         finally:
             self._surge_block.start()
 

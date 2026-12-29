@@ -685,6 +685,49 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         ])
         self.assertFalse(only_invalid["cluster_meta_available"])
 
+    def test_large_or_noise_concept_bucket_skips_tag_but_keeps_names_and_industry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_industry.json").write_text(json.dumps({
+                "items": [{"thscode": "881001.TI", "name": "大行业"}],
+            }), encoding="utf-8")
+            (cache / "catalog_cn_concept.json").write_text(json.dumps({
+                "items": [
+                    {"thscode": "885010.TI", "name": "超级概念"},
+                    {"thscode": "885011.TI", "name": "国企改革"},
+                    {"thscode": "885012.TI", "name": "共封装光学(CPO)"},
+                ],
+            }), encoding="utf-8")
+            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 252)]
+            (cache / "constituents_881001_TI.json").write_text(json.dumps({
+                "index_code": "881001.TI",
+                "items": big_items,
+            }), encoding="utf-8")
+            (cache / "constituents_885010_TI.json").write_text(json.dumps({
+                "index_code": "885010.TI",
+                "items": [{"code": "300001.SZ", "name": "大桶专属简称"}, *big_items],
+            }), encoding="utf-8")
+            (cache / "constituents_885011_TI.json").write_text(json.dumps({
+                "index_code": "885011.TI",
+                "items": [{"code": "300002.SZ", "name": "噪声简称"}],
+            }), encoding="utf-8")
+            (cache / "constituents_885012_TI.json").write_text(json.dumps({
+                "index_code": "885012.TI",
+                "items": [{"code": "300001.SZ", "name": "大桶专属简称"}],
+            }), encoding="utf-8")
+            names, meta, _dates, _added = rsba._scan_sector_cache(cache)
+            wrapped_merged = rsba._load_sector_meta(
+                cache,
+                {"codes": {"300001.SZ": {"concepts": ["自定义大题材"]}}},
+                catalog_meta=meta,
+            )
+        self.assertEqual(names["300001.SZ"], "大桶专属简称")
+        self.assertEqual(names["300002.SZ"], "噪声简称")
+        self.assertEqual(meta["000001.SZ"]["industry"], "大行业")
+        self.assertEqual(meta["300001.SZ"]["concepts"], ["共封装光学(CPO)"])
+        self.assertEqual(meta["300002.SZ"]["concepts"], [])
+        self.assertEqual(wrapped_merged["300001.SZ"]["concepts"], ["共封装光学(CPO)", "自定义大题材"])
+
     def test_self_test_rejects_sector_map(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sector_map = Path(tmp) / "map.json"

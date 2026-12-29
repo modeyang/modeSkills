@@ -133,7 +133,8 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertEqual(seen, ["885011.TI", "885012.TI", "885001.TI", "885013.TI"])
             self.assertEqual(summary["selected_count"], 4)
             self.assertNotIn("885099.TI", seen)
-            self.assertFalse(any("量子科技" in name for name in seen))
+            self.assertIn("core_concept_not_in_catalog:量子科技", summary["warnings"])
+            self.assertNotIn("core_concept_not_in_catalog:网络安全", summary["warnings"])
 
     def test_ttl_skip_refresh_dry_run_and_failure_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +171,7 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(summary["skipped_fresh_count"], 1)
             self.assertEqual(summary["fetched_count"], 0)
+            self.assertFalse(any(w.startswith("skip_fresh:") for w in summary["warnings"]))
             self.assertEqual(calls, [])
             self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["items"][0]["name"], "旧成分")
 
@@ -185,10 +187,26 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             self.assertEqual(calls, ["885001.TI"])
-            self.assertEqual(sleeps, [0.2])
+            self.assertEqual(sleeps, [])
             self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["items"][0]["code"], "000002.SZ")
 
             sleeps.clear()
+            calls.clear()
+            code, summary = sync.sync_concept_constituents(
+                cache_dir=cache,
+                codes=["885001.TI", "885003.TI"],
+                refresh=True,
+                sleep_sec=0.2,
+                cmd_runner=runner,
+                now_fn=_now,
+                sleep_fn=lambda _sec: sleeps.append(_sec),
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, ["885001.TI", "885003.TI"])
+            self.assertEqual(sleeps, [0.2])
+
+            sleeps.clear()
+            calls.clear()
             before = target.read_bytes()
             code, summary = sync.sync_concept_constituents(
                 cache_dir=cache,
@@ -202,9 +220,10 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(summary["dry_run"])
             self.assertEqual(summary["fetched_count"], 0)
-            self.assertEqual(calls, ["885001.TI"])
+            self.assertEqual(summary["planned_codes"], ["885002.TI"])
+            self.assertEqual(calls, [])
             self.assertEqual(sleeps, [])
-            self.assertIn("dry_run_plan:885002.TI", summary["warnings"])
+            self.assertFalse(any(w.startswith("dry_run_plan:") for w in summary["warnings"]))
             self.assertEqual(target.read_bytes(), before)
             self.assertFalse((cache / "constituents_885002_TI.json").exists())
 
@@ -322,6 +341,62 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertEqual(summary["selected_count"], 0)
             self.assertIn("boards_unavailable", summary["warnings"])
             self.assertIn("catalog_refresh_failed:RuntimeError", summary["warnings"])
+            self.assertNotIn("degraded_to_core_whitelist", summary["warnings"])
+
+    def test_egm_round1_core_22_noise_empty_array_loopback_and_sleep_validation(self) -> None:
+        self.assertEqual(len(sync.CORE_CONCEPT_NAMES), 22)
+        for absent in ("CPO", "共封装光学", "半导体", "后量子密码"):
+            self.assertNotIn(absent, sync.CORE_CONCEPT_NAMES)
+        for kept in ("人工智能", "军工", "芯片概念", "共封装光学(CPO)", "DeepSeek概念", "Starlink", "EAST", "Stablecoin"):
+            self.assertFalse(sync._is_noise_name(kept), kept)
+        for noisy in ("国企改革", "央企", "专精特新", "中字头", "预增", "高股息", "QFII重仓", "基金重仓", "ST板块"):
+            self.assertTrue(sync._is_noise_name(noisy), noisy)
+
+        with self.assertRaises(ValueError):
+            sync._default_boards_fetcher("https://example.com/api/boards", 1.0)
+        with mock.patch.object(sync, "run_hithink_cmd", return_value={"ok": True}) as mock_run:
+            sync._default_cmd_runner("index", "catalog", "--tag", "cn_concept")
+        self.assertTrue(mock_run.call_args.kwargs.get("require_env_file"))
+
+        for bad_sleep in ("nan", "inf", "-1"):
+            self.assertEqual(sync.main(["--codes", "885001.TI", "--sleep-sec", bad_sleep]), 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "catalog_cn_concept.json").write_text(json.dumps(_catalog([
+                {"thscode": "885001.TI", "name": "网络安全"},
+            ])), encoding="utf-8")
+            old_file = cache / "constituents_885001_TI.json"
+            old_payload = {
+                "schema_version": 1,
+                "kind": "constituents",
+                "index_code": "885001.TI",
+                "source": "hithink-finance index.constituents",
+                "fetched_at": "2026-12-01T00:00:00+08:00",
+                "items": [{"code": "000009.SZ", "name": "健康旧缓存"}],
+            }
+            old_file.write_text(json.dumps(old_payload), encoding="utf-8")
+            before = old_file.read_bytes()
+            boards_arr = cache / "boards_arr.json"
+            boards_arr.write_text(json.dumps([
+                {"code": "885001.TI", "name": "网络安全", "amount": 20_000_000_000},
+                {"code": "885098.TI", "name": "国企改革", "amount": 90_000_000_000},
+            ]), encoding="utf-8")
+            code, summary = sync.sync_concept_constituents(
+                cache_dir=cache,
+                boards_json=boards_arr,
+                top_n=2,
+                refresh=True,
+                sleep_sec=0,
+                cmd_runner=lambda *args: _members(args[-1], []),
+                now_fn=_now,
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(summary["fetched_count"], 0)
+            self.assertEqual(summary["failed"], ["885001.TI"])
+            self.assertIn("empty_constituents:885001.TI", summary["warnings"])
+            self.assertIn("core_concept_not_in_catalog:DeepSeek概念", summary["warnings"])
+            self.assertEqual(old_file.read_bytes(), before)
 
 
 if __name__ == "__main__":

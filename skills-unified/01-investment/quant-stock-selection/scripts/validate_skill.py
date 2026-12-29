@@ -23,6 +23,7 @@ for path in (
     root / "scripts/ma20_pullback_continuation.py",
     root / "scripts/sector_relative_strength.py",
     root / "scripts/build_sector_panel.py",
+    root / "scripts/sync_concept_constituents.py",
     root / "scripts/single_wave_acceleration.py",
     root / "scripts/_duckdb_lock.py",
     root / "scripts/right_side_bull_alignment.py",
