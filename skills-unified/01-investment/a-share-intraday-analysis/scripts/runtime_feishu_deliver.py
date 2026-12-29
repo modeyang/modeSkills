@@ -60,6 +60,8 @@ PRIVATE_FIELDS: tuple[str, ...] = (
     "lifecycle_overlay", "contract_id", "contract_status", "cooldown_id",
     "cooldown_exit_price", "cooldown_until_trade_date", "t_trading_ban",
     "open_contract_ids", "active_cooldown",
+    "cost_price", "peak_price", "peak_pnl_pct", "hard_stop_price", "t_plus_1_locked",
+    "trailing_profit_stop", "profit_take_partial", "time_stop_due",
 )
 
 # High-specificity technical private identifiers that never appear in public market prose.
@@ -106,6 +108,14 @@ STATIC_FORBIDDEN_TOKENS: tuple[str, ...] = (
     "t_trading_ban",
     "open_contract_ids",
     "active_cooldown",
+    "cost_price",
+    "peak_price",
+    "peak_pnl_pct",
+    "hard_stop_price",
+    "t_plus_1_locked",
+    "trailing_profit_stop",
+    "profit_take_partial",
+    "time_stop_due",
 )
 
 # High-confidence Chinese private portfolio phrases.
@@ -137,6 +147,9 @@ CHINESE_PRIVATE_PHRASES: tuple[str, ...] = (
     "已破契约失效位",
     "冷静期提示",
     "上次退出价",
+    "硬止损参考位",
+    "跨日移动止盈",
+    "分批止盈提示",
 )
 
 _PRIVATE_KEY_SET = frozenset(k.lower() for k in PRIVATE_FIELDS) | frozenset({

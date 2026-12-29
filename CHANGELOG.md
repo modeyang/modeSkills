@@ -8,9 +8,18 @@
   - 运行目录新增 `position_highwater.json`（`os.replace` 原子写，与按日状态解耦）。清仓删除；无除权时成本相对变动 `>3%` 或 `decision_id` 变更重置并写原因；除权日把峰值换到除权价且不发分批/移动止盈。黄/红灯或无灯（`regime_fallback`）浮盈 `+5%`、绿灯 `+8%` 一次性 `profit_take_partial`。峰值浮盈达主板 `5%` / 20cm `7%` / 北交 `9%` 后，从峰值回撤主板 `3.5%/5%`、20cm `4.5%/7%`、北交 `6%/8.5%` 触发 `trailing_profit_stop`。同层去重；尾盘确认与清仓档用独立升级键，避免被早盘观察冷却吞掉。硬止损全时段 `hard_stop_immediate` 且为紧急事件。全部事件保持 `local_chat_only` 与 `allow_feishu=False`。
   - `runtime_trade_lifecycle.py` 新增只读子命令 `check-time-stops`：用 `runtime_calendar` 缓存计持有交易日（含生效日；活跃默认 3、趋势默认 5），浮盈未达 `+2%` 或无行情列入 `time_stop_due`，不改账本、不下单。
 - **盲审拔刺**：修正既有 PR-2 用例在硬止损升为紧急事件后先引用未赋值 `ev2` 的问题，并把损坏账本渲染指回持仓事件；硬止损行情的 `prev` 必须与 `prev_close_for_ex_div` 对齐，否则 `>=1%` 缺口被当成除权并屏蔽止损；左侧反抽只抑制独立 `trend_below_ma10`，曾有浮盈再跌回 `+0~2.5%` 的 `profit_protection` 仍保留；主板 `-6%` 硬止损改为紧急事件后不再占日配额，相关认领顺序与配额用例按新严重度更新；分批/移动止盈在 T+1 下不再把「建议减半/清仓」拼进同一句。
-- **验证**：`/opt/homebrew/bin/python3.11` 下 `a-share-intraday-analysis/tests` 151 项；隔离 `HOME` 下 `tests/skill_harness` 66 项；`registry validate` 0 错误（3 条既有未登记技能 warning）；`lock check` 0 差异；`profile resolve project/modeskills` 通过（7 skills / 7690 tokens）。GitHub Actions 与 `mergeable_state` 见本 PR，未合并。
-- **限制**：哨兵下午窗口止于 `14:50`，`close_confirm` 实际可触发到该时刻；`check-time-stops` 缺锚点年日历缓存时报错，不回退自然日；不修改本机 `~/.local/share/modebot-intraday/`、宿主技能目录，也不合并本 PR。测试只用合成数据。
-- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_intraday_sentinel.py,runtime_trade_lifecycle.py},tests/{test_runtime_exit_lifecycle.py,test_runtime_intraday_sentinel.py},SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+- **盲审第 1 轮**：
+  - `left_rebound` 改为持久化 `ever_above_ma10`：只有当前与历史都没站上过有效 MA10 才算左侧；右侧盈利后 MA10 抬过成本，高位再破 MA10 仍发 `trend_below_ma10`。当日上影不记为站上。
+  - `first_profit_alerted` / `trailing_alerted_tier` 只在 `ack status=delivered` 时写入。入队只靠未完结队列去重。高水位在哨兵锁内重读后只单调合并峰值与 `ever_above_ma10`。
+  - 除权日同时屏蔽未复权 `contract_invalidation_price` 与 `entry_zone`，不抹当日盘中高点；下一非除权日清 `ex_dividend_shield` 与 `reset_reason`。
+  - 当日新仓（含 `intraday_added` 且无成交价的 override 新仓，记 `t_plus_1_locked` / `intraday_override_added`）峰值只用现价；跨日老仓才用全日最高价。
+  - 避让窗不再放行非紧急 `intraday_watch`。日配额用例恢复「超过 8 条常规告警时最低危被截断」。`deep_loss_alert(emergency)` 排在 `hard_stop` 之前；同档硬止损 24h 不重复，更深的 `-10%` 仍升级。
+  - 分批止盈只认 T-1 状态链或新鲜 `regime_context.market_light`。缺灯、陈旧或只有 `personal_style_fit` 时回退 `+5%` 并设 `regime_fallback`。`trailing_warn`、`trailing_clear` 与 `close_confirm` 使用独立升级键。左侧反抽下破 MA10 不触发 `profit_protection`。
+  - `check-time-stops` 接受 `positions` 列表；输出 `count_basis=inclusive_of_effective_date`；缺年历标 `calendar_incomplete` 且 `degraded`；账本 `unreadable` 退出码 1，`corrupt_partial` 为 `degraded`。
+  - 高水位改用 `aux_dir/.highwater.lock`（先哨兵锁再高水位锁）。损坏 JSON 备份为 `.corrupt` 并计入降级。飞书隐私门禁补上本 PR 的价格与止盈字段及对应中文短语。
+- **验证**：`/opt/homebrew/bin/python3.11` 下 `a-share-intraday-analysis/tests` 164 项；隔离 `HOME` 下 `tests/skill_harness` 66 项；`registry validate` 0 错误（3 条既有未登记技能 warning）；`lock check` 0 差异；`profile resolve project/modeskills` 通过（7 skills / 7708 tokens）。GitHub Actions 与 `mergeable_state` 见本 PR，未合并。
+- **限制**：哨兵下午窗口止于 `14:50`，`close_confirm` 实际可触发到该时刻；`check-time-stops` 缺覆盖年日历时标 `calendar_incomplete`，不回退自然日；不修改本机 `~/.local/share/modebot-intraday/`、宿主技能目录，也不合并本 PR。测试只用合成数据。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_intraday_sentinel.py,runtime_trade_lifecycle.py,runtime_feishu_deliver.py},tests/{test_runtime_exit_lifecycle.py,test_runtime_intraday_sentinel.py},SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
 
 ### feat(finagent-monitor): v3-ingest 非交易时段重点博主白名单 x-authors 兜底回补
 

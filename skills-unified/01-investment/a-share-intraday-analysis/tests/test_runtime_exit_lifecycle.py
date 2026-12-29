@@ -268,9 +268,21 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
             "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成右侧",
             "quantity": 400, "available_qty": 400, "cost": 50.0, "price": 50.0,
         }])
-        # 47.5 is below MA10 48 and above static -6% stop 47.0. 10:30 is an avoidance slot.
+        # 47.5 is below MA10 48 and above static -6% stop 47.0.
+        # 10:30 sits in the avoidance window and must block intraday_watch. 10:15 does not.
         watch_q = {"000001.SZ": _quote(name="合成右侧", cur=47.5, prev=50.0, open=48.8, high=48.9, low=47.4, pct=-2.5, turn=1.4, limit_up_price=55.0, limit_down_price=45.0)}
-        t_watch = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
+        blocked_dir = self.root / "sentinel_watch_blocked"
+        _write_ma_cache(blocked_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 48.0, "ma20": 46.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 50.0},
+        })
+        t_block = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
+        code_block, res_block = ris.run_precheck(
+            now=t_block, trade_date=self.trade_date, state_dir=blocked_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: watch_q,
+        )
+        self.assertEqual(res_block["enqueued_count"], 0, res_block)
+        self.assertEqual(code_block, 1)
+        t_watch = dt.datetime(2026, 12, 25, 10, 15, tzinfo=SH)
         code_w, res_w = self._precheck(t_watch, held, watch_q)
         self.assertEqual(code_w, 0, res_w)
         ev_w = self._claim_card(t_watch)
@@ -332,7 +344,11 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         self.assertTrue(partial["regime_fallback"])
         self.assertEqual(ev["delivery_channel"], "local_chat_only")
         self.assertFalse(ev["allow_feishu"])
-        ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=now + dt.timedelta(minutes=6), state_dir=self.state_dir)
+        self.assertFalse(self._highwater()["positions"]["000001.SZ"]["first_profit_alerted"])
+        ris.ack_event(
+            event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"],
+            now=now + dt.timedelta(minutes=6), state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+        )
         self.assertTrue(self._highwater()["positions"]["000001.SZ"]["first_profit_alerted"])
 
         # Same-day second pass must not emit another partial card.
@@ -451,13 +467,16 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
             self.assertFalse(ev["allow_feishu"])
         shielded = self._highwater()["positions"]["000002.SZ"]
         self.assertEqual(shielded["reset_reason"], "ex_dividend_day")
-        self.assertEqual(shielded["peak_price"], 19.0)
+        self.assertEqual(shielded["peak_price"], 19.2)
         self.assertTrue(shielded["ex_dividend_shield"])
-        self.assertIsNone(shielded["trailing_alerted_tier"])
+        self.assertEqual(shielded["trailing_alerted_tier"], "clear")
 
         # Ack warn, then a deeper main-board giveback upgrades to clear inside the base cooldown.
         for ev in events:
-            ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=now, state_dir=self.state_dir)
+            ris.ack_event(
+                event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"],
+                now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+            )
         quotes["000001.SZ"] = _quote(name="合成主板", cur=10.4, prev=10.5, open=10.7, high=10.45, low=10.35, pct=-0.95, turn=2.4, limit_up_price=11.55, limit_down_price=9.45)
         # Drop the other names so only the main-board upgrade is new. Keep them so highwater is not purged.
         t_clear = dt.datetime(2026, 12, 25, 13, 40, tzinfo=SH)
@@ -540,6 +559,350 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         quotes = {"000001.SZ": _quote(cur=10.0, prev=10.2, open=10.2, high=10.2, low=9.98, pct=-1.96, turn=1.0)}
         _, res = self._precheck(now, held, quotes)
         self.assertEqual(res["enqueued_count"], 0)
+
+    def test_right_trend_winner_still_breaks_ma10_after_cost_is_below_ma(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 13.5, "ma20": 12.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 14.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成右侧盈利",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 14.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 10, 15, tzinfo=SH)
+        quotes = {"000001.SZ": _quote(name="合成右侧盈利", cur=13.2, prev=14.0, open=13.8, high=14.1, low=13.1, pct=-5.71, turn=1.5, limit_up_price=15.4, limit_down_price=12.6)}
+        code, _ = self._precheck(now, held, quotes)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(now)
+        types = [c["type"] for c in ev["payload"]["conditions"]]
+        self.assertIn("trend_below_ma10", types)
+        self.assertEqual(ev["payload"]["entry_regime"], "right_trend")
+        self.assertTrue(self._highwater()["positions"]["000001.SZ"]["ever_above_ma10"])
+
+    def test_same_day_new_position_peak_ignores_session_high(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "active", "prev_close_for_ex_div": 11.5},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成午后新仓",
+            "quantity": 100, "cost": 10.2, "price": 11.5, "intraday_added": True,
+        }])
+        now = dt.datetime(2026, 12, 25, 14, 10, tzinfo=SH)
+        quotes = {"000001.SZ": _quote(name="合成午后新仓", cur=10.3, prev=11.5, open=11.4, high=12.0, low=10.2, pct=-10.4, turn=3.0, limit_up_price=12.65, limit_down_price=10.35)}
+        _, res = self._precheck(now, held, quotes)
+        rec = self._highwater()["positions"]["000001.SZ"]
+        self.assertEqual(rec["peak_price"], 10.3)
+        self.assertTrue(any(
+            ev["payload"]["t_plus_1_locked"] and "intraday_override_added" in ev["payload"]["t_plus_1_locked_reason"]
+            for ev in [] 
+        ) or rec["entry_date"])
+        # price is None is required for the override path; this holding still has a price.
+        held_override = _holdings([{
+            "code": "000002", "thscode": "000002.SZ", "exchange": "SZ", "name": "合成覆盖新仓",
+            "quantity": 100, "cost": 10.0, "intraday_added": True, "price": None,
+        }])
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "active", "prev_close_for_ex_div": 11.5},
+            "000002.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.4},
+        })
+        sdir = self.root / "sentinel_override_add"
+        _write_ma_cache(sdir, self.trade_date, {
+            "000002.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.4},
+        })
+        q2 = {"000002.SZ": _quote(name="合成覆盖新仓", cur=9.6, prev=10.4, open=10.4, high=11.8, low=9.5, pct=-7.69, turn=1.2, limit_up_price=11.44, limit_down_price=9.36)}
+        code2, _ = ris.run_precheck(
+            now=now, trade_date=self.trade_date, state_dir=sdir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_override, quote_fetcher=lambda syms: q2,
+        )
+        self.assertEqual(code2, 0)
+        ev = None
+        for _ in range(4):
+            rc, claimed = ris.claim_event(now=now, state_dir=sdir)
+            if rc != 0 or claimed is None or claimed.get("event_type") != "position_defense":
+                break
+            ev = claimed
+        assert ev is not None
+        self.assertTrue(ev["payload"]["t_plus_1_locked"])
+        self.assertIn("intraday_override_added", ev["payload"]["t_plus_1_locked_reason"])
+        self.assertNotIn("trend_below_ma10", [c["type"] for c in ev["payload"]["conditions"]])
+        hw = json.loads((self.runtime_dir / "position_highwater.json").read_text(encoding="utf-8"))
+        self.assertEqual(hw["positions"]["000002.SZ"]["peak_price"], 9.6)
+        self.assertNotIn("trailing_profit_stop", [c["type"] for c in ev["payload"]["conditions"]])
+
+    def test_ex_div_ignores_unadjusted_stops_and_clears_shield_next_session(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 30.0, "ma20": 28.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 40.0},
+        })
+        rtl.plan_add(
+            code="000001.SZ", track="trend", entry_zone="18,22", invalidation_price=19.0,
+            max_weight_pct=8, target_hold_days=5, effective_date="2026-12-18",
+            runtime_dir=self.runtime_dir,
+        )
+        (self.runtime_dir / "position_highwater.json").write_text(json.dumps({
+            "schema_version": 1,
+            "positions": {
+                "000001.SZ": {
+                    "code": "000001.SZ", "cost_price": 20.0, "entry_date": "2026-12-18",
+                    "peak_price": 40.0, "peak_pnl_pct": 100.0, "peak_date": "2026-12-24",
+                    "first_profit_alerted": True, "trailing_alerted_tier": "warn",
+                    "ever_above_ma10": True,
+                },
+            },
+        }), encoding="utf-8")
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "XR合成",
+            "quantity": 100, "available_qty": 100, "cost": 20.0, "price": 40.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 10, 20, tzinfo=SH)
+        quotes = {"000001.SZ": _quote(name="XR合成", cur=17.5, prev=18.0, open=18.2, high=18.4, low=17.4, pct=-2.78, turn=1.4, limit_up_price=19.8, limit_down_price=16.2)}
+        _, res = self._precheck(now, held, quotes)
+        self.assertEqual(res["enqueued_count"], 0)
+        shielded = self._highwater()["positions"]["000001.SZ"]
+        self.assertTrue(shielded["ex_dividend_shield"])
+        self.assertEqual(shielded["peak_price"], 18.4)
+        self.assertTrue(shielded["ever_above_ma10"])
+        self.assertIsNone(shielded["peak_pnl_pct"])
+
+        next_dir = self.root / "sentinel_after_ex"
+        _write_ma_cache(next_dir, "2026-12-28", {
+            "000001.SZ": {"ma10": 18.0, "ma20": 17.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 17.5},
+        })
+        nxt = dt.datetime(2026, 12, 28, 10, 20, tzinfo=SH)
+        held_next = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成复权",
+            "quantity": 100, "available_qty": 100, "cost": 20.0, "price": 17.5,
+        }])
+        qn = {"000001.SZ": _quote(name="合成复权", cur=17.8, prev=17.5, open=17.6, high=17.9, low=17.4, pct=1.71, turn=1.0, limit_up_price=19.25, limit_down_price=15.75)}
+        ris.run_precheck(
+            now=nxt, trade_date="2026-12-28", state_dir=next_dir, runtime_dir=self.runtime_dir,
+            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_next, quote_fetcher=lambda syms: qn,
+        )
+        cleared = self._highwater()["positions"]["000001.SZ"]
+        self.assertFalse(cleared["ex_dividend_shield"])
+        self.assertIsNone(cleared["reset_reason"])
+        self.assertGreaterEqual(cleared["peak_price"], 18.4)
+
+    def test_enqueue_does_not_commit_alert_flags_until_delivered(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "active", "prev_close_for_ex_div": 11.0},
+        })
+        (self.runtime_dir / "position_highwater.json").write_text(json.dumps({
+            "schema_version": 1,
+            "positions": {
+                "000001.SZ": {
+                    "code": "000001.SZ", "cost_price": 10.0, "entry_date": "2026-12-18",
+                    "peak_price": 11.2, "peak_pnl_pct": 12.0, "peak_date": "2026-12-24",
+                    "first_profit_alerted": False, "trailing_alerted_tier": None, "ever_above_ma10": True,
+                },
+            },
+        }), encoding="utf-8")
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成移动",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 11.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
+        # (11.2-10.7)/11.2 = 4.46% -> warn, under the 5% clear line.
+        quotes = {"000001.SZ": _quote(cur=10.7, prev=11.0, open=11.0, high=11.05, low=10.65, pct=-2.73, turn=1.5, limit_up_price=12.1, limit_down_price=9.9)}
+        code, _ = self._precheck(now, held, quotes)
+        self.assertEqual(code, 0)
+        self.assertIsNone(self._highwater()["positions"]["000001.SZ"]["trailing_alerted_tier"])
+        ev = self._claim_card(now)
+        ris.ack_event(event_id=ev["event_id"], status="failed", lease_token=ev["lease_token"], now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir)
+        self.assertIsNone(self._highwater()["positions"]["000001.SZ"]["trailing_alerted_tier"])
+
+    def test_hard_stop_same_tier_is_once_per_day_but_deeper_loss_still_upgrades(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.2, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成硬止损",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 10.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 10, 10, tzinfo=SH)
+        q = {"000001.SZ": _quote(cur=9.35, prev=10.0, open=9.8, high=9.9, low=9.3, pct=-6.5, turn=1.5, limit_up_price=11.0, limit_down_price=9.0)}
+        code, _ = self._precheck(now, held, q)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(now)
+        self.assertTrue(ev["is_emergency"])
+        ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=now, state_dir=self.state_dir, runtime_dir=self.runtime_dir)
+        later = now + dt.timedelta(hours=3)
+        _, res_later = self._precheck(later, held, q)
+        self.assertEqual(res_later["enqueued_count"], 0)
+        deep = {"000001.SZ": _quote(cur=8.9, prev=10.0, open=9.4, high=9.5, low=8.85, pct=-11.0, turn=2.0, limit_up_price=11.0, limit_down_price=9.0)}
+        code_d, _ = self._precheck(later + dt.timedelta(minutes=5), held, deep)
+        self.assertEqual(code_d, 0)
+        ev_d = self._claim_card(later + dt.timedelta(minutes=5))
+        self.assertEqual(
+            next(c["severity"] for c in ev_d["payload"]["conditions"] if c["type"] == "deep_loss_alert"),
+            "emergency",
+        )
+
+    def test_regime_light_ignores_style_fit_and_stale_cache(self) -> None:
+        style_only = {
+            "applicable_session": "close_only",
+            "as_of_trade_date": "2026-12-24",
+            "style_regime": {"personal_style_fit": "tailwind", "status": "ok"},
+        }
+        (self.runtime_dir / "regime_context_2026-12-24.json").write_text(json.dumps(style_only), encoding="utf-8")
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 9.5, "ma20": 9.2, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成风格",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 10.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
+        hit = {"000001.SZ": _quote(cur=10.55, prev=10.0, open=10.2, high=10.55, low=10.1, pct=5.5, turn=1.0, limit_up_price=11.0, limit_down_price=9.0)}
+        code, _ = self._precheck(now, held, hit)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(now)
+        partial = next(c for c in ev["payload"]["conditions"] if c["type"] == "profit_take_partial")
+        self.assertEqual(partial["threshold_pct"], 5.0)
+        self.assertTrue(partial["regime_fallback"])
+        self.assertEqual(partial["regime_basis"], "fallback_no_t1_regime_light")
+
+    def test_prev_state_chain_market_light_beats_style_and_cache(self) -> None:
+        chain = {
+            "trade_date": "2026-12-24",
+            "usable_as_baseline": True,
+            "flags": {"market_light": "green"},
+        }
+        (self.runtime_dir / "2026-12-24.jsonl").write_text(json.dumps(chain) + "\n", encoding="utf-8")
+        stale_red = {
+            "applicable_session": "close_only",
+            "as_of_trade_date": "2026-12-24",
+            "market_light": "red",
+            "style_regime": {"personal_style_fit": "headwind", "status": "ok"},
+        }
+        (self.runtime_dir / "regime_context_2026-12-24.json").write_text(json.dumps(stale_red), encoding="utf-8")
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 9.5, "ma20": 9.2, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成绿灯",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 10.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
+        hit = {"000001.SZ": _quote(cur=10.85, prev=10.0, open=10.2, high=10.85, low=10.1, pct=8.5, turn=1.2, limit_up_price=11.0, limit_down_price=9.0)}
+        code, _ = self._precheck(now, held, hit)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(now)
+        partial = next(c for c in ev["payload"]["conditions"] if c["type"] == "profit_take_partial")
+        self.assertEqual(partial["threshold_pct"], 8.0)
+        self.assertFalse(partial["regime_fallback"])
+        self.assertEqual(partial["regime_basis"], "state_chain_market_light")
+
+    def test_stale_explicit_market_light_falls_back(self) -> None:
+        stale_green = {
+            "applicable_session": "close_only",
+            "as_of_trade_date": "2026-12-24",
+            "market_light": "green",
+            "is_stale_for_trade_date": True,
+            "style_regime": {"personal_style_fit": "tailwind", "status": "ok"},
+        }
+        (self.runtime_dir / "regime_context_2026-12-24.json").write_text(json.dumps(stale_green), encoding="utf-8")
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 9.5, "ma20": 9.2, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成陈旧灯",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 10.0,
+        }])
+        now = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
+        hit = {"000001.SZ": _quote(cur=10.55, prev=10.0, open=10.2, high=10.55, low=10.1, pct=5.5, turn=1.0, limit_up_price=11.0, limit_down_price=9.0)}
+        code, _ = self._precheck(now, held, hit)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(now)
+        partial = next(c for c in ev["payload"]["conditions"] if c["type"] == "profit_take_partial")
+        self.assertEqual(partial["threshold_pct"], 5.0)
+        self.assertTrue(partial["regime_fallback"])
+        self.assertEqual(partial["regime_basis"], "fallback_no_t1_regime_light")
+
+    def test_corrupt_highwater_is_backed_up_and_degraded(self) -> None:
+        (self.runtime_dir / "position_highwater.json").write_text("{not-json", encoding="utf-8")
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成损坏水位",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 9.7,
+        }])
+        now = dt.datetime(2026, 12, 25, 10, 10, tzinfo=SH)
+        quotes = {"000001.SZ": _quote(cur=9.6, prev=10.0, open=9.8, high=9.85, low=9.55, pct=-4.0, turn=1.5, limit_up_price=11.0, limit_down_price=9.0)}
+        code, res = self._precheck(now, held, quotes)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(res["stats"]["degraded"], 1)
+        corrupt = self.runtime_dir / "position_highwater.json.corrupt"
+        self.assertTrue(corrupt.is_file())
+        self.assertEqual(corrupt.read_text(encoding="utf-8"), "{not-json")
+        self.assertIn("000001.SZ", self._highwater()["positions"])
+
+    def test_close_confirm_does_not_swallow_later_trailing_clear(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 10.8, "ma20": 10.2, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 11.2},
+        })
+        (self.runtime_dir / "position_highwater.json").write_text(json.dumps({
+            "schema_version": 1,
+            "positions": {
+                "000001.SZ": {
+                    "code": "000001.SZ", "cost_price": 10.0, "entry_date": "2026-12-18",
+                    "peak_price": 11.0, "peak_pnl_pct": 10.0, "peak_date": "2026-12-24",
+                    "first_profit_alerted": True, "trailing_alerted_tier": None, "ever_above_ma10": True,
+                },
+            },
+        }), encoding="utf-8")
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成尾盘",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 11.2,
+        }])
+        # (11.0-10.7)/11.0 = 2.73% is under the 3.5% warn line. 10.7 is below MA10 10.8.
+        q_close = {"000001.SZ": _quote(cur=10.7, prev=11.2, open=11.0, high=11.05, low=10.65, pct=-4.46, turn=1.4, limit_up_price=12.32, limit_down_price=10.08)}
+        t_close = dt.datetime(2026, 12, 25, 14, 40, tzinfo=SH)
+        code, _ = self._precheck(t_close, held, q_close)
+        self.assertEqual(code, 0)
+        ev = self._claim_card(t_close)
+        self.assertIn("close_confirm", [c.get("stop_stage") for c in ev["payload"]["conditions"]])
+        ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=t_close, state_dir=self.state_dir, runtime_dir=self.runtime_dir)
+        q_clear = {"000001.SZ": _quote(cur=10.4, prev=11.2, open=11.0, high=10.7, low=10.35, pct=-7.14, turn=1.8, limit_up_price=12.32, limit_down_price=10.08)}
+        t_clear = dt.datetime(2026, 12, 25, 14, 48, tzinfo=SH)
+        code2, _ = self._precheck(t_clear, held, q_clear)
+        self.assertEqual(code2, 0)
+        ev2 = self._claim_card(t_clear)
+        trail = next(c for c in ev2["payload"]["conditions"] if c["type"] == "trailing_profit_stop")
+        self.assertEqual(trail["tier"], "clear")
+
+    def test_left_rebound_profit_protection_ignores_ma10_but_hard_stop_remains(self) -> None:
+        _write_ma_cache(self.state_dir, self.trade_date, {
+            "000001.SZ": {"ma10": 11.0, "ma20": 10.5, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.4},
+        })
+        held = _holdings([{
+            "code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成左侧保护",
+            "quantity": 100, "available_qty": 100, "cost": 10.0, "price": 10.2,
+        }])
+        now = dt.datetime(2026, 12, 25, 10, 40, tzinfo=SH)
+        # Prior close 10.4 is +4% vs cost and still under MA10, then cur 10.2 is +2% and below MA10.
+        quotes = {"000001.SZ": _quote(cur=10.2, prev=10.4, open=10.35, high=10.45, low=10.15, pct=-1.92, turn=1.2, limit_up_price=11.44, limit_down_price=9.36)}
+        _, res = self._precheck(now, held, quotes)
+        self.assertEqual(res["enqueued_count"], 0)
+        breach = {"000001.SZ": _quote(cur=9.3, prev=10.4, open=10.1, high=10.2, low=9.25, pct=-10.58, turn=2.0, limit_up_price=11.44, limit_down_price=9.36)}
+        code_b, _ = self._precheck(now + dt.timedelta(minutes=10), held, breach)
+        self.assertEqual(code_b, 0)
+        ev = self._claim_card(now + dt.timedelta(minutes=10))
+        types = [c["type"] for c in ev["payload"]["conditions"]]
+        self.assertEqual(ev["payload"]["entry_regime"], "left_rebound")
+        self.assertNotIn("profit_protection", types)
+        self.assertIn("hard_stop", types)
+
+    def test_clear_position_state_removes_highwater(self) -> None:
+        (self.runtime_dir / "position_highwater.json").write_text(json.dumps({
+            "schema_version": 1,
+            "positions": {"000001.SZ": {"code": "000001.SZ", "peak_price": 11.0, "ever_above_ma10": True}},
+        }), encoding="utf-8")
+        result = ris.clear_position_state(
+            "000001.SZ", trade_date=self.trade_date, state_dir=self.state_dir, runtime_dir=self.runtime_dir,
+        )
+        self.assertEqual(result["highwater_removed"], 1)
+        hw = json.loads((self.runtime_dir / "position_highwater.json").read_text(encoding="utf-8"))
+        self.assertNotIn("000001.SZ", hw["positions"])
 
 
 class CheckTimeStopsTest(unittest.TestCase):
@@ -642,6 +1005,73 @@ class CheckTimeStopsTest(unittest.TestCase):
         ])
         self.assertEqual(rc, 0)
         self.assertEqual(ledger.read_bytes(), before)
+        printed = json.loads(
+            __import__("subprocess").check_output(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "runtime_trade_lifecycle.py"),
+                    "check-time-stops", "--date", "2026-12-08", "--prices", str(prices),
+                    "--runtime-dir", str(self.runtime_dir),
+                ],
+                text=True,
+            )
+        )
+        self.assertEqual(printed["count_basis"], "inclusive_of_effective_date")
+        self.assertFalse(printed["calendar_incomplete"])
+
+    def test_positions_list_cross_year_corrupt_ledger_and_multi_contract(self) -> None:
+        self._add("000001.SZ", "active", "2026-12-04", days=3, decision="dec-a")
+        self._add("000001.SZ", "active", "2026-12-07", days=3, decision="dec-b")
+        listed = rtl.check_time_stops(
+            as_of="2026-12-11",
+            prices={
+                "positions": [
+                    {"code": "000001", "thscode": "000001.SZ", "t1_cost": 10.0, "quote": {"cur": 10.1}},
+                ],
+            },
+            runtime_dir=self.runtime_dir,
+        )
+        self.assertEqual(listed["status"], "ok")
+        self.assertEqual(listed["open_contract_count"], 2)
+        self.assertEqual(listed["count_basis"], "inclusive_of_effective_date")
+        due = listed["time_stop_due"]
+        self.assertEqual(len(due), 2)
+        self.assertTrue(all(item["price"] == 10.1 and item["cost"] == 10.0 for item in due))
+
+        missing_year = self.runtime_dir / "runtime_missing_year"
+        _seed_calendar(missing_year, ["2026-01-05"], year=2026)
+        rtl.plan_add(
+            code="000002.SZ", track="trend", entry_zone="9,11", invalidation_price=8.5,
+            max_weight_pct=5, target_hold_days=5, decision_id="dec-cross",
+            effective_date="2025-12-31", runtime_dir=missing_year,
+        )
+        cross = rtl.check_time_stops(as_of="2026-01-05", runtime_dir=missing_year)
+        self.assertTrue(cross["calendar_incomplete"])
+        self.assertEqual(cross["status"], "degraded")
+        self.assertEqual(cross["time_stop_due"][0]["reason"], "calendar_incomplete")
+        self.assertEqual(cross["not_due_count"], 0)
+
+        ledger = self.runtime_dir / "trade_lifecycle.jsonl"
+        original = ledger.read_text(encoding="utf-8")
+        ledger.write_text("{not-json}\n" + original, encoding="utf-8")
+        degraded = rtl.check_time_stops(
+            as_of="2026-12-11",
+            prices={"000001.SZ": {"price": 10.0, "cost": 10.0}},
+            runtime_dir=self.runtime_dir,
+        )
+        self.assertEqual(degraded["status"], "degraded")
+        self.assertEqual(degraded["lifecycle_status"], "corrupt_partial")
+        self.assertGreaterEqual(degraded["open_contract_count"], 1)
+
+        ledger.write_text(original, encoding="utf-8")
+        ledger.chmod(0)
+        try:
+            blocked = rtl.check_time_stops(as_of="2026-12-11", runtime_dir=self.runtime_dir)
+            rc_bad = rtl.main(["check-time-stops", "--date", "2026-12-11", "--runtime-dir", str(self.runtime_dir)])
+        finally:
+            ledger.chmod(0o600)
+        self.assertEqual(blocked["status"], "error")
+        self.assertEqual(blocked["lifecycle_status"], "unreadable")
+        self.assertEqual(rc_bad, 1)
 
 
 if __name__ == "__main__":

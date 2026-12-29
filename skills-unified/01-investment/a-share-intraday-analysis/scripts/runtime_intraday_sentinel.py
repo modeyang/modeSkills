@@ -50,6 +50,7 @@ from runtime_calendar import (
     atomic_write_text,
     check_trading_day,
     ensure_private_dir,
+    load_cached_calendar,
     normalize_date_str,
     resolve_runtime_dir,
 )
@@ -97,6 +98,7 @@ MAX_EVENT_RETRIES = 1
 COOLDOWN_SEC = 120 * 60      # 120 minutes
 PORTFOLIO_NEG_ALPHA_COOLDOWN_SEC = 180 * 60        # 180 minutes
 PORTFOLIO_NEG_ALPHA_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Max 1 severe upgrade per day
+HARD_STOP_UPGRADE_COOLDOWN_SEC = 24 * 3600  # Same-tier hard stop at most once per day
 DAILY_QUOTA_LIMIT = 8
 
 # Timeout budgets (total wall-clock <= 10s < Orca --precheck-timeout 15)
@@ -281,6 +283,23 @@ def _sentinel_lock(state_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _highwater_lock(aux_dir: Path) -> Iterator[None]:
+    """Lock position_highwater.json. Callers must already hold `_sentinel_lock`."""
+    ensure_private_dir(aux_dir)
+    lock_path = aux_dir / ".highwater.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def _read_json_safe(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -311,14 +330,124 @@ def position_highwater_path(aux_dir: Path) -> Path:
     return aux_dir / HIGHWATER_FILE
 
 
-def _load_position_highwater(aux_dir: Path) -> dict[str, dict[str, Any]]:
-    data = _read_json_safe(position_highwater_path(aux_dir))
+def _read_position_highwater(aux_dir: Path) -> tuple[dict[str, dict[str, Any]], str]:
+    """Return (records, status) where status is missing, ok, or corrupt."""
+    path = position_highwater_path(aux_dir)
+    if not path.is_file():
+        return {}, "missing"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}, "corrupt"
     if not isinstance(data, dict):
-        return {}
+        return {}, "corrupt"
     raw = data.get("positions")
+    if raw is None:
+        return {}, "ok"
     if not isinstance(raw, dict):
-        return {}
-    return {str(k): dict(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+        return {}, "corrupt"
+    records = {str(k): dict(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+    return records, "ok"
+
+
+def _backup_corrupt_highwater(aux_dir: Path) -> None:
+    src = position_highwater_path(aux_dir)
+    if not src.is_file():
+        return
+    dst = src.with_name(src.name + ".corrupt")
+    try:
+        dst.write_bytes(src.read_bytes())
+        os.chmod(dst, 0o600)
+    except OSError:
+        return
+
+
+def _load_position_highwater(aux_dir: Path) -> dict[str, dict[str, Any]]:
+    records, _status = _read_position_highwater(aux_dir)
+    return records
+
+
+_HIGHWATER_RESET_REASONS = frozenset({"cost_changed_gt_3pct", "decision_id_changed"})
+
+
+def _merge_highwater_record(disk: dict[str, Any] | None, cand: dict[str, Any]) -> dict[str, Any]:
+    """Monotonic peak merge. Alert flags stay on the disk record until ack commits them.
+
+    A cost or decision reset replaces the peak. An ex-dividend rebase keeps the
+    session peak and does not max it with the pre-rights disk peak.
+    """
+    cand_clean = {k: v for k, v in cand.items() if k != "peak_rebase"}
+    if not isinstance(disk, dict):
+        return cand_clean
+    if cand.get("reset_reason") in _HIGHWATER_RESET_REASONS:
+        out = dict(cand_clean)
+        out["first_profit_alerted"] = False
+        out["trailing_alerted_tier"] = None
+        out["ex_dividend_shield"] = False
+        return out
+    if cand.get("peak_rebase") or cand.get("ex_dividend_shield") is True:
+        out = dict(disk)
+        out.update(cand_clean)
+        out["first_profit_alerted"] = bool(disk.get("first_profit_alerted"))
+        disk_tier = disk.get("trailing_alerted_tier")
+        out["trailing_alerted_tier"] = disk_tier if disk_tier in ("warn", "clear") else None
+        out["ever_above_ma10"] = bool(disk.get("ever_above_ma10")) or bool(cand.get("ever_above_ma10"))
+        return out
+    out = dict(disk)
+    for key, value in cand_clean.items():
+        if key in ("first_profit_alerted", "trailing_alerted_tier", "peak_price", "peak_pnl_pct", "ever_above_ma10"):
+            continue
+        out[key] = value
+    disk_peak = _parse_positive_float(disk.get("peak_price"))
+    cand_peak = _parse_positive_float(cand.get("peak_price"))
+    peaks = [v for v in (disk_peak, cand_peak) if v is not None]
+    if peaks:
+        out["peak_price"] = round(max(peaks), 4)
+        if cand_peak is not None and (disk_peak is None or cand_peak >= disk_peak):
+            out["peak_date"] = cand.get("peak_date") or disk.get("peak_date")
+    disk_pnl = _parse_float(disk.get("peak_pnl_pct"))
+    cand_pnl = _parse_float(cand.get("peak_pnl_pct"))
+    pnls = [v for v in (disk_pnl, cand_pnl) if v is not None]
+    out["peak_pnl_pct"] = round(max(pnls), 4) if pnls else None
+    out["ever_above_ma10"] = bool(disk.get("ever_above_ma10")) or bool(cand.get("ever_above_ma10"))
+    out["first_profit_alerted"] = bool(disk.get("first_profit_alerted"))
+    disk_tier = disk.get("trailing_alerted_tier")
+    out["trailing_alerted_tier"] = disk_tier if disk_tier in ("warn", "clear") else None
+    if cand.get("ex_dividend_shield") is False:
+        out["ex_dividend_shield"] = False
+        if cand.get("reset_reason") in (None, ""):
+            out["reset_reason"] = None
+    return out
+
+
+def _commit_highwater_flags(aux_dir: Path, thscode: str, commit: dict[str, Any], now: dt.datetime) -> bool:
+    """Persist alert flags only after a delivered ack. Returns True when a record changed."""
+    with _highwater_lock(aux_dir):
+        records, status = _read_position_highwater(aux_dir)
+        if status == "corrupt":
+            _backup_corrupt_highwater(aux_dir)
+            return False
+        rec = records.get(thscode)
+        if not isinstance(rec, dict):
+            return False
+        changed = False
+        if commit.get("first_profit_alerted") is True and not rec.get("first_profit_alerted"):
+            rec["first_profit_alerted"] = True
+            changed = True
+        tier = commit.get("trailing_alerted_tier")
+        old_tier = rec.get("trailing_alerted_tier")
+        if (
+            isinstance(tier, str)
+            and tier in ("warn", "clear")
+            and _TRAILING_TIER_RANK.get(tier, 0) > _TRAILING_TIER_RANK.get(old_tier, 0)
+        ):
+            rec["trailing_alerted_tier"] = tier
+            changed = True
+        if changed:
+            rec["updated_at"] = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
+            records[thscode] = rec
+            _write_position_highwater(aux_dir, records, now)
+        return changed
 
 
 def _write_position_highwater(aux_dir: Path, records: dict[str, dict[str, Any]], now: dt.datetime) -> Path:
@@ -332,29 +461,67 @@ def _write_position_highwater(aux_dir: Path, records: dict[str, dict[str, Any]],
     return path
 
 
+def _prev_trade_date(aux_dir: Path, trade_date: str) -> str | None:
+    year = int(trade_date[:4])
+    merged: set[str] = set()
+    for y in (year, year - 1):
+        dates, _meta = load_cached_calendar(y, runtime_dir=aux_dir)
+        if dates:
+            merged.update(dates)
+    prior = [d for d in sorted(merged) if d < trade_date]
+    return prior[-1] if prior else None
+
+
+def _market_light_from_state_chain(aux_dir: Path, trade_date: str) -> str | None:
+    """Last usable T-1 chain record whose flags.market_light is an official color."""
+    chain_path = aux_dir / f"{trade_date}.jsonl"
+    if not chain_path.is_file():
+        return None
+    try:
+        records = _read_jsonl(chain_path)
+    except (OSError, json.JSONDecodeError):
+        return None
+    for rec in reversed(records):
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("trade_date") or "")[:10] != trade_date:
+            continue
+        if rec.get("usable_as_baseline") is False:
+            continue
+        flags = rec.get("flags")
+        if not isinstance(flags, dict):
+            continue
+        light = str(flags.get("market_light") or "").strip().lower()
+        if light in ("green", "yellow", "red"):
+            return light
+    return None
+
+
 def _resolve_regime_light(aux_dir: Path, trade_date: str) -> tuple[str, bool, str]:
-    """Resolve T-1 close regime light: tailwind=green, headwind=red, transition=yellow else conservative fallback."""
+    """Resolve T-1 official market_light. Style fit is never a stand-in. Missing or stale -> +5% fallback."""
+    prev = _prev_trade_date(aux_dir, trade_date)
+    if prev:
+        chain_light = _market_light_from_state_chain(aux_dir, prev)
+        if chain_light in ("green", "yellow", "red"):
+            return chain_light, False, "state_chain_market_light"
+    payload: dict[str, Any] | None = None
+    status = "missing_cache"
     try:
         from runtime_regime_context import load_regime_context_cache
-        payload, _status, _gap = load_regime_context_cache(
+        loaded, status, _gap = load_regime_context_cache(
             aux_dir,
             strictly_before_date=trade_date,
+            expected_date=prev,
             require_close_only=True,
         )
+        payload = loaded if isinstance(loaded, dict) else None
     except Exception:
         payload = None
-    if isinstance(payload, dict):
+        status = "missing_cache"
+    if status == "loaded" and isinstance(payload, dict) and payload.get("is_stale_for_trade_date") is not True:
         explicit = str(payload.get("market_light") or "").strip().lower()
         if explicit in ("green", "yellow", "red"):
             return explicit, False, "regime_context_market_light"
-        style = payload.get("style_regime") if isinstance(payload.get("style_regime"), dict) else {}
-        fit = str(style.get("personal_style_fit") or "").strip().lower()
-        if fit == "tailwind":
-            return "green", False, "regime_context_tailwind"
-        if fit == "headwind":
-            return "red", False, "regime_context_headwind"
-        if fit == "transition":
-            return "yellow", False, "regime_context_transition"
     return "yellow", True, "fallback_no_t1_regime_light"
 
 
@@ -881,7 +1048,7 @@ def _position_severity_rank(event: dict[str, Any]) -> int:
         elif ctype == "deep_loss_alert" and cond.get("severity") == "emergency":
             best = min(best, 1)
         elif ctype == "hard_stop":
-            best = min(best, 1)
+            best = min(best, 2)
         elif ctype == "deep_loss_alert":
             best = min(best, 2)
         elif ctype == "trailing_profit_stop" and cond.get("tier") == "clear":
@@ -923,14 +1090,14 @@ def _event_priority_key(event: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _event_exempt_from_avoidance(event: dict[str, Any]) -> bool:
-    """Stop-stage cards must still fire on the 10:30 / 14:40 scheduled slots.
+    """Only close-confirm may cross an avoidance window.
 
-    Those slots sit inside avoidance windows. Observation, close-confirm and hard-stop
-    stages are the point of those slots; other position noise stays suppressed.
+    Morning intraday_watch stays inside the window gate. hard_stop_immediate is
+    already exempt because the event is marked is_emergency.
     """
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     for cond in payload.get("conditions") or []:
-        if isinstance(cond, dict) and cond.get("stop_stage") in ("intraday_watch", "close_confirm", "hard_stop_immediate"):
+        if isinstance(cond, dict) and cond.get("stop_stage") == "close_confirm":
             return True
     return False
 
@@ -1382,11 +1549,15 @@ def clear_position_state(
     if not state_exists and not events_exists and not highwater_exists:
         return {"status": "noop", "thscode": norm, "trade_date": day_iso}
     with _sentinel_lock(sdir):
-        state = _load_state_unlocked(sdir, day_iso)
-        hw_records = _load_position_highwater(aux_dir)
-        hw_removed = 1 if hw_records.pop(norm, None) is not None else 0
-        if hw_removed:
-            _write_position_highwater(aux_dir, hw_records, current)
+        with _highwater_lock(aux_dir):
+            state = _load_state_unlocked(sdir, day_iso)
+            hw_records, hw_status = _read_position_highwater(aux_dir)
+            if hw_status == "corrupt":
+                _backup_corrupt_highwater(aux_dir)
+                hw_records = {}
+            hw_removed = 1 if hw_records.pop(norm, None) is not None else 0
+            if hw_removed or hw_status == "corrupt":
+                _write_position_highwater(aux_dir, hw_records, current)
         if only_peak:
             peaks = state.setdefault("position_peak_pnl_pct", {})
             removed = 1 if peaks.pop(norm, None) is not None else 0
@@ -1775,24 +1946,52 @@ def _evaluate_position_events(
         )
         contract_effective_date = str((overlay or {}).get("effective_date") or "")[:10]
         contract_t1_locked = bool(contract_open and contract_effective_date == trade_date)
-        t_plus_1_locked = snapshot_t1_locked or contract_t1_locked
+        explicit_positive_qty = bool(
+            available_raw is not None and available_qty is not None and available_qty > 0.0
+        )
+        override_t1_locked = bool(
+            pos.get("intraday_added") is True
+            and pos.get("price") is None
+            and not explicit_positive_qty
+        )
+        t_plus_1_locked = snapshot_t1_locked or contract_t1_locked or override_t1_locked
         t_plus_1_reasons: list[str] = []
         if snapshot_t1_locked:
             t_plus_1_reasons.append("available_qty_zero")
         if contract_t1_locked:
             t_plus_1_reasons.append("open_contract_effective_today")
+        if override_t1_locked:
+            t_plus_1_reasons.append("intraday_override_added")
 
         valid_ma10 = ma10 if (ma10 is not None and ma10 > 0.0 and not ma10_unadjusted) else None
-        entry_below_ma10 = False
-        if valid_ma10 is not None:
-            if not is_ex_div and cost is not None and cost > 0.0:
-                entry_below_ma10 = cost < valid_ma10
+        shield_levels = bool(is_ex_div or has_ex_div_marker)
+        old_hw = highwater_store.get(thscode) if isinstance(highwater_store.get(thscode), dict) else None
+        stored_ever_above = bool(isinstance(old_hw, dict) and old_hw.get("ever_above_ma10") is True)
+        old_peak_for_regime = _parse_positive_float((old_hw or {}).get("peak_price")) if isinstance(old_hw, dict) else None
+        ever_above_ma10 = stored_ever_above
+        if valid_ma10 is not None and not shield_levels:
+            if (prev is not None and prev >= valid_ma10) or cur >= valid_ma10 or (
+                old_peak_for_regime is not None and old_peak_for_regime >= valid_ma10
+            ):
+                ever_above_ma10 = True
+        entry_under_ma10 = False
+        if valid_ma10 is not None and not shield_levels:
+            if cost is not None and cost > 0.0:
+                entry_under_ma10 = cost < valid_ma10
             else:
                 ez = (overlay or {}).get("entry_zone")
                 if isinstance(ez, list) and len(ez) == 2:
                     ez_vals = [_parse_float(v) for v in ez]
                     if all(v is not None and v > 0.0 for v in ez_vals):
-                        entry_below_ma10 = max(v for v in ez_vals if v is not None) < valid_ma10
+                        entry_under_ma10 = max(v for v in ez_vals if v is not None) < valid_ma10
+        never_above_ma10 = bool(
+            valid_ma10 is not None
+            and not ever_above_ma10
+            and (prev is None or prev < valid_ma10)
+            and (old_peak_for_regime is None or old_peak_for_regime < valid_ma10)
+            and cur < valid_ma10
+        )
+        entry_below_ma10 = bool(entry_under_ma10 and never_above_ma10)
         entry_regime = "left_rebound" if entry_below_ma10 else "right_trend"
         ma10_role = "overhead_resistance_trim_zone" if entry_regime == "left_rebound" else "trend_defense_reference"
         ma10_resistance_watch = bool(
@@ -1802,15 +2001,20 @@ def _evaluate_position_events(
         )
 
         contract_inv = _parse_positive_float((overlay or {}).get("invalidation_price")) if contract_open else None
+        if shield_levels:
+            contract_inv = None
         static_hard_stop, effective_hard_stop, hard_stop_basis, hard_stop_pct = _resolve_hard_stop_level(
             cost=cost,
             board_tier=board_tier,
-            is_ex_div=is_ex_div,
+            is_ex_div=shield_levels,
             contract_invalidation_price=contract_inv,
         )
         hard_stop_hit = bool(
-            (static_hard_stop is not None and cur <= static_hard_stop + 1e-9)
-            or (contract_inv is not None and cur <= contract_inv + 1e-9)
+            not shield_levels
+            and (
+                (static_hard_stop is not None and cur <= static_hard_stop + 1e-9)
+                or (contract_inv is not None and cur <= contract_inv + 1e-9)
+            )
         )
 
         broke_ma10 = bool(valid_ma10 is not None and cur < valid_ma10)
@@ -1859,9 +2063,8 @@ def _evaluate_position_events(
             )
             trigger_signals: list[str] = []
             if effective_track in ("trend", "unknown") or intraday_promoted:
-                # Left-side entries suppress the standalone MA10-break card, but a real round-trip
-                # back into the +0~2.5% band can still arm profit protection.
-                if broke_ma10:
+                # Left-rebound treats MA10 as overhead resistance, not a profit-protection trigger.
+                if broke_ma10 and entry_regime != "left_rebound":
                     trigger_signals.append("below_ma10")
             if effective_track in ("active", "unknown"):
                 if drawdown_hit:
@@ -1925,18 +2128,29 @@ def _evaluate_position_events(
         if ex_div_record_guard:
             now_iso = now.astimezone(SHANGHAI).isoformat(timespec="seconds")
             old_rec = highwater_store.get(thscode) if isinstance(highwater_store.get(thscode), dict) else {}
+            session_extreme = cur if high is None else max(cur, high)
+            already_shielded_today = bool(
+                old_rec.get("ex_dividend_shield") is True and str(old_rec.get("peak_date") or "")[:10] == trade_date
+            )
+            if already_shielded_today:
+                prior_peak = _parse_positive_float(old_rec.get("peak_price")) or cur
+                ex_peak = max(prior_peak, session_extreme)
+            else:
+                ex_peak = session_extreme
             highwater_updates[thscode] = {
                 "code": thscode,
                 "cost_price": old_rec.get("cost_price"),
                 "entry_date": old_rec.get("entry_date") or trade_date,
-                "peak_price": round(cur, 4),
+                "peak_price": round(ex_peak, 4),
                 "peak_pnl_pct": None,
                 "peak_date": trade_date,
                 "first_profit_alerted": bool(old_rec.get("first_profit_alerted")),
-                "trailing_alerted_tier": None,
+                "trailing_alerted_tier": old_rec.get("trailing_alerted_tier") if old_rec.get("trailing_alerted_tier") in ("warn", "clear") else None,
                 "decision_id": old_rec.get("decision_id"),
+                "ever_above_ma10": bool(old_rec.get("ever_above_ma10")),
                 "ex_dividend_shield": True,
                 "reset_reason": "ex_dividend_day",
+                "peak_rebase": True,
                 "updated_at": now_iso,
             }
         else:
@@ -1958,33 +2172,46 @@ def _evaluate_position_events(
                 ):
                     reset_reason = "decision_id_changed"
 
+            fresh_entry_date = (overlay or {}).get("effective_date") or trade_date
+
+            def _same_day_position(entry_date_raw: Any) -> bool:
+                if t_plus_1_locked or pos.get("intraday_added") is True:
+                    return True
+                return str(entry_date_raw or "")[:10] == trade_date
+
             if reset_reason is not None:
                 record: dict[str, Any] = {
                     "code": thscode,
                     "cost_price": cost,
-                    "entry_date": (overlay or {}).get("effective_date") or trade_date,
+                    "entry_date": fresh_entry_date,
                     "peak_price": round(cur, 4),
                     "peak_pnl_pct": unrealized_pnl_pct,
                     "peak_date": trade_date,
                     "first_profit_alerted": False,
                     "trailing_alerted_tier": None,
                     "decision_id": contract_decision_id,
+                    "ever_above_ma10": ever_above_ma10,
+                    "ex_dividend_shield": False,
                     "reset_reason": reset_reason,
                     "updated_at": now_iso,
                 }
             elif old_rec is None:
-                peak_price = cur if high is None else max(cur, high)
+                entry_date_new = fresh_entry_date
+                peak_price = cur if _same_day_position(entry_date_new) or high is None else max(cur, high)
                 peak_pnl = round((peak_price / cost - 1.0) * 100.0, 4) if (cost is not None and cost > 0.0) else None
                 record = {
                     "code": thscode,
                     "cost_price": cost,
-                    "entry_date": (overlay or {}).get("effective_date") or trade_date,
+                    "entry_date": entry_date_new,
                     "peak_price": round(peak_price, 4),
                     "peak_pnl_pct": peak_pnl,
                     "peak_date": trade_date,
                     "first_profit_alerted": False,
                     "trailing_alerted_tier": None,
                     "decision_id": contract_decision_id,
+                    "ever_above_ma10": ever_above_ma10,
+                    "ex_dividend_shield": False,
+                    "reset_reason": None,
                     "updated_at": now_iso,
                 }
             else:
@@ -1995,9 +2222,15 @@ def _evaluate_position_events(
                 if contract_decision_id is not None:
                     record["decision_id"] = contract_decision_id
                 if not record.get("entry_date"):
-                    record["entry_date"] = (overlay or {}).get("effective_date") or trade_date
+                    record["entry_date"] = fresh_entry_date
+                record["ever_above_ma10"] = ever_above_ma10
+                record["ex_dividend_shield"] = False
+                record["reset_reason"] = None
                 old_peak_price = _parse_positive_float(record.get("peak_price")) or cur
-                candidate_peak = cur if high is None else max(cur, high)
+                if _same_day_position(record.get("entry_date")):
+                    candidate_peak = cur
+                else:
+                    candidate_peak = cur if high is None else max(cur, high)
                 if candidate_peak > old_peak_price:
                     record["peak_price"] = round(candidate_peak, 4)
                     record["peak_date"] = trade_date
@@ -2106,56 +2339,57 @@ def _evaluate_position_events(
         }
         # Hard stop is immediate: it must not wait out a morning MA10-watch cooldown or the daily quota.
         is_emergency_event = bool(is_limit_down or is_deep_loss_emergency or ("hard_stop_immediate" in stop_stages))
+        has_trailing_clear = any(
+            isinstance(c, dict) and c.get("type") == "trailing_profit_stop" and c.get("tier") == "clear"
+            for c in conditions
+        )
+        has_trailing_warn = any(
+            isinstance(c, dict) and c.get("type") == "trailing_profit_stop" and c.get("tier") == "warn"
+            for c in conditions
+        )
         extra_upgrade_keys: list[str] = []
-        if is_limit_down:
-            dedupe_suffix = ":limit_down"
-            upgrade_key: str | None = f"pos:{thscode}:limit_down"
-            if is_deep_loss_emergency:
-                extra_upgrade_keys.append(f"pos:{thscode}:deep_loss_10")
-        elif is_deep_loss_emergency:
-            dedupe_suffix = ":deep_loss_10"
-            upgrade_key = f"pos:{thscode}:deep_loss_10"
-        else:
-            dedupe_suffix = ""
-            upgrade_key = None
-        if "hard_stop_immediate" in stop_stages:
-            hard_key = f"pos:{thscode}:hard_stop"
-            if upgrade_key is None:
-                upgrade_key = hard_key
-                if dedupe_suffix == "":
-                    dedupe_suffix = ":hard_stop"
-            elif upgrade_key != hard_key:
-                extra_upgrade_keys.append(hard_key)
-        elif "close_confirm" in stop_stages and not is_emergency_event:
-            # Tail confirm upgrades past the 120m intraday_watch cooldown and pending morning card.
-            upgrade_key = f"pos:{thscode}:close_confirm"
-            if dedupe_suffix == "":
-                dedupe_suffix = ":close_confirm"
-        elif (
-            not is_emergency_event
-            and upgrade_key is None
-            and any(
-                isinstance(c, dict) and c.get("type") == "trailing_profit_stop" and c.get("tier") == "clear"
-                for c in conditions
-            )
-        ):
-            # Clear-tier trailing must not wait out the warn-tier 120m cooldown.
-            upgrade_key = f"pos:{thscode}:trailing_clear"
-            if dedupe_suffix == "":
-                dedupe_suffix = ":trailing_clear"
+        upgrade_key: str | None = None
+        dedupe_suffix = ""
 
-        events.append(
-            _build_event(
-                trade_date=trade_date,
-                event_type="position_defense",
-                dedupe_key=f"pos:{thscode}{dedupe_suffix}",
-                cooldown_key=f"pos:{thscode}",
-                upgrade_cooldown_key=upgrade_key,
-                extra_upgrade_cooldown_keys=extra_upgrade_keys or None,
-                is_emergency=is_emergency_event,
-                consumes_quota=not is_emergency_event,
-                now=now,
-                payload={
+        def _take_upgrade(key: str, suffix: str) -> None:
+            nonlocal upgrade_key, dedupe_suffix
+            if upgrade_key is None:
+                upgrade_key = key
+                dedupe_suffix = suffix
+            elif upgrade_key != key and key not in extra_upgrade_keys:
+                extra_upgrade_keys.append(key)
+
+        if is_limit_down:
+            _take_upgrade(f"pos:{thscode}:limit_down", ":limit_down")
+        if is_deep_loss_emergency:
+            _take_upgrade(f"pos:{thscode}:deep_loss_10", ":deep_loss_10")
+        if "hard_stop_immediate" in stop_stages:
+            _take_upgrade(f"pos:{thscode}:hard_stop", ":hard_stop")
+        if not is_emergency_event and has_trailing_clear:
+            _take_upgrade(f"pos:{thscode}:trailing_clear", ":trailing_clear")
+        if not is_emergency_event and "close_confirm" in stop_stages:
+            _take_upgrade(f"pos:{thscode}:close_confirm", ":close_confirm")
+        if not is_emergency_event and has_trailing_warn:
+            _take_upgrade(f"pos:{thscode}:trailing_warn", ":trailing_warn")
+
+        highwater_commit: dict[str, Any] = {}
+        if any(isinstance(c, dict) and c.get("type") == "profit_take_partial" for c in conditions):
+            highwater_commit["first_profit_alerted"] = True
+        trailing_tier = next(
+            (
+                c.get("tier")
+                for c in conditions
+                if isinstance(c, dict) and c.get("type") == "trailing_profit_stop" and c.get("tier") in ("warn", "clear")
+            ),
+            None,
+        )
+        if trailing_tier is not None:
+            highwater_commit["trailing_alerted_tier"] = trailing_tier
+        upgrade_cooldown_sec = (
+            HARD_STOP_UPGRADE_COOLDOWN_SEC if "hard_stop_immediate" in stop_stages else None
+        )
+
+        event_payload: dict[str, Any] = {
                     "thscode": thscode,
                     "name": pos.get("name") or q.get("name") or "",
                     "board_tier": board_tier,
@@ -2205,7 +2439,22 @@ def _evaluate_position_events(
                     "regime_fallback": bool(regime_fallback),
                     "regime_basis": regime_basis,
                     "conditions": conditions,
-                },
+                }
+        if highwater_commit:
+            event_payload["highwater_commit"] = highwater_commit
+        events.append(
+            _build_event(
+                trade_date=trade_date,
+                event_type="position_defense",
+                dedupe_key=f"pos:{thscode}{dedupe_suffix}",
+                cooldown_key=f"pos:{thscode}",
+                upgrade_cooldown_key=upgrade_key,
+                extra_upgrade_cooldown_keys=extra_upgrade_keys or None,
+                is_emergency=is_emergency_event,
+                consumes_quota=not is_emergency_event,
+                upgrade_cooldown_sec=upgrade_cooldown_sec,
+                now=now,
+                payload=event_payload,
             )
         )
 
@@ -3256,35 +3505,19 @@ def run_precheck(
                 pending_regular_count += 1
 
         if not skip_positions and (highwater_updates or holdings_resolved_ok):
-            hw_existing = _load_position_highwater(aux_rdir)
-            hw_merged = dict(hw_existing)
-            for hw_code, hw_rec in highwater_updates.items():
-                hw_merged[hw_code] = hw_rec
-            for enq_ev in enqueued_events:
-                if enq_ev.get("event_type") != "position_defense":
-                    continue
-                epayload = enq_ev.get("payload") if isinstance(enq_ev.get("payload"), dict) else {}
-                hw_code = str(epayload.get("thscode") or "")
-                hw_rec = hw_merged.get(hw_code)
-                if not isinstance(hw_rec, dict):
-                    continue
-                for cond in epayload.get("conditions") or []:
-                    if not isinstance(cond, dict):
-                        continue
-                    if cond.get("type") == "profit_take_partial":
-                        hw_rec["first_profit_alerted"] = True
-                    elif cond.get("type") == "trailing_profit_stop":
-                        tier = cond.get("tier")
-                        old_tier = hw_rec.get("trailing_alerted_tier")
-                        if (
-                            isinstance(tier, str)
-                            and _TRAILING_TIER_RANK.get(tier, 0) > _TRAILING_TIER_RANK.get(old_tier, 0)
-                        ):
-                            hw_rec["trailing_alerted_tier"] = tier
-            if holdings_resolved_ok:
-                hw_merged = {c: r for c, r in hw_merged.items() if c in active_thscodes}
-            if hw_merged != hw_existing:
-                _write_position_highwater(aux_rdir, hw_merged, current)
+            with _highwater_lock(aux_rdir):
+                hw_existing, hw_status = _read_position_highwater(aux_rdir)
+                if hw_status == "corrupt":
+                    _backup_corrupt_highwater(aux_rdir)
+                    hw_existing = {}
+                    deg_delta += 1
+                hw_merged = dict(hw_existing)
+                for hw_code, hw_rec in highwater_updates.items():
+                    hw_merged[hw_code] = _merge_highwater_record(hw_existing.get(hw_code), hw_rec)
+                if holdings_resolved_ok:
+                    hw_merged = {c: r for c, r in hw_merged.items() if c in active_thscodes}
+                if hw_merged != hw_existing or hw_status == "corrupt":
+                    _write_position_highwater(aux_rdir, hw_merged, current)
 
         _save_state_unlocked(sdir, day_iso, latest_state)
         consumable = _has_consumable_event(active_events, current)
@@ -3442,6 +3675,13 @@ def ack_event(
                     state["market_light_updated_at"] = ts_iso
                     state["red_streak"] = 0
                     state["repair_streak"] = 0
+            payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            commit = payload.get("highwater_commit") if isinstance(payload.get("highwater_commit"), dict) else None
+            if ev.get("event_type") == "position_defense" and commit:
+                aux_dir = _resolve_aux_runtime_dir(runtime_dir, sdir)
+                code = str(payload.get("thscode") or "")
+                if code:
+                    _commit_highwater_flags(aux_dir, code, commit, current)
 
             ev["status"] = "delivered"
             ev["acked_at"] = ts_iso

@@ -1361,6 +1361,18 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "000001.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.5, "track": "trend", "prev_close_for_ex_div": 10.0},
             "000002.SZ": {"ma10": 10.0, "ma20": 9.8, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
         })
+        # ever_above_ma10 keeps this name on the right-trend path after MA10 rises above cost.
+        (self.runtime_dir / "position_highwater.json").write_text(json.dumps({
+            "schema_version": 1,
+            "positions": {
+                "000001.SZ": {
+                    "code": "000001.SZ", "cost_price": 9.5, "entry_date": "2026-12-18",
+                    "peak_price": 9.9, "peak_pnl_pct": 4.2, "peak_date": "2026-12-24",
+                    "first_profit_alerted": True, "trailing_alerted_tier": None,
+                    "ever_above_ma10": True,
+                },
+            },
+        }), encoding="utf-8")
         held = _make_holdings([
             # ~75% of holdings MV -> overweight_alert=True
             {"code": "000001", "thscode": "000001.SZ", "exchange": "SZ", "name": "合成重仓", "quantity": 3000, "cost": 9.5, "price": 10.0},
@@ -1368,7 +1380,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         ])
         # Portfolio prev MV = 30k + 10k = 40k; day pct = (30k*(-3%) + 10k*(-1%))/40k = -2.5%; HS300 = 0.0% -> alpha = -2.5pp (<= -2.0 warning)
         quotes_warn = {
-            "000001.SZ": {"name": "合成重仓", "cur": 9.7, "prev": 10.0, "open": 9.95, "high": 9.98, "low": 9.65, "pct": -3.0, "turn": 2.0},
+            # high stays under the seeded peak 9.9 so a cross-day bar cannot arm trailing at +5%.
+            "000001.SZ": {"name": "合成重仓", "cur": 9.7, "prev": 10.0, "open": 9.85, "high": 9.85, "low": 9.65, "pct": -3.0, "turn": 2.0},
             "000002.SZ": {"name": "合成轻仓", "cur": 9.9, "prev": 10.0, "open": 10.0, "high": 10.05, "low": 9.88, "pct": -1.0, "turn": 1.0},
             "000300.SH": {"name": "沪深300", "cur": 4000.0, "prev": 4000.0, "pct": 0.0},
         }
@@ -1551,6 +1564,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "000008.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
             "000009.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
             "000010.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000011.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
+            "000012.SZ": {"ma10": 10.5, "ma20": 10.0, "avg_turn_5d": 2.0, "track": "trend", "prev_close_for_ex_div": 10.0},
         })
         held = _make_holdings([
             # 000001: low-risk surge +5% (rank 4) — MUST be dropped when regular quota=8 is full!
@@ -1570,6 +1585,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             {"code": "000008", "thscode": "000008.SZ", "exchange": "SZ", "name": "合成普跌8", "quantity": 6000, "cost": 10.0, "price": 10.0},
             {"code": "000009", "thscode": "000009.SZ", "exchange": "SZ", "name": "合成普跌9", "quantity": 4000, "cost": 10.0, "price": 10.0},
             {"code": "000010", "thscode": "000010.SZ", "exchange": "SZ", "name": "合成普跌10", "quantity": 2000, "cost": 10.0, "price": 10.0},
+            {"code": "000011", "thscode": "000011.SZ", "exchange": "SZ", "name": "合成普跌11", "quantity": 9000, "cost": 10.0, "price": 10.0},
+            {"code": "000012", "thscode": "000012.SZ", "exchange": "SZ", "name": "合成普跌12", "quantity": 7000, "cost": 10.0, "price": 10.0},
         ])
         quotes = {
             "000001.SZ": {"name": "合成低危涨", "cur": 10.5, "prev": 10.0, "open": 10.1, "high": 10.5, "low": 10.1, "pct": 5.0, "turn": 2.0},
@@ -1582,6 +1599,8 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "000008.SZ": {"name": "合成普跌8", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
             "000009.SZ": {"name": "合成普跌9", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
             "000010.SZ": {"name": "合成普跌10", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000011.SZ": {"name": "合成普跌11", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
+            "000012.SZ": {"name": "合成普跌12", "cur": 9.5, "prev": 10.0, "open": 9.9, "high": 9.9, "low": 9.45, "pct": -5.0, "turn": 2.0},
             # HS300 down -3% so portfolio_negative_alpha doesn't trigger here
             "000300.SH": {"name": "沪深300", "cur": 3880.0, "prev": 4000.0, "pct": -3.0},
         }
@@ -1591,18 +1610,20 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: quotes,
         )
         self.assertEqual(code, 0)
-        # Main-board -8.5% is inside the -6% hard stop, so 000002/000005 are emergency and free regular quota.
-        # 3 emergencies + 7 regulars (6 plunges and the +5% partial/surge) = 10. Nothing is past the cap of 8.
-        self.assertEqual(res["enqueued_count"], 10)
+        # 3 emergencies (deep-loss and two hard stops) do not consume the cap.
+        # 8 regular plunges fill cap=8, so the rank-4 surge 000001.SZ is dropped.
+        self.assertEqual(res["enqueued_count"], 11)
         claimed_codes: list[str] = []
-        for _ in range(10):
+        for _ in range(11):
             rc, ev = ris.claim_event(now=now, state_dir=self.state_dir)
             self.assertEqual(rc, 0)
             assert ev is not None
             claimed_codes.append(ev["payload"]["thscode"])
+        self.assertNotIn("000001.SZ", claimed_codes)
+        self.assertEqual(claimed_codes[0], "000006.SZ")
         self.assertEqual(
-            claimed_codes,
-            ["000005.SZ", "000006.SZ", "000002.SZ", "000004.SZ", "000007.SZ", "000008.SZ", "000009.SZ", "000010.SZ", "000003.SZ", "000001.SZ"],
+            claimed_codes[1:3],
+            ["000005.SZ", "000002.SZ"],
         )
 
     def test_action_card_privacy_zero_leak_heartbeat_and_feishu_gate(self) -> None:
