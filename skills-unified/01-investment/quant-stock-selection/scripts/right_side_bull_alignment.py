@@ -43,6 +43,7 @@ EARLY_STAGE_MAX_RET_20D_PCT = 35.0
 INVALIDATION_DROP_PCT = -5.0
 INVALIDATION_VOL_RATIO = 2.0
 LOOKBACK_CALENDAR_DAYS = 140
+CLUSTER_TOP_N = 15
 
 WEIGHTS: dict[str, int] = {
     "short_mid_bull_alignment": 25,
@@ -549,6 +550,9 @@ def _load_symbol_names(
     *,
     lock_path: Path | None = None,
     cache_dir: Path = SECTOR_CACHE_DIR,
+    constituent_names: dict[str, str] | None = None,
+    constituent_dates: set[str] | None = None,
+    constituent_added: int | None = None,
 ) -> tuple[dict[str, str], list[str], list[str], list[str]]:
     """Load optional stock names from local v_symbol and cached sector constituents."""
     names: dict[str, str] = {}
@@ -576,36 +580,85 @@ def _load_symbol_names(
     except (RuntimeError, OSError) as exc:
         warnings.append(f"v_symbol 名称查询失败（已降级）: {exc}")
 
-    if cache_dir.is_dir():
-        cache_added = 0
-        for path in sorted(cache_dir.glob("constituents_*.json")):
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                fetched_at = payload.get("fetched_at")
-                if isinstance(fetched_at, str) and len(fetched_at) >= 10:
-                    cache_dates.add(fetched_at[:10])
-                items = payload.get("items")
-                if not isinstance(items, list):
-                    continue
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    code = item.get("code")
-                    name = item.get("name")
-                    if (
-                        isinstance(code, str)
-                        and isinstance(name, str)
-                        and code.strip()
-                        and name.strip()
-                        and code.strip() not in names
-                    ):
-                        names[code.strip()] = name.strip()
-                        cache_added += 1
-            except (OSError, json.JSONDecodeError, TypeError):
-                continue
-        if cache_added > 0:
-            sources.append(f"cache:sector-universe({cache_added})")
+    if constituent_names is None:
+        constituent_names, _meta, cache_dates_found, cache_added = _scan_sector_cache(cache_dir)
+    else:
+        cache_dates_found = constituent_dates or set()
+        cache_added = int(constituent_added or 0)
+    cache_dates.update(cache_dates_found)
+    for code, name in constituent_names.items():
+        if code not in names:
+            names[code] = name
+    if cache_added > 0:
+        sources.append(f"cache:sector-universe({cache_added})")
     return names, sources, sorted(cache_dates), warnings
+
+
+def _catalog_labels(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError, TypeError):
+        return {}
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return {}
+    labels: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("thscode") or item.get("index_code")
+        name = item.get("name")
+        if isinstance(code, str) and isinstance(name, str) and code.strip() and name.strip():
+            labels[code.strip().upper()] = name.strip()
+    return labels
+
+
+def _scan_sector_cache(cache_dir: Path) -> tuple[dict[str, str], dict[str, dict[str, Any]], set[str], int]:
+    """One pass over catalog + constituents. Names stay display-cased; meta keys are uppercased."""
+    names: dict[str, str] = {}
+    meta: dict[str, dict[str, Any]] = {}
+    cache_dates: set[str] = set()
+    added = 0
+    if not cache_dir.is_dir():
+        return names, meta, cache_dates, added
+    industries = _catalog_labels(cache_dir / "catalog_industry.json")
+    concepts = _catalog_labels(cache_dir / "catalog_cn_concept.json")
+    for path in sorted(cache_dir.glob("constituents_*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        fetched_at = payload.get("fetched_at")
+        if isinstance(fetched_at, str) and len(fetched_at) >= 10:
+            cache_dates.add(fetched_at[:10])
+        index_code = str(payload.get("index_code") or "").strip().upper()
+        industry = industries.get(index_code)
+        concept = None if industry else concepts.get(index_code)
+        items = payload.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_code = item.get("code")
+            raw_name = item.get("name")
+            if not isinstance(raw_code, str) or not raw_code.strip():
+                continue
+            code = raw_code.strip()
+            key = code.upper()
+            if isinstance(raw_name, str) and raw_name.strip() and code not in names:
+                names[code] = raw_name.strip()
+                added += 1
+            slot = meta.setdefault(key, {"industry": None, "concepts": []})
+            if industry and not slot["industry"]:
+                slot["industry"] = industry
+            if concept and concept not in slot["concepts"]:
+                slot["concepts"].append(concept)
+    return names, meta, cache_dates, added
 
 
 def _is_st_name(name: str | None) -> bool:
@@ -655,6 +708,116 @@ def _candidate_sort_key(cand: dict[str, Any]) -> tuple[Any, ...]:
     return (non_chasing_rank, stage_rank, bias_val, -vr_val, str(cand.get("code") or ""))
 
 
+def _theme_labels(meta: dict[str, Any] | None) -> tuple[str | None, list[str]]:
+    if not isinstance(meta, dict):
+        return None, []
+    industry = meta.get("industry")
+    industry_name = industry.strip() if isinstance(industry, str) and industry.strip() else None
+    concepts: list[str] = []
+    single = meta.get("concept")
+    if isinstance(single, str) and single.strip():
+        concepts.append(single.strip())
+    many = meta.get("concepts")
+    if isinstance(many, list):
+        concepts.extend(item.strip() for item in many if isinstance(item, str) and item.strip())
+    return industry_name, list(dict.fromkeys(concepts))
+
+
+def _load_sector_meta(
+    cache_dir: Path,
+    explicit: dict[str, Any] | None = None,
+    catalog_meta: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Read-only code→industry/concept map. Catalog constituents first, then optional overlays."""
+    if catalog_meta is None:
+        _names, catalog_meta, _dates, _added = _scan_sector_cache(cache_dir)
+    merged: dict[str, dict[str, Any]] = {
+        code: {"industry": slot.get("industry"), "concepts": list(slot.get("concepts") or [])}
+        for code, slot in catalog_meta.items()
+        if isinstance(slot, dict)
+    }
+    path = cache_dir / "code_sector_map.json"
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeError):
+            raw = None
+        if isinstance(raw, dict):
+            for code, meta in raw.items():
+                if isinstance(code, str) and isinstance(meta, dict):
+                    merged[code.strip().upper()] = meta
+    if explicit:
+        for code, meta in explicit.items():
+            if isinstance(code, str) and isinstance(meta, dict):
+                merged[code.strip().upper()] = meta
+    return merged
+
+
+def summarize_clusters(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count eligible hits by industry and concept. No labels → empty summary."""
+    empty = {
+        "cluster_meta_available": False,
+        "cluster_summary": {"industries": [], "concepts": []},
+    }
+    ignored_status = {
+        "excluded_st",
+        "excluded_min_turnover",
+        "excluded_missing_turnover",
+        "insufficient_data",
+    }
+    usable = []
+    for row in rows:
+        if row.get("status") in ignored_status:
+            continue
+        industry, concepts = _theme_labels(row)
+        if industry or concepts:
+            usable.append((row, industry, concepts))
+    if not usable:
+        return empty
+
+    def _touch(bucket: dict[str, dict[str, int]], label: str, *, eligible: bool, early: bool) -> None:
+        rec = bucket.setdefault(label, {"sample": 0, "eligible": 0, "early": 0})
+        rec["sample"] += 1
+        if eligible:
+            rec["eligible"] += 1
+            if early:
+                rec["early"] += 1
+
+    industries: dict[str, dict[str, int]] = {}
+    concepts_bucket: dict[str, dict[str, int]] = {}
+    for row, industry, concepts in usable:
+        eligible = row.get("status") == "eligible"
+        early = eligible and row.get("stage_tag") == "early_stage"
+        if industry:
+            _touch(industries, industry, eligible=eligible, early=early)
+        for concept in concepts:
+            _touch(concepts_bucket, concept, eligible=eligible, early=early)
+
+    def _pack(bucket: dict[str, dict[str, int]], kind: str) -> list[dict[str, Any]]:
+        items = []
+        for name, rec in bucket.items():
+            sample = rec["sample"]
+            items.append({
+                "name": name,
+                "kind": kind,
+                "eligible_count": rec["eligible"],
+                "sample_count": sample,
+                "eligible_share": round(rec["eligible"] / sample, 4) if sample else 0.0,
+                "early_stage_count": rec["early"],
+            })
+        items = [item for item in items if item["eligible_count"] > 0]
+        items.sort(key=lambda item: (-item["eligible_count"], -item["early_stage_count"], item["name"]))
+        return items[:CLUSTER_TOP_N]
+
+    return {
+        "cluster_meta_available": True,
+        "cluster_summary": {
+            "industries": _pack(industries, "industry"),
+            "concepts": _pack(concepts_bucket, "concept"),
+        },
+    }
+
+
 def scan_duckdb(
     as_of: str,
     *,
@@ -664,6 +827,7 @@ def scan_duckdb(
     codes: list[str] | None = None,
     lock_path: Path | None = None,
     cache_dir: Path = SECTOR_CACHE_DIR,
+    sector_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read-only batch scan over local DuckDB v_daily_qfq via ~/.cache/hithink-finance-db.lock."""
     as_of_date = _as_date(as_of)
@@ -716,7 +880,15 @@ def scan_duckdb(
         f"WHERE {' AND '.join(where_parts)} ORDER BY thscode, date"
     )
 
-    names_map, name_sources, cache_dates, name_warnings = _load_symbol_names(lock_path=lock_path, cache_dir=cache_dir)
+    constituent_names, catalog_meta, cache_dates_found, cache_added = _scan_sector_cache(cache_dir)
+    names_map, name_sources, cache_dates, name_warnings = _load_symbol_names(
+        lock_path=lock_path,
+        cache_dir=cache_dir,
+        constituent_names=constituent_names,
+        constituent_dates=cache_dates_found,
+        constituent_added=cache_added,
+    )
+    resolved_sector_meta = _load_sector_meta(cache_dir, sector_meta, catalog_meta=catalog_meta)
 
     candidates: list[dict[str, Any]] = []
     status_counts: dict[str, int] = {
@@ -735,6 +907,17 @@ def scan_duckdb(
     rows_exported = 0
     seen_codes: set[str] = set()
     per_code_results: list[dict[str, Any]] = []
+    cluster_rows: list[dict[str, Any]] = []
+
+    def _remember(code: str, status: str, stage_tag: str | None = None) -> None:
+        industry, concepts = _theme_labels(resolved_sector_meta.get(code.strip().upper()))
+        cluster_rows.append({
+            "code": code,
+            "status": status,
+            "stage_tag": stage_tag,
+            "industry": industry,
+            "concepts": concepts,
+        })
 
     def _process_stock(code: str, stock_bars: list[dict[str, Any]]) -> None:
         nonlocal total_scanned, excluded_st_count, st_unverified_missing_name_count
@@ -803,6 +986,11 @@ def scan_duckdb(
         status_counts[st] = status_counts.get(st, 0) + 1
         if codes is not None:
             per_code_results.append(res)
+        stage_tag = None
+        metrics = res.get("metrics") if isinstance(res.get("metrics"), dict) else {}
+        if isinstance(metrics.get("stage_tag"), str):
+            stage_tag = metrics["stage_tag"]
+        _remember(code, st, stage_tag)
         if st == "eligible" and res["candidates"]:
             cand = dict(res["candidates"][0])
             cand["name_known"] = known_name is not None
@@ -936,6 +1124,9 @@ def scan_duckdb(
     }
     if codes is not None:
         report["evaluations"] = per_code_results
+    cluster = summarize_clusters(cluster_rows)
+    report["cluster_summary"] = cluster["cluster_summary"]
+    report["cluster_meta_available"] = cluster["cluster_meta_available"]
     return report
 
 
@@ -1051,17 +1242,34 @@ def main() -> int:
         help="仅批量模式（--as-of）：逗号分隔的证券代码子集（如 002268.SZ,300017.SZ）",
     )
     parser.add_argument("--output", type=Path, default=None, help="可选：将 JSON 报告写入指定文件")
+    parser.add_argument(
+        "--sector-map",
+        type=Path,
+        default=None,
+        help="可选只读 JSON：代码到 industry/concepts 的映射，用于 cluster_summary",
+    )
 
     args = parser.parse_args()
     if args.self_test:
-        if any((args.exclude_st, args.min_turnover_yuan is not None, args.codes is not None, args.max_ma5_bias is not None)):
+        if any((
+            args.exclude_st,
+            args.min_turnover_yuan is not None,
+            args.codes is not None,
+            args.max_ma5_bias is not None,
+            args.sector_map is not None,
+        )):
             parser.error("--self-test cannot be combined with scan/filter options")
         self_test()
         print("self-test: ok (eligible + anti-lookahead + no-match + invalidated + insufficient-data)")
         return 0
 
-    if args.input is not None and any((args.exclude_st, args.min_turnover_yuan is not None, args.codes is not None)):
-        parser.error("--exclude-st, --min-turnover-yuan, and --codes are only valid with --as-of")
+    if args.input is not None and any((
+        args.exclude_st,
+        args.min_turnover_yuan is not None,
+        args.codes is not None,
+        args.sector_map is not None,
+    )):
+        parser.error("--exclude-st, --min-turnover-yuan, --codes, and --sector-map are only valid with --as-of")
 
     try:
         if args.input is not None:
@@ -1070,12 +1278,19 @@ def main() -> int:
             result = apply_ma5_bias_filter(result, args.max_ma5_bias)
         else:
             parsed_codes = _parse_codes(args.codes)
+            explicit_meta = None
+            if args.sector_map is not None:
+                loaded = json.loads(args.sector_map.read_text(encoding="utf-8"))
+                if not isinstance(loaded, dict):
+                    raise ValueError("--sector-map must be a JSON object")
+                explicit_meta = loaded
             result = scan_duckdb(
                 args.as_of,
                 exclude_st=args.exclude_st,
                 max_ma5_bias=args.max_ma5_bias,
                 min_turnover_yuan=args.min_turnover_yuan,
                 codes=parsed_codes,
+                sector_meta=explicit_meta,
             )
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)

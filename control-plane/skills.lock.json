@@ -1,5 +1,5 @@
 {
-  "hash": "3bc8c091089a542437fe2ecfa0d52eac5d27a819bb154732d88b68ef03a44c77",
+  "hash": "0e2646f738682c0c94e801b602091aaba2503dceeea28c52ff43fd9278e20043",
   "profiles": {
     "agent/base": {
       "hash": "793bfca198438412613da3937ad4979c977f8f1820a12506be5b7ab0bff8e751",
@@ -36,7 +36,7 @@
       "total_tokens": 45
     },
     "agent/global": {
-      "hash": "70c618074a487e830fad3e47948bcc30363e56edf06f10e96039485208aee63c",
+      "hash": "1865e82c80fb900c1e11d56e79ab6e8ebef340c0d26fdc98373806b29118acb3",
       "selected_count": 9,
       "skills": [
         {
@@ -112,12 +112,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23",
+          "hash": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477",
           "id": "mode/a-share-intraday-analysis",
           "install_name": "a-share-intraday-analysis",
           "path": "skills-unified/01-investment/a-share-intraday-analysis",
-          "token_estimate": 1554,
-          "tree_sha256": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23"
+          "token_estimate": 1633,
+          "tree_sha256": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477"
         },
         {
           "active_core": false,
@@ -130,10 +130,10 @@
           "tree_sha256": "de7087235ba6a7a997b786d3398ce8d72d20ea0b9083f6ac155f3309b8f4073d"
         }
       ],
-      "total_tokens": 7096
+      "total_tokens": 7175
     },
     "agent/xiaoyuzhou-podcast": {
-      "hash": "9b4d2e31ac30158174e661e9eb6bd1b3233c9c609cf2525b550116aa2d134abf",
+      "hash": "15ca1d02dbaf99829b580aeedfdf78d49447f95dc46c9c4b9b1c5ab790966c82",
       "selected_count": 10,
       "skills": [
         {
@@ -209,12 +209,12 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23",
+          "hash": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477",
           "id": "mode/a-share-intraday-analysis",
           "install_name": "a-share-intraday-analysis",
           "path": "skills-unified/01-investment/a-share-intraday-analysis",
-          "token_estimate": 1554,
-          "tree_sha256": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23"
+          "token_estimate": 1633,
+          "tree_sha256": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477"
         },
         {
           "active_core": false,
@@ -237,10 +237,10 @@
           "tree_sha256": "82c21c6617fd13074ce55ae1a0be2f5621cd411bbb74b41f8f3617728f333042"
         }
       ],
-      "total_tokens": 7638
+      "total_tokens": 7717
     },
     "project/modeskills": {
-      "hash": "d74c4a8fadbe60bec464a32ac1feaaaa481cd0e1880d9b73286b5b9477d822ab",
+      "hash": "b30de1e5ffcfa076300b5c6c00357da6687dea4fce4af12319db7be3143aecbb",
       "selected_count": 7,
       "skills": [
         {
@@ -306,17 +306,17 @@
         {
           "active_core": false,
           "core": false,
-          "hash": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23",
+          "hash": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477",
           "id": "mode/a-share-intraday-analysis",
           "install_name": "a-share-intraday-analysis",
           "path": "skills-unified/01-investment/a-share-intraday-analysis",
-          "token_estimate": 1554,
-          "tree_sha256": "7664040bcca66543c15f03f75b992788046250e692dd2d5bb1923dea10afde23"
+          "token_estimate": 1633,
+          "tree_sha256": "432720211d58a984f76151a7883246ebac36d0300fda1f70d62936e92ceba477"
         }
       ],
-      "total_tokens": 7708
+      "total_tokens": 7787
     }
   },
-  "registry_hash": "4865f25405a82b808b5fd75e69e375f4534ed282a036df4ea1e90046740d782e",
+  "registry_hash": "3d05417eec9167c9c8d0097f44daeb1b246c718daeb1278e56682e9f129a314c",
   "version": 1
 }

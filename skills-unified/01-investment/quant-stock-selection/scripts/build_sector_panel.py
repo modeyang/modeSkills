@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -242,13 +243,74 @@ def _validate_as_of(as_of: dt.date, now: dt.datetime) -> None:
         )
 
 
-def _stock_history(as_of: dt.date, temp_dir: Path) -> tuple[dict[str, list[dict[str, Any]]], int]:
+def _lag_error(latest_day: str, as_of: dt.date, *, sync_attempted: bool) -> RuntimeError:
+    detail = _format_qfq_date_mismatch(latest_day, as_of)
+    payload = {
+        "local_latest_date": latest_day or None,
+        "expected_as_of": as_of.isoformat(),
+        "recommended_cmd": QFQ_SYNC_CMD,
+        "sync_attempted": sync_attempted,
+    }
+    return RuntimeError(detail + "\n" + json.dumps(payload, ensure_ascii=False))
+
+
+def _query_latest_qfq_date() -> str:
     query = _run_hithink("db", "query", "--sql", "SELECT MAX(date) AS latest_date FROM v_daily_qfq")
     rows = query.get("data")
     raw_latest = rows[0].get("latest_date") if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
-    latest_day = str(raw_latest).strip()[:10] if raw_latest not in (None, "") else ""
-    if latest_day != as_of.isoformat():
-        raise RuntimeError(_format_qfq_date_mismatch(latest_day, as_of))
+    return str(raw_latest).strip()[:10] if raw_latest not in (None, "") else ""
+
+
+def _run_qfq_sync(sync_runner: Callable[[], int] | None = None) -> None:
+    """Sync local qfq bars through the shared DuckDB lock. No arbitrary shell command."""
+    if sync_runner is not None:
+        code = int(sync_runner())
+        if code != 0:
+            raise RuntimeError(f"hithink-finance data sync failed (exit {code})")
+        return
+    run_hithink_cmd(
+        "data",
+        "sync",
+        require_env_file=True,
+        duckdb_timeout=180.0,
+    )
+
+
+def _ensure_qfq_date(
+    as_of: dt.date,
+    *,
+    auto_sync: bool = False,
+    sync_runner: Callable[[], int] | None = None,
+) -> None:
+    target = as_of.isoformat()
+    latest_day = _query_latest_qfq_date()
+    sync_attempted = False
+    sync_error = ""
+    if auto_sync and (not latest_day or latest_day < target):
+        sync_attempted = True
+        try:
+            _run_qfq_sync(sync_runner)
+        except RuntimeError as exc:
+            sync_error = str(exc)
+        latest_day = _query_latest_qfq_date()
+    if latest_day == target:
+        return
+    if not latest_day or latest_day < target:
+        message = str(_lag_error(latest_day, as_of, sync_attempted=sync_attempted))
+        if sync_error:
+            message += f"\nsync_error: {sync_error}"
+        raise RuntimeError(message)
+    raise RuntimeError(_format_qfq_date_mismatch(latest_day, as_of))
+
+
+def _stock_history(
+    as_of: dt.date,
+    temp_dir: Path,
+    *,
+    auto_sync: bool = False,
+    sync_runner: Callable[[], int] | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], int]:
+    _ensure_qfq_date(as_of, auto_sync=auto_sync, sync_runner=sync_runner)
 
     path = temp_dir / "stock_bars.csv"
     sql = (
@@ -273,9 +335,20 @@ def _stock_history(as_of: dt.date, temp_dir: Path) -> tuple[dict[str, list[dict[
     return history, count
 
 
-def build(as_of: dt.date, output: Path, cache_dir: Path, refresh: bool, workers: int) -> dict[str, Any]:
+def build(
+    as_of: dt.date,
+    output: Path,
+    cache_dir: Path,
+    refresh: bool,
+    workers: int,
+    *,
+    auto_sync: bool = False,
+    sync_runner: Callable[[], int] | None = None,
+) -> dict[str, Any]:
     now = _now()
     _validate_as_of(as_of, now)
+    # Fail before the industry catalog fan-out. A stale local table must not spend ~200 remote calls.
+    _ensure_qfq_date(as_of, auto_sync=auto_sync, sync_runner=sync_runner)
     cache_ref_day = max(as_of, now.date())
 
     industry_items, industry_cache = _catalog("industry", cache_dir, cache_ref_day, refresh)
@@ -331,7 +404,12 @@ def build(as_of: dt.date, output: Path, cache_dir: Path, refresh: bool, workers:
         raise RuntimeError(f"benchmark {BENCHMARK} history unavailable")
 
     with tempfile.TemporaryDirectory(prefix="sector-panel-") as temp:
-        stock_bars, stock_rows = _stock_history(as_of, Path(temp))
+        stock_bars, stock_rows = _stock_history(
+            as_of,
+            Path(temp),
+            auto_sync=auto_sync,
+            sync_runner=sync_runner,
+        )
 
     panel_sectors = []
     snapshot_dates = set()
@@ -410,6 +488,11 @@ def main() -> int:
     parser.add_argument("--refresh-universe", action="store_true", help="refresh catalog and constituent caches")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument(
+        "--auto-sync",
+        action="store_true",
+        help="if local v_daily_qfq lags --as-of, run hithink-finance data sync once under the DuckDB lock and recheck",
+    )
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -418,7 +501,14 @@ def main() -> int:
     if not args.as_of or not args.output or args.workers < 1 or args.workers > 8:
         parser.error("--as-of and --output are required; --workers must be 1..8")
     try:
-        provenance = build(dt.date.fromisoformat(args.as_of), args.output, args.cache_dir, args.refresh_universe, args.workers)
+        provenance = build(
+            dt.date.fromisoformat(args.as_of),
+            args.output,
+            args.cache_dir,
+            args.refresh_universe,
+            args.workers,
+            auto_sync=args.auto_sync,
+        )
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"sector panel build failed: {exc}", file=sys.stderr)
         return 2

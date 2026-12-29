@@ -1,5 +1,18 @@
 ## Unreleased
 
+### feat(intraday, quant): 弱势穿越主线雷达、选股滞后兜底与哨兵主线独立配额
+
+- **需求**：持仓类常规告警占满日配额 8 后，主线板块加速没有保底名额；收盘复盘与竞价直读缺少只读的弱势穿越主线判定；本地前复权日线落后时板块面板只能人工同步，右侧多头扫描也看不出细分方向的早期集群。
+- **实现**：
+  - `runtime_intraday_sentinel.py`：`DAILY_QUOTA_LIMIT` 仍为 8。持仓域 `POSITION_QUOTA_EVENT_TYPES`（`position_defense`、`portfolio_negative_alpha`）常规上限 `POSITION_REGULAR_QUOTA_CAP = 6`，另外 `NON_POSITION_RESERVED_QUOTA = 2` 留给 `catalyst_alert`、耗配额的 `market_light_shift` 和以后的板块事件。`is_emergency` 不占配额。两类计数只在 `ack status=delivered` 且 `_is_regular_quota_event` 时增加；`failed` / `expired` 不扣。在途 `pending`/`in_flight` 计入预留。旧状态缺少 `position_quota_used` 且 `daily_quota_used > 0` 时回退为 `min(daily_quota_used, 6)`。heartbeat 的 `stats` 带 `position_quota_used` 与 `non_position_reserved_quota`，中文心跳行不写这些整数。
+  - `runtime_counter_trend_radar.py`（纯 stdlib）：只读判定三条件。概念涨幅 Top 10 与昨日涨停前 2 都必须当日翻红或跑赢中位数，触发子因写入 `facts`。股票没有 `theme` 时用 `--code-themes-json` 或 `sector-universe` 的 `catalog_*.json` + `constituents_*.json` 反查；两者都没有则 `unverified_gaps` 写入 `pool_theme_mapping_unavailable`。市场上下文接受 `breadth` / `close_breadth` 的 `down_ratio`（0 到 1 乘 100）与 `flags.market_light`，未传 `--market-json` 时只读 `<as_of>.jsonl` 末条或 `regime_context_<as_of>.json`。FinAgent 时间按 UTC 解析并支持 RFC2822；窗口终点默认 `--cutoff-time 23:59:59`，输出 `catalyst_window_start` / `catalyst_window_end`；当日 `pools` 缺失时用 T-1 梯队并记 `auction_pools_t_minus_1`。查询为 `raw_events LEFT JOIN normalized_posts`，优先 `canonical_text` 与 `normalized_text_hash`。缺库记 `finagent_unavailable`，`file:...?mode=ro`，不写库、不改状态、不读 `portfolio.sqlite`。
+  - `build_sector_panel.py`：无 `--auto-sync` 时落后仍 fail-closed，保留原有 prose，并追加 `local_latest_date`、`expected_as_of`、`recommended_cmd`、`sync_attempted: false`。`--auto-sync` 在远端行业请求之前，经 `_duckdb_lock.run_hithink_cmd("data", "sync", require_env_file=True, duckdb_timeout=180)` 同步。没有 CLI `--sync-cmd`。失败保留脱敏退出码并 `sync_attempted: true`。本地日期超前不自动同步。
+  - `right_side_bull_alignment.py`：`cluster_summary` 先从 `catalog_industry.json` / `catalog_cn_concept.json` + `constituents_*.json` 建代码反查，再叠加可选 `code_sector_map.json` 与 `--sector-map`。只输出 `eligible_count > 0` 的行业和概念各 Top 15。`sample_count` 不含前置排除和 `insufficient_data`。单股 `evaluate()` 字段不变。`--self-test` 与 `--sector-map` 互斥。
+- **自查**：配额只在送达入账；紧急事件穿透；持仓满 6 后真实催化和切灯仍可占用保底 2 条；雷达缺文件退出 0 并写缺口，非法 `--as-of` 退出 2，单测不打开用户默认 finagent 库；同步不接受任意命令，与查询共用 `_duckdb_lock`；集群字段为追加项。测试与文档只用合成代码，不写真实账户或持仓。
+- **验证**：`/opt/homebrew/bin/python3.11` 下 `a-share-intraday-analysis/tests` 174 项、`quant-stock-selection/tests` 33 项；隔离 `HOME` 下 `tests/skill_harness` 66 项全绿。`registry validate` `error_count=0`（3 条既有未登记 warning）、`lock check` `diff_count=0`、`profile resolve project/modeskills` 7 个技能 / 7787 tokens。2026-12-28 只读 dry-run：`market_context_missing` 消失，涨停题材桶 28 个非空，生产文件 mtime 未变。GitHub Actions 与 `mergeStateStatus` 见本 PR，未合并。
+- **限制**：保底 2 条给非持仓常规事件（催化、耗配额切灯、以后的板块事件），不依赖不存在的 `board_rapid_move` 生产者。雷达不替代 90 行业 MA20 门禁，也不做可买性过滤。`--auto-sync` 默认关闭。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_intraday_sentinel.py,runtime_counter_trend_radar.py},tests/{test_runtime_intraday_sentinel.py,test_runtime_counter_trend_radar.py},SKILL.md,README.md}`、`skills-unified/01-investment/quant-stock-selection/{scripts/{build_sector_panel.py,right_side_bull_alignment.py},tests/{test_build_sector_panel.py,test_right_side_bull_alignment.py},references/{right-side-bull-alignment-v1.md,sector-relative-strength-v1.md},SKILL.md,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 盘中哨兵 T+1/左侧 MA10 纠偏、跨日移动止盈与时间止损
 
 - **需求**：2026-12-29 盘中零 LLM 哨兵暴露三处缺口：买在 MA10 下方或当日 T+1 新仓被反复报 `trend_below_ma10`；`position_peak_pnl_pct` 随按日 `sentinel_state` 清零，没有跨日高水位、分批止盈和移动止盈；趋势破 MA10 没有 `14:30` 前观察 / 尾盘确认分层，也没有按真实交易日计的 3/5 日时间止损只读巡检。

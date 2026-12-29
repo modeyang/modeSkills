@@ -112,6 +112,7 @@ uncertainties: []
 
 ## Routing boundaries
 
-- 市场状态门由 `a-share-market-state` / `a-share-intraday-analysis` 负责（命名隔离：市场三灯用 `market_light` / `market_tags`，本技能板块阶段用 `sector_stage`）；`build_sector_panel.py` 保留 `881*.TI` 范围并显式标注 `ma20_scope: "ths_industry_l2_90"`，本地 DuckDB 调用经 `~/.cache/hithink-finance-db.lock` 串行。
+- 市场状态门由 `a-share-market-state` / `a-share-intraday-analysis` 负责（命名隔离：市场三灯用 `market_light` / `market_tags`，本技能板块阶段用 `sector_stage`）；`build_sector_panel.py` 保留 `881*.TI` 范围并显式标注 `ma20_scope: "ths_industry_l2_90"`，本地 DuckDB 调用经 `~/.cache/hithink-finance-db.lock` 串行。本地前复权日线落后于 `--as-of` 时默认仍 fail-closed，并在原有报错后附带 `local_latest_date`、`expected_as_of`、`recommended_cmd`；只有显式 `--auto-sync` 才会在远端行业请求之前，经 `run_hithink_cmd("data", "sync", require_env_file=True, duckdb_timeout=180)` 同步；没有 `--sync-cmd`。同步后仍未覆盖则非 0 退出并标明 `sync_attempted: true`。本地库日期超前时不自动同步。
+- `right_side_bull_alignment.py` 的批量 JSON 保持原顶层字段，并追加 `cluster_summary` 与 `cluster_meta_available`。元数据优先来自 `cache_dir` 里的 `catalog_industry.json`、`catalog_cn_concept.json` 与 `constituents_*.json`，再被可选 `code_sector_map.json` 或 `--sector-map` 覆盖。只统计进入 `evaluate()` 的样本，并只输出 `eligible_count > 0` 的行业与概念各 Top 15。无元数据时两个列表为空且 `cluster_meta_available: false`。单股 `evaluate()` 字段不变。
 - 新闻/公告检索由相应数据或研究技能负责；本技能只规定证据如何进入复核层。
 - 单一策略参数放在策略 reference；不要把策略阈值散落在编排层、报告模板或供应商 Adapter 中。

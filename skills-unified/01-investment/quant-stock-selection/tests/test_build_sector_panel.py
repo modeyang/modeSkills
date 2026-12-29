@@ -184,14 +184,9 @@ class BuildSectorPanelTests(unittest.TestCase):
                     bsp,
                     "_run_hithink",
                     side_effect=[
-                        {"ok": True, "data": {"item": [{"thscode": "881101.TI", "name": "测试行业"}]}},
-                        {"ok": True, "data": {"item": [{"thscode": "885001.TI", "name": "测试概念"}]}},
-                        {"ok": True, "data": {"item": [{"thscode": "000001.SZ", "name": "测试股"}]}},
-                        {"ok": True, "data": {"item": [{"date_ms": bsp._ms(dt.date(2026, 12, 25)), "close_price": 100.0}]}},
-                        {"ok": True, "data": {"item": [{"date_ms": bsp._ms(dt.date(2026, 12, 25)), "close_price": 90.0}]}},
                         {"ok": True, "data": [{"latest_date": "2026-11-13"}]},
                     ],
-                ),
+                ) as mocked,
                 mock.patch.object(
                     sys,
                     "argv",
@@ -210,11 +205,94 @@ class BuildSectorPanelTests(unittest.TestCase):
                 contextlib.redirect_stderr(stderr),
             ):
                 rc = bsp.main()
+                self.assertEqual(mocked.call_count, 1)
 
         self.assertEqual(rc, 2)
         err_text = stderr.getvalue()
         self.assertIn("sector panel build failed: local qfq bars end at 2026-11-13; expected 2026-12-25 before scanning", err_text)
         self.assertIn("hithink-finance data sync --format json", err_text)
+        self.assertIn('"sync_attempted": false', err_text)
+        self.assertIn('"local_latest_date": "2026-11-13"', err_text)
+        self.assertIn('"expected_as_of": "2026-12-25"', err_text)
+
+    def test_auto_sync_refreshes_stale_qfq_and_still_fails_when_sync_cannot_catch_up(self) -> None:
+        as_of = dt.date(2026, 12, 25)
+        phase = {"latest": "2026-11-13"}
+        calls: list[str] = []
+
+        def fake_hithink(*args: str) -> dict[str, Any]:
+            if args[:2] == ("db", "query"):
+                return {"ok": True, "data": [{"latest_date": phase["latest"]}]}
+            if args[:2] == ("db", "export"):
+                Path(args[args.index("--output") + 1]).write_text(
+                    "thscode,date,close\n000001.SZ,2026-12-25,10.0\n",
+                    encoding="utf-8",
+                )
+                return {"ok": True, "data": {"rows": 1}}
+            raise AssertionError(args)
+
+        def runner() -> int:
+            calls.append("data sync")
+            phase["latest"] = "2026-12-25"
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bsp, "_run_hithink", side_effect=fake_hithink), mock.patch.object(
+                bsp, "_duckdb_file_lock", side_effect=lambda: contextlib.nullcontext(Path(tmp) / "lock")
+            ):
+                history, count = bsp._stock_history(
+                    as_of,
+                    Path(tmp),
+                    auto_sync=True,
+                    sync_runner=runner,
+                )
+        self.assertEqual(calls, ["data sync"])
+        self.assertEqual(count, 1)
+        self.assertEqual(history["000001.SZ"][0]["date"], "2026-12-25")
+
+        phase["latest"] = "2026-11-13"
+        calls.clear()
+
+        def stuck() -> int:
+            calls.append("data sync")
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bsp, "_run_hithink", side_effect=fake_hithink), mock.patch.object(
+                bsp, "_duckdb_file_lock", side_effect=lambda: contextlib.nullcontext(Path(tmp) / "lock")
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    bsp._stock_history(
+                        as_of,
+                        Path(tmp),
+                        auto_sync=True,
+                        sync_runner=stuck,
+                    )
+        self.assertTrue(calls)
+        self.assertIn('"sync_attempted": true', str(ctx.exception))
+        self.assertIn("local qfq bars end at 2026-11-13", str(ctx.exception))
+
+        def failed() -> int:
+            return 7
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bsp, "_run_hithink", side_effect=fake_hithink):
+                with self.assertRaises(RuntimeError) as failed_ctx:
+                    bsp._stock_history(as_of, Path(tmp), auto_sync=True, sync_runner=failed)
+        self.assertIn("exit 7", str(failed_ctx.exception))
+        self.assertIn('"sync_attempted": true', str(failed_ctx.exception))
+
+        def should_not_run() -> int:
+            raise AssertionError("sync")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                bsp, "_run_hithink", return_value={"ok": True, "data": [{"latest_date": "2026-12-28"}]}
+            ), mock.patch.object(bsp, "_duckdb_file_lock", side_effect=should_not_run):
+                with self.assertRaises(RuntimeError) as ahead:
+                    bsp._stock_history(as_of, Path(tmp), auto_sync=True, sync_runner=should_not_run)
+        self.assertIn("local qfq bars end at 2026-12-28", str(ahead.exception))
+        self.assertNotIn("sync_attempted", str(ahead.exception))
 
 
 if __name__ == "__main__":
