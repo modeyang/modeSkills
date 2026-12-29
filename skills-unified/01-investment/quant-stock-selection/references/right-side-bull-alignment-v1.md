@@ -83,12 +83,14 @@ evaluate(payload: dict) -> dict
 
 - 经共享 [`scripts/_duckdb_lock.py`](../scripts/_duckdb_lock.py) 通过 `~/.cache/hithink-finance-db.lock`（支持 `HITHINK_DUCKDB_LOCK_PATH` 覆盖）串行只读调用 `hithink-finance db query` / `db export`，严禁写库；
 - 扫描前强制校验 `v_daily_qfq` 存在 `as_of` 当日数据，缺失时 fail-closed 并提示 `hithink-finance data sync --format json`；
-- SQL 仅过滤日期窗口（140 个自然日、`date <= as_of`）与可选 `--codes`，**不在 SQL/CSV 层静默丢弃坏或缺失 OHLCV 行**，统一交由 `evaluate()` fail-closed 校验，保证批量与单股口径 100% 一致；
-- 可选过滤器 `--exclude-st`、`--max-ma5-bias`、`--min-turnover-yuan` **默认全部关闭**，保持纯 K 线默认行为；
+- SQL 仅过滤日期窗口（默认 140 个自然日；启用 `--quiet-days N` 时动态扩展为 `max(140, 140 + 2N)` 个自然日，`date <= as_of`）与可选 `--codes`，**不在 SQL/CSV 层静默丢弃坏或缺失 OHLCV 行**，统一交由 `evaluate()` fail-closed 校验，保证批量与单股口径 100% 一致；
+- 可选过滤器 `--exclude-st`、`--max-ma5-bias`、`--min-turnover-yuan`、`--quiet-days`、`--sector-panel`（配 `--sector-gate-mode {tag,filter}`）**默认全部关闭**，保持纯 K 线默认行为；
   - 开启 `--exclude-st` 时，简称取自当前态 `v_symbol`（失败记入 `uncertainties`）及本地缓存，**用于历史 `--as-of` 复盘存在 Point-in-Time 前视偏差**，无简称标的不会静默假装已排除 ST（记入 `st_unverified_missing_name_count` 与 `uncertainties`）；
   - 开启 `--min-turnover-yuan` 时，仅对存在 `as_of` 当日 K 线的标的执行成交额过滤，停牌/缺当日 K 线标的仍交由 `evaluate()` 归入 `insufficient_data`；
-- 批量命中候选的确定性排序规则：`strict_non_chasing`（优先 `true`）→ `stage_tag`（`early_stage` 优先于 `accelerating`）→ `ma5_bias_pct` 升序 → `max_vol_ratio_5d` 降序 → `code` 升序。
-- 批量报告在原顶层字段之外追加 `cluster_meta_available` 与 `cluster_summary`（`industries` / `concepts`，各最多 15 条，且 `eligible_count > 0`）。标签优先来自 `cache_dir` 的 `catalog_industry.json`、可选 `catalog_cn_concept.json` 与 `constituents_*.json`（与简称扫描同一次目录读取；概念成分命中 71 项共享噪声表或 `len(items) > 600` 时仅保留简称兜底 `names`，不挂入 `concepts`），再与可选 `code_sector_map.json` 或 `--sector-map`（均兼容 `{"codes": {...}}` 包装格式）按字段合并：非空 `industry` 才覆盖，`concepts`（含单数 `concept`）去重并集。行业 `881*.TI` 与显式映射不受 600 限制。`sample_count` 只计进入 `evaluate()` 的样本，不含 `excluded_st`、成交额前置排除、`insufficient_data` 与 `invalid_input`。`eligible_share` 为 eligible/样本，四位小数。行业榜按命中数降序、早期家数降序、名称升序；概念榜按富集度排序：`eligible_count >= 3` 优先于 `< 3`，组内按 `(-eligible_share, -early_stage_count, -eligible_count, name)`。代码查找使用 `strip().upper()`。没有任何行业或概念标签时返回空列表并设 `cluster_meta_available: false`。单股 `evaluate()` 不增加这些字段。`--self-test` 不能与 `--sector-map` 同用。
+  - **前置静默首触发去重（`--quiet-days N`，`1 <= N <= 60`）**：通过轻量只读 SQL `SELECT DISTINCT date FROM v_daily_qfq` 单独拉取全市场有序去重交易日集合 `market_dates`（确保 `--codes` 子集不会塌缩为停牌股自身交易日，同时避免二次扫描全量 CSV），并以同口径 `evaluate()`（如传 `--max-ma5-bias` 同步调用 `apply_ma5_bias_filter`；未回溯对齐历史 `--min-turnover-yuan`）重评前缀；命中重复触发者置为 `excluded_repeat`（不进主 `candidates` 池，计入 `summary.excluded_repeat_count`，`summary.raw_eligible_count` 记录去重前结构命中数）。单股 `--input --quiet-days N` 仅在外层附加 `quiet_window_days`、`repeat_trigger` 与 `prior_eligible_dates`（前置可评估历史不足 `N` 日时在 `uncertainties` 告警，`invalid_input`/`insufficient_data` 置 `repeat_trigger: null`），不改变 `evaluate()` 返回契约；`--self-test` 禁止与 `--quiet-days` 混用。
+  - **盘后板块前瞻联动（`--sector-panel <JSON>` + `--sector-gate-mode {tag,filter}`）**：仅 `--as-of` 有效且 `--sector-gate-mode` 须与 `--sector-panel` 联用；零外部 I/O 复用 `sector_relative_strength.evaluate(sector_panel)`，强制校验 `sector_panel.as_of == as_of`（跨日直接退出 2），按规范化 `sector_code` 字典对齐（不依赖列表顺序）。同源映射取 `sector_panel["sectors"][].members[]`，多行业归属优先选 `sector_passed=True`，再按 `sector_passed=False` 优先于未评估 `None`、未舍入 `momentum_score` 降序、`sector_code` 升序确定性选主行业，并透传 `ma20_scope`（缺失默认 `ths_industry_l2_90` 并在 `uncertainties` 标注）。`tag`（默认）保留全部候选并将 `sector_passed=True` 置顶（已映射未通过/未评估次之、未映射末位）；`filter` 硬筛仅留 `sector_passed=True`（分别计数 `summary.excluded_sector_gate_count` 与 `summary.sector_unmapped_count`，未映射同样挡出）。若 SectorPanel 评估为 `insufficient_data`（如有效行业 `< 3` 或 benchmark 不足 61 根），`filter` 模式 fail-closed 清空 `candidates` 并将报告置为 `insufficient_data`（不误计入 `sector_unmapped_count`）。顶层新增 `sector_gate` 摘要块（含 `errors`），且 `uncertainties` 显式披露「板块联动基于当期 SectorPanel，仅作盘后前瞻研究过滤，不构成无前视历史回测证明。」注意：`summary.eligible_count` 为去重/门禁后最终候选数，而 `cluster_summary.*.eligible_count` 为过滤前结构命中数（详见下文）。
+- 批量命中候选的确定性排序规则：`sector_context` 优先级（启用 `--sector-panel` 时 `sector_passed=True` > 已映射未通过 > 未映射）→ `strict_non_chasing`（优先 `true`）→ `stage_tag`（`early_stage` 优先于 `accelerating`）→ `ma5_bias_pct` 升序 → `max_vol_ratio_5d` 降序 → `code` 升序。
+- 批量报告在原顶层字段之外追加 `cluster_meta_available` 与 `cluster_summary`（`industries` / `concepts`，各最多 15 条，且 `eligible_count > 0`）。标签优先来自 `cache_dir` 的 `catalog_industry.json`、可选 `catalog_cn_concept.json` 与 `constituents_*.json`（与简称扫描同一次目录读取；概念成分命中 71 项共享噪声表或 `len(items) > 600` 时仅保留简称兜底 `names`，不挂入 `concepts`），再与可选 `code_sector_map.json` 或 `--sector-map`（均兼容 `{"codes": {...}}` 包装格式）按字段合并：非空 `industry` 才覆盖，`concepts`（含单数 `concept`）去重并集。行业 `881*.TI` 与显式映射不受 600 限制。`sample_count` 只计进入 `evaluate()` 的样本，不含 `excluded_st`、成交额前置排除、`insufficient_data` 与 `invalid_input`（`excluded_repeat` 与 `excluded_sector_gate` 仍计入结构 `eligible_count`、`eligible_share`、`early_stage_count`，避免连续强势主线因去重/门禁从集群榜消失；另增 `fresh_eligible_count` 统计未因 `excluded_repeat` 剔除的首触发数，未启用 `--quiet-days` 时等于 `eligible_count`）。`eligible_share` 为 eligible/样本，四位小数。行业榜按命中数降序、早期家数降序、名称升序；概念榜按富集度排序：`eligible_count >= 3` 优先于 `< 3`，组内按 `(-eligible_share, -early_stage_count, -eligible_count, name)`。代码查找使用 `strip().upper()`。没有任何行业或概念标签时返回空列表并设 `cluster_meta_available: false`。单股 `evaluate()` 不增加这些字段。`--self-test` 不能与 `--sector-map` 同用。
 
 ```bash
 python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
@@ -118,4 +120,15 @@ python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.p
   --as-of 2026-12-25 \
   --codes 600000.SH,000001.SZ \
   --exclude-st --min-turnover-yuan 50000000
+
+# 6. 5日静默首触发去重 + 盘后板块前瞻联动（tag 置顶 / filter 硬筛）
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --as-of 2026-12-25 \
+  --quiet-days 5 \
+  --sector-panel /tmp/sector-panel.json \
+  --sector-gate-mode filter
+
+# 7. 单股评估叠加静默窗口标注（不改核心 evaluate() 返回契约）
+python3 .agents/skills/quant-stock-selection/scripts/right_side_bull_alignment.py \
+  --input one-stock.json --quiet-days 5
 ```
