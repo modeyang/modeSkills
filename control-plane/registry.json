@@ -53,7 +53,7 @@
         "display_name": "a-share-intraday-analysis",
         "skill_name": "a-share-intraday-analysis"
       },
-      "metadata_hash": "sha256:1d2401ab995457a365f12da5043942e175bd1c4d0458260c5a1c67e780082a26",
+      "metadata_hash": "sha256:f956a08767848824e43055ea2dc01bdc629f1fcaaeff297bf19f682eb6b2ed72",
       "source": {
         "path": "skills-unified/01-investment/a-share-intraday-analysis/SKILL.md",
         "type": "local"
@@ -206,7 +206,7 @@
         "display_name": "quant-stock-selection",
         "skill_name": "quant-stock-selection"
       },
-      "metadata_hash": "sha256:6ff6f31139bdd40d6b73fb98fc9f2b9ae8d0c31d268e59d22cce8c66f882e855",
+      "metadata_hash": "sha256:3fc3effe7983f30c9e137c252a249fc51c7730458a56625f3d4b3aa051b4394d",
       "source": {
         "path": "skills-unified/01-investment/quant-stock-selection",
         "type": "local"

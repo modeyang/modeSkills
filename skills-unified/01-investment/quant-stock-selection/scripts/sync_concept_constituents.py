@@ -41,8 +41,9 @@ DEFAULT_CACHE_DIR = (
 DEFAULT_BOARDS_URL = "http://127.0.0.1:18975/api/boards?kind=concept"
 BOARDS_TIMEOUT_SEC = 5.0
 CATALOG_NAME = "catalog_cn_concept.json"
+MAX_CONCEPT_CONSTITUENTS = 600
 
-# Exact catalog names verified against real catalog_cn_concept.json. Missing names emit warnings.
+# Exact catalog names verified against real catalog_cn_concept.json (<=600 members). Missing names emit warnings.
 CORE_CONCEPT_NAMES: tuple[str, ...] = (
     "网络安全",
     "数据安全",
@@ -55,7 +56,6 @@ CORE_CONCEPT_NAMES: tuple[str, ...] = (
     "算力租赁",
     "东数西算(算力)",
     "共封装光学(CPO)",
-    "芯片概念",
     "第三代半导体",
     "存储芯片",
     "先进封装",
@@ -63,12 +63,10 @@ CORE_CONCEPT_NAMES: tuple[str, ...] = (
     "光刻胶",
     "低空经济",
     "固态电池",
-    "人工智能",
     "AI智能体",
-    "DeepSeek概念",
 )
 
-# Keep in sync with SECTOR_SURGE_NOISE_SUBSTRINGS (sentinel) and CONCEPT_NOISE_SUBSTRINGS (radar).
+# Keep in sync with SECTOR_SURGE_NOISE_SUBSTRINGS in runtime_intraday_sentinel.py.
 NOISE_NAME_SUBSTRINGS: tuple[str, ...] = (
     "同花顺",
     "融资融券",
@@ -135,6 +133,12 @@ NOISE_NAME_SUBSTRINGS: tuple[str, ...] = (
     "基金重仓",
     "社保重仓",
     "QFII",
+    "中国AI50",
+    "海峡两岸",
+    "横琴新区",
+    "新疆振兴",
+    "共同富裕",
+    "自由贸易港",
 )
 
 
@@ -198,7 +202,8 @@ def _fresh_payload(path: Path, ttl_days: int, today: dt.date) -> dict[str, Any] 
     if not path.is_file():
         return None
     value = _read_json(path)
-    if value is None or value.get("schema_version") != 1 or not isinstance(value.get("items"), list):
+    items = value.get("items") if value is not None else None
+    if value is None or value.get("schema_version") != 1 or not isinstance(items, list) or len(items) == 0:
         return None
     fetched_raw = value.get("fetched_at")
     if not isinstance(fetched_raw, str):
@@ -214,7 +219,8 @@ def _fresh_payload(path: Path, ttl_days: int, today: dt.date) -> dict[str, Any] 
     return None
 
 
-def _is_noise_name(name: str) -> bool:
+def is_noise_concept_name(name: str) -> bool:
+    """Return True if concept name matches shared broad-basket/style/regional noise rules."""
     folded = name.casefold()
     for needle in NOISE_NAME_SUBSTRINGS:
         if needle.isascii() and needle.isalpha():
@@ -223,6 +229,9 @@ def _is_noise_name(name: str) -> bool:
         elif needle.casefold() in folded:
             return True
     return False
+
+
+_is_noise_name = is_noise_concept_name
 
 
 def _finite_amount(raw: Any) -> float | None:
@@ -425,6 +434,11 @@ def sync_concept_constituents(
             try:
                 boards_payload = fetch_boards(boards_url, BOARDS_TIMEOUT_SEC)
                 board_codes = _top_board_codes(boards_payload, top_n)
+            except json.JSONDecodeError:
+                warnings.append("boards_unavailable")
+                board_codes = []
+            except ValueError:
+                raise
             except Exception:
                 warnings.append("boards_unavailable")
                 board_codes = []
@@ -445,6 +459,7 @@ def sync_concept_constituents(
     fetched_count = 0
     skipped_fresh_count = 0
     failed: list[str] = []
+    oversized_codes: list[str] = []
     to_fetch: list[str] = []
     for code in selected:
         path = cache_dir / f"constituents_{code.replace('.', '_')}.json"
@@ -478,6 +493,8 @@ def sync_concept_constituents(
                     }
                     _write_json_atomic(path, payload)
                     fetched_count += 1
+                    if len(normalized) > MAX_CONCEPT_CONSTITUENTS:
+                        oversized_codes.append(code)
             except Exception as exc:
                 failed.append(code)
                 warnings.append(f"constituents_failed:{code}:{type(exc).__name__}")
@@ -490,6 +507,8 @@ def sync_concept_constituents(
         "skipped_fresh_count": skipped_fresh_count,
         "failed_count": len(failed),
         "failed": failed,
+        "oversized_count": len(oversized_codes),
+        "oversized_codes": oversized_codes,
         "planned_codes": planned_codes,
         "warnings": warnings,
         "catalog_refreshed": catalog_refreshed,
@@ -549,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             now_fn=_default_now,
         )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f"concept constituent sync failed: {exc}", file=sys.stderr)
         return 1

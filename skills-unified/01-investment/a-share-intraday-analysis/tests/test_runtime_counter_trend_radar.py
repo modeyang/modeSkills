@@ -621,6 +621,7 @@ class CounterTrendRadarTests(unittest.TestCase):
         self.assertIn("000001.SZ", _codes(disabled, "商业航天"))
 
     def test_large_or_noise_concept_bucket_filtered_in_radar_cache_only(self) -> None:
+        self.assertEqual(radar.MAX_CONCEPT_CONSTITUENTS, 600)
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
             (cache / "catalog_industry.json").write_text(json.dumps({
@@ -631,9 +632,11 @@ class CounterTrendRadarTests(unittest.TestCase):
                     {"thscode": "885010.TI", "name": "超级概念"},
                     {"thscode": "885011.TI", "name": "国企改革"},
                     {"thscode": "885012.TI", "name": "人工智能"},
+                    {"thscode": "885013.TI", "name": "中型概念"},
                 ],
             }), encoding="utf-8")
-            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 252)]
+            mid_items = [{"code": f"{i:06d}.SZ", "name": f"中合成{i}"} for i in range(1, 508)]
+            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 602)]
             (cache / "constituents_881001_TI.json").write_text(json.dumps({
                 "index_code": "881001.TI",
                 "items": big_items,
@@ -650,10 +653,50 @@ class CounterTrendRadarTests(unittest.TestCase):
                 "index_code": "885012.TI",
                 "items": [{"code": "000001.SZ", "name": "合成1"}],
             }), encoding="utf-8")
+            (cache / "constituents_885013_TI.json").write_text(json.dumps({
+                "index_code": "885013.TI",
+                "items": mid_items,
+            }), encoding="utf-8")
             mapped = radar._load_sector_cache(cache)
             merged = radar._merge_code_themes(mapped, {"000001.SZ": ["国企改革"]})
-        self.assertEqual(mapped["000001.SZ"], ["大行业", "人工智能"])
-        self.assertEqual(merged["000001.SZ"], ["大行业", "人工智能", "国企改革"])
+        self.assertEqual(mapped["000001.SZ"], ["大行业", "人工智能", "中型概念"])
+        self.assertEqual(merged["000001.SZ"], ["大行业", "人工智能", "中型概念", "国企改革"])
+
+    def test_board_rows_filter_noise_unless_explicit_theme_keywords_match(self) -> None:
+        boards = {"rows": [
+            {"name": "国企改革", "change_pct": 9.0},
+            {"name": "海峡两岸", "change_pct": 8.0},
+            {"name": "商业航天", "change_pct": 3.0},
+        ]}
+        filtered = radar.evaluate(
+            as_of=AS_OF,
+            boards=boards,
+            market=_market(),
+            pools={"ex_st_new_limit_up": [
+                _member("000001.SZ", "合成航天", "商业航天", 3),
+                _member("000002.SZ", "合成国企", "国企改革", 3),
+            ]},
+        )
+        themes_default = [row["theme"] for row in [*filtered["counter_trend_leaders"], *filtered["watchlist_2of3"]]]
+        # 国企改革 board row was stripped before ranking/bucketing so 商业航天 takes board_rank=1.
+        self.assertIn("商业航天", themes_default)
+        aerospace = next(row for row in filtered["watchlist_2of3"] if row["theme"] == "商业航天")
+        self.assertEqual(aerospace["conditions"]["weak_market_relative_strength"]["board_rank"], 1)
+        gq_default = next((row for row in [*filtered["counter_trend_leaders"], *filtered["watchlist_2of3"]] if row["theme"] == "国企改革"), None)
+        if gq_default is not None:
+            self.assertIsNone(gq_default["conditions"]["weak_market_relative_strength"]["board_rank"])
+        self.assertNotIn("海峡两岸", themes_default)
+
+        exempt = radar.evaluate(
+            as_of=AS_OF,
+            boards=boards,
+            market=_market(),
+            theme_keywords={"国企改革": ["国企改革"]},
+            pools={"ex_st_new_limit_up": [_member("000001.SZ", "合成国企", "国企改革", 3)]},
+        )
+        exempt_themes = [row["theme"] for row in [*exempt["counter_trend_leaders"], *exempt["watchlist_2of3"]]]
+        self.assertIn("国企改革", exempt_themes)
+        self.assertNotIn("海峡两岸", exempt_themes)
 
 
 if __name__ == "__main__":

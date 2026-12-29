@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -101,8 +102,15 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         self.state_dir = self.runtime_dir / "sentinel"
         self.trade_date = TRADE_DATE
         _seed_calendar(self.runtime_dir, ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28"])
+        self._surge_http_guard = mock.patch.object(
+            ris,
+            "_fetch_concept_rotation_summary",
+            side_effect=AssertionError("unexpected real :18975 HTTP call in exit lifecycle tests"),
+        )
+        self._surge_http_guard.start()
 
     def tearDown(self) -> None:
+        self._surge_http_guard.stop()
         self._tmp.cleanup()
 
     def _precheck(
@@ -118,6 +126,7 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
             runtime_dir=self.runtime_dir,
             finagent_db=None,
             skip_market_light=True,
+            skip_sector_surge=True,
             holdings_loader=lambda: held,
             quote_fetcher=lambda syms: quotes,
         )
@@ -278,7 +287,8 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         t_block = dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)
         code_block, res_block = ris.run_precheck(
             now=t_block, trade_date=self.trade_date, state_dir=blocked_dir, runtime_dir=self.runtime_dir,
-            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held, quote_fetcher=lambda syms: watch_q,
+            finagent_db=None, skip_market_light=True, skip_sector_surge=True,
+            holdings_loader=lambda: held, quote_fetcher=lambda syms: watch_q,
         )
         self.assertEqual(res_block["enqueued_count"], 0, res_block)
         self.assertEqual(code_block, 1)
@@ -611,7 +621,8 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         q2 = {"000002.SZ": _quote(name="合成覆盖新仓", cur=9.6, prev=10.4, open=10.4, high=11.8, low=9.5, pct=-7.69, turn=1.2, limit_up_price=11.44, limit_down_price=9.36)}
         code2, _ = ris.run_precheck(
             now=now, trade_date=self.trade_date, state_dir=sdir, runtime_dir=self.runtime_dir,
-            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_override, quote_fetcher=lambda syms: q2,
+            finagent_db=None, skip_market_light=True, skip_sector_surge=True,
+            holdings_loader=lambda: held_override, quote_fetcher=lambda syms: q2,
         )
         self.assertEqual(code2, 0)
         ev = None
@@ -674,7 +685,8 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
         qn = {"000001.SZ": _quote(name="合成复权", cur=17.8, prev=17.5, open=17.6, high=17.9, low=17.4, pct=1.71, turn=1.0, limit_up_price=19.25, limit_down_price=15.75)}
         ris.run_precheck(
             now=nxt, trade_date="2026-12-28", state_dir=next_dir, runtime_dir=self.runtime_dir,
-            finagent_db=None, skip_market_light=True, holdings_loader=lambda: held_next, quote_fetcher=lambda syms: qn,
+            finagent_db=None, skip_market_light=True, skip_sector_surge=True,
+            holdings_loader=lambda: held_next, quote_fetcher=lambda syms: qn,
         )
         cleared = self._highwater()["positions"]["000001.SZ"]
         self.assertFalse(cleared["ex_dividend_shield"])

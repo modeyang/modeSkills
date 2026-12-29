@@ -29,10 +29,10 @@ from _duckdb_lock import (
     resolve_duckdb_lock_path,
     run_hithink_cmd,
 )
-from sync_concept_constituents import _is_noise_name as _is_noise_concept_name
+from sync_concept_constituents import is_noise_concept_name
 
 STRATEGY_ID = "right-side-bull-alignment-v1"
-MAX_CONCEPT_CONSTITUENTS = 250
+MAX_CONCEPT_CONSTITUENTS = 600
 STRATEGY_VERSION = "1.0.0"
 MIN_BARS = 40
 ABOVE_MA20_WINDOW = 10
@@ -643,7 +643,7 @@ def _scan_sector_cache(cache_dir: Path) -> tuple[dict[str, str], dict[str, dict[
         items = payload.get("items")
         if not isinstance(items, list):
             continue
-        if concept and (_is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
+        if concept and (is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
             concept = None
         for item in items:
             if not isinstance(item, dict):
@@ -833,7 +833,18 @@ def summarize_clusters(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "early_stage_count": rec["early"],
             })
         items = [item for item in items if item["eligible_count"] > 0]
-        items.sort(key=lambda item: (-item["eligible_count"], -item["early_stage_count"], item["name"]))
+        if kind == "concept":
+            items.sort(
+                key=lambda item: (
+                    0 if item["eligible_count"] >= 3 else 1,
+                    -item["eligible_share"],
+                    -item["early_stage_count"],
+                    -item["eligible_count"],
+                    item["name"],
+                )
+            )
+        else:
+            items.sort(key=lambda item: (-item["eligible_count"], -item["early_stage_count"], item["name"]))
         return items[:CLUSTER_TOP_N]
 
     return {

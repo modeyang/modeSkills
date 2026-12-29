@@ -13,7 +13,6 @@ import email.utils
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import sys
 import unicodedata
@@ -22,7 +21,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from runtime_intraday_sentinel import _parse_iso_dt
+from runtime_intraday_sentinel import (
+    SECTOR_SURGE_NOISE_SUBSTRINGS as CONCEPT_NOISE_SUBSTRINGS,
+    _parse_iso_dt,
+    is_noise_concept_name,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ENV_INTRADAY_DIR = "MODEBOT_INTRADAY_DIR"
@@ -40,90 +43,7 @@ TODAY_LIMIT_UP_MIN = 3
 MIN_INDEPENDENT_SOURCES = 2
 CATALYST_WINDOW_HOURS = 48
 MAX_FINAGENT_ROWS = 5000
-MAX_CONCEPT_CONSTITUENTS = 250
-
-# Keep in sync with sync_concept_constituents.py and runtime_intraday_sentinel.py.
-CONCEPT_NOISE_SUBSTRINGS: tuple[str, ...] = (
-    "同花顺",
-    "融资融券",
-    "沪股通",
-    "深股通",
-    "转融券",
-    "富时罗素",
-    "标普道琼斯",
-    "MSCI",
-    "央视",
-    "证金",
-    "百元股",
-    "微盘股",
-    "高价股",
-    "低价股",
-    "破净",
-    "亏损股",
-    "绩优",
-    "ST",
-    "新股",
-    "次新股",
-    "昨日涨停",
-    "昨日连板",
-    "股权转让",
-    "高送转",
-    "沪深300",
-    "中证500",
-    "中证1000",
-    "中证2000",
-    "上证50",
-    "创业板指",
-    "科创50",
-    "北证50",
-    "国企改革",
-    "央企",
-    "专精特新",
-    "中字头",
-    "一带一路",
-    "西部大开发",
-    "粤港澳",
-    "大湾区",
-    "长三角",
-    "京津冀",
-    "雄安",
-    "自贸区",
-    "人民币贬值",
-    "预增",
-    "预亏",
-    "季报",
-    "中报",
-    "年报",
-    "高股息",
-    "摘帽",
-    "举牌",
-    "壳资源",
-    "创投",
-    "参股",
-    "超跌",
-    "破发",
-    "回购",
-    "股权激励",
-    "员工持股",
-    "机构重仓",
-    "基金重仓",
-    "社保重仓",
-    "QFII",
-)
-
-
-def _is_noise_concept_name(name: str) -> bool:
-    text = str(name or "").strip()
-    if not text:
-        return True
-    folded = text.casefold()
-    for needle in CONCEPT_NOISE_SUBSTRINGS:
-        if needle.isascii() and needle.isalpha():
-            if re.search(rf"(?<![A-Za-z]){re.escape(needle)}(?![A-Za-z])", text, re.IGNORECASE):
-                return True
-        elif needle.casefold() in folded:
-            return True
-    return False
+MAX_CONCEPT_CONSTITUENTS = 600
 
 FILTER_NOTE = (
     "跳过 90 行业 MA20 滞后门禁。筛选落地须剔除封死一字板与低流动性标的，再选可买入中军与 20cm 弹性票。"
@@ -297,6 +217,25 @@ def _announcements(*payloads: Any) -> list[dict[str, Any]]:
         if isinstance(payload, dict) and payload.get("clarification_no_revenue") is True:
             found.append(payload)
     return found
+
+
+def _explicit_keyword_map(override: Any) -> dict[str, list[str]]:
+    raw = override
+    if isinstance(raw, dict) and isinstance(raw.get("themes"), dict):
+        raw = raw["themes"]
+    explicit: dict[str, list[str]] = {}
+    if isinstance(raw, dict):
+        for name, words in raw.items():
+            label = _norm_text(name)
+            if not label:
+                continue
+            terms = [label]
+            if isinstance(words, list):
+                terms.extend(w for w in (_norm_text(item) for item in words) if w)
+            elif isinstance(words, str) and _norm_text(words):
+                terms.append(_norm_text(words))
+            explicit[label] = list(dict.fromkeys(terms))
+    return explicit
 
 
 def _keyword_map(override: Any) -> dict[str, list[str]]:
@@ -620,7 +559,13 @@ def evaluate(
     if boards is None:
         gaps.append("boards_unavailable")
 
-    board_rows = _board_rows(boards)
+    explicit_keywords = _explicit_keyword_map(theme_keywords)
+    board_rows = [
+        row
+        for row in _board_rows(boards)
+        if not is_noise_concept_name(row["name"])
+        or (explicit_keywords and bool(_match_themes(row["name"], explicit_keywords)))
+    ]
     ranked = sorted(
         [row for row in board_rows if row["pct"] is not None],
         key=lambda row: (-float(row["pct"]), row["name"]),
@@ -847,7 +792,7 @@ def _load_sector_cache(cache_dir: Path | None) -> dict[str, list[str]]:
         items = payload.get("items")
         if not isinstance(items, list):
             continue
-        if concept and (_is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
+        if concept and (is_noise_concept_name(concept) or len(items) > MAX_CONCEPT_CONSTITUENTS):
             continue
         for item in items:
             if not isinstance(item, dict):

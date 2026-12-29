@@ -686,6 +686,7 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertFalse(only_invalid["cluster_meta_available"])
 
     def test_large_or_noise_concept_bucket_skips_tag_but_keeps_names_and_industry(self) -> None:
+        self.assertEqual(rsba.MAX_CONCEPT_CONSTITUENTS, 600)
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)
             (cache / "catalog_industry.json").write_text(json.dumps({
@@ -696,9 +697,11 @@ class RightSideBullAlignmentTests(unittest.TestCase):
                     {"thscode": "885010.TI", "name": "超级概念"},
                     {"thscode": "885011.TI", "name": "国企改革"},
                     {"thscode": "885012.TI", "name": "共封装光学(CPO)"},
+                    {"thscode": "885013.TI", "name": "中型概念"},
                 ],
             }), encoding="utf-8")
-            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 252)]
+            mid_items = [{"code": f"{i:06d}.SZ", "name": f"中合成{i}"} for i in range(1, 508)]
+            big_items = [{"code": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 771)]
             (cache / "constituents_881001_TI.json").write_text(json.dumps({
                 "index_code": "881001.TI",
                 "items": big_items,
@@ -715,6 +718,10 @@ class RightSideBullAlignmentTests(unittest.TestCase):
                 "index_code": "885012.TI",
                 "items": [{"code": "300001.SZ", "name": "大桶专属简称"}],
             }), encoding="utf-8")
+            (cache / "constituents_885013_TI.json").write_text(json.dumps({
+                "index_code": "885013.TI",
+                "items": mid_items,
+            }), encoding="utf-8")
             names, meta, _dates, _added = rsba._scan_sector_cache(cache)
             wrapped_merged = rsba._load_sector_meta(
                 cache,
@@ -724,9 +731,50 @@ class RightSideBullAlignmentTests(unittest.TestCase):
         self.assertEqual(names["300001.SZ"], "大桶专属简称")
         self.assertEqual(names["300002.SZ"], "噪声简称")
         self.assertEqual(meta["000001.SZ"]["industry"], "大行业")
+        self.assertEqual(meta["000001.SZ"]["concepts"], ["中型概念"])
         self.assertEqual(meta["300001.SZ"]["concepts"], ["共封装光学(CPO)"])
         self.assertEqual(meta["300002.SZ"]["concepts"], [])
         self.assertEqual(wrapped_merged["300001.SZ"]["concepts"], ["共封装光学(CPO)", "自定义大题材"])
+
+    def test_concept_cluster_ranks_by_enrichment_while_industry_keeps_count_order(self) -> None:
+        rows: list[dict[str, Any]] = []
+        # 大桶概念/行业: 10 样本, 4 命中 (0.40)
+        for i in range(10):
+            rows.append({
+                "code": f"0001{i:02d}.SZ",
+                "status": "eligible" if i < 4 else "no_match",
+                "stage_tag": "early_stage" if i < 4 else None,
+                "industry": "大行业",
+                "concepts": ["大桶概念"],
+            })
+        # 聚焦概念/行业: 4 样本, 3 命中 (0.75) -> 概念榜排第一, 行业榜排第二
+        for i in range(4):
+            rows.append({
+                "code": f"0002{i:02d}.SZ",
+                "status": "eligible" if i < 3 else "no_match",
+                "stage_tag": "early_stage" if i < 3 else None,
+                "industry": "聚焦行业",
+                "concepts": ["聚焦概念"],
+            })
+        # 小样本高占比: 2 样本, 2 命中 (1.00, eligible < 3) -> 概念榜排在 >=3 之后
+        for i in range(2):
+            rows.append({
+                "code": f"0003{i:02d}.SZ",
+                "status": "eligible",
+                "stage_tag": "early_stage",
+                "industry": "小行业",
+                "concepts": ["小样本概念"],
+            })
+        result = rsba.summarize_clusters(rows)
+        self.assertEqual(
+            [item["name"] for item in result["cluster_summary"]["concepts"]],
+            ["聚焦概念", "大桶概念", "小样本概念"],
+        )
+        self.assertEqual(result["cluster_summary"]["concepts"][0]["eligible_share"], 0.75)
+        self.assertEqual(
+            [item["name"] for item in result["cluster_summary"]["industries"]],
+            ["大行业", "聚焦行业", "小行业"],
+        )
 
     def test_self_test_rejects_sector_map(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

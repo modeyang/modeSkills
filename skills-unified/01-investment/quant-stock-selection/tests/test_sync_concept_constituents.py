@@ -344,16 +344,44 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertNotIn("degraded_to_core_whitelist", summary["warnings"])
 
     def test_egm_round1_core_22_noise_empty_array_loopback_and_sleep_validation(self) -> None:
-        self.assertEqual(len(sync.CORE_CONCEPT_NAMES), 22)
-        for absent in ("CPO", "共封装光学", "半导体", "后量子密码"):
+        self.assertEqual(len(sync.CORE_CONCEPT_NAMES), 19)
+        self.assertEqual(sync.MAX_CONCEPT_CONSTITUENTS, 600)
+        self.assertEqual(len(sync.NOISE_NAME_SUBSTRINGS), 71)
+        for absent in ("CPO", "共封装光学", "半导体", "后量子密码", "人工智能", "芯片概念", "DeepSeek概念"):
             self.assertNotIn(absent, sync.CORE_CONCEPT_NAMES)
-        for kept in ("人工智能", "军工", "芯片概念", "共封装光学(CPO)", "DeepSeek概念", "Starlink", "EAST", "Stablecoin"):
-            self.assertFalse(sync._is_noise_name(kept), kept)
-        for noisy in ("国企改革", "央企", "专精特新", "中字头", "预增", "高股息", "QFII重仓", "基金重仓", "ST板块"):
-            self.assertTrue(sync._is_noise_name(noisy), noisy)
+        for kept in (*sync.CORE_CONCEPT_NAMES, "人工智能", "军工", "芯片概念", "共封装光学(CPO)", "DeepSeek概念", "Starlink", "EAST", "Stablecoin"):
+            self.assertFalse(sync.is_noise_concept_name(kept), kept)
+        for noisy in (
+            "国企改革", "央企", "专精特新", "中字头", "预增", "高股息", "QFII重仓", "基金重仓", "ST板块",
+            "中国AI50", "海峡两岸", "横琴新区", "新疆振兴", "共同富裕", "自由贸易港",
+        ):
+            self.assertTrue(sync.is_noise_concept_name(noisy), noisy)
 
         with self.assertRaises(ValueError):
             sync._default_boards_fetcher("https://example.com/api/boards", 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            err_buf = io.StringIO()
+            old_err = sys.stderr
+            sys.stderr = err_buf
+            try:
+                rc_ext = sync.main([
+                    "--cache-dir", tmp,
+                    "--boards-url", "https://example.com/api/boards",
+                    "--sleep-sec", "0",
+                ])
+            finally:
+                sys.stderr = old_err
+            self.assertEqual(rc_ext, 2)
+            self.assertIn("loopback", err_buf.getvalue())
+            with self.assertRaises(ValueError):
+                sync.sync_concept_constituents(
+                    cache_dir=Path(tmp),
+                    boards_url="https://example.com/api/boards",
+                    sleep_sec=0,
+                    cmd_runner=lambda *_a: _members("885001.TI", [{"thscode": "000001.SZ", "name": "合成"}]),
+                    now_fn=_now,
+                )
+
         with mock.patch.object(sync, "run_hithink_cmd", return_value={"ok": True}) as mock_run:
             sync._default_cmd_runner("index", "catalog", "--tag", "cn_concept")
         self.assertTrue(mock_run.call_args.kwargs.get("require_env_file"))
@@ -365,6 +393,7 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             cache = Path(tmp)
             (cache / "catalog_cn_concept.json").write_text(json.dumps(_catalog([
                 {"thscode": "885001.TI", "name": "网络安全"},
+                {"thscode": "885777.TI", "name": "超大概念"},
             ])), encoding="utf-8")
             old_file = cache / "constituents_885001_TI.json"
             old_payload = {
@@ -395,8 +424,33 @@ class SyncConceptConstituentsTest(unittest.TestCase):
             self.assertEqual(summary["fetched_count"], 0)
             self.assertEqual(summary["failed"], ["885001.TI"])
             self.assertIn("empty_constituents:885001.TI", summary["warnings"])
-            self.assertIn("core_concept_not_in_catalog:DeepSeek概念", summary["warnings"])
+            self.assertIn("core_concept_not_in_catalog:AI智能体", summary["warnings"])
             self.assertEqual(old_file.read_bytes(), before)
+
+            # Empty cached file inside TTL must auto-refetch and report oversized concepts non-fatally.
+            empty_fresh = cache / "constituents_885777_TI.json"
+            empty_fresh.write_text(json.dumps({
+                "schema_version": 1,
+                "kind": "constituents",
+                "index_code": "885777.TI",
+                "source": "hithink-finance index.constituents",
+                "fetched_at": NOW,
+                "items": [],
+            }), encoding="utf-8")
+            big_members = [{"thscode": f"{i:06d}.SZ", "name": f"合成{i}"} for i in range(1, 602)]
+            rc_heal, sum_heal = sync.sync_concept_constituents(
+                cache_dir=cache,
+                codes=["885777.TI"],
+                sleep_sec=0,
+                cmd_runner=lambda *args: _members(args[-1], big_members),
+                now_fn=_now,
+            )
+            self.assertEqual(rc_heal, 0)
+            self.assertEqual(sum_heal["skipped_fresh_count"], 0)
+            self.assertEqual(sum_heal["fetched_count"], 1)
+            self.assertEqual(sum_heal["oversized_count"], 1)
+            self.assertEqual(sum_heal["oversized_codes"], ["885777.TI"])
+            self.assertEqual(len(json.loads(empty_fresh.read_text(encoding="utf-8"))["items"]), 601)
 
 
 if __name__ == "__main__":
