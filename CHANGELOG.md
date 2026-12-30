@@ -1,5 +1,25 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): 盘中哨兵新增通道 4B「弱势抗压穿越板块探测」
+
+- **需求**：全 A 大跌弱势盘面下（如 `2026-12-30` 全 A `-2.44%`、下跌占比 `83.88%`、`电池化学品(884310.TI)` 逆势 `+3.20%`、超额 `+5.64pp`、成交 `156.3亿`），现有 Event 4（4A `15m_concept_surge`）仅扫 `universe=concept` 且仅盯 15 分钟瞬时急拉，漏抓具隔夜红头文件硬催化的行业级逆势穿越主线。
+- **实现**：
+  - 新增纯 stdlib 无循环共享模块 `skills/a-share-intraday-analysis/scripts/runtime_sector_counter_trend.py`（并由 `runtime_counter_trend_radar.py` 直接复用 `SHARED_THEME_KEYWORDS`）：
+    - `COUNTER_TREND_DEFENSIVE_EXACT_NAMES`：废除危险子串（杜绝误杀 `电力设备`/`电力自动化`/`AI电力`），改为精确防御行业名集合并补齐 `通信服务`/`石油加工贸易`/`啤酒`/`调味发酵品`/`肉制品`/`农产品加工`/`白色家电`/`热力`/`新能源发电` 及 884 防御子行业 `冰洗`/`空调`/`果蔬加工`/`电能综合服务`/`航空运输`/`焦炭加工`/`油服工程`。
+    - `COUNTER_TREND_SYNONYM_MAP` & `OVERBROAD_SHARED_TOKENS`：清理过泛词（裸 `组件`/`芯片`/`GPU`/`UPS`/`出口管制` 等），同源基于 `SHARED_THEME_KEYWORDS` 收窄衍生。
+    - `SECTOR_CHAIN_BUCKETS` & `sector_chain_cooldown_key`：同产业链 881 二级 / 884 三级 / 概念（如 `881281.TI 电池` + `884310.TI 电池化学品`）共享 180m 冷却桶 `sector_chain:<bucket>`。
+    - `render_sector_surge_card`：由 `claim_event` 为 `sector_mainline_surge` 自动附加，显式透传 `trigger_channel`、`guard_note`、`catalyst_gate`、`matched_hard_verbs`。
+  - `skills/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`：
+    - 复用 `event_type="sector_mainline_surge"`（零改动 `SKILL.md`），总日上限 `SECTOR_SURGE_DAILY_CAP = 2` 且 4A/4B 各硬上限 `1` 条（`sector_surge_4a_quota_used` / `sector_surge_4b_quota_used`，热升级兼容旧状态），满额直接短路跳过 HTTP/SQLite（0 `degraded`）。
+    - **P0-1 催化门禁与 SQL 下推**：`_load_finagent_24h_posts` 参照雷达按 naive UTC SQL 下推 24h 窗口（`LIMIT 5000`，`passthrough` 覆盖逗号/T/字母/空格分隔 `+`/`Z`/`z`/`substr(col,20) LIKE '%-%'`），SQL + Python 双层过滤 `is_reply`/`is_repost`/`RT @`/`inReplyToStatusId`；`_concept_term_matches` 按 ASCII 首尾字符加词边界；`_counter_trend_search_terms` 过滤 `GENERIC_SECTOR_BLOCKLIST` 与 `OVERBROAD_SHARED_TOKENS` 阻止泛本名（如 `半导体`/`机器人`）回灌；4B 硬门禁收严为 `>= 2` 位独立去重作者（按 `author`+`text_hash`）或 `>= 1` 位命中非利空 `HARD_CATALYST_VERBS`；无催化极强兜底收紧为 `alpha>=4.5`、`daily>=2.0`、`decliner<=30.0`。
+    - **P0-2 强制有效宽度与排序键修复**：4B 对 `industry` 与 `concept` 一律强制非 stale 有效 `breadth`（`decliner_share_pct <= 35.0`、`valid_quote_count >= 5`，彻底删除无宽度穿透）；合并排序引入 `breadth_passed` 防 4A 差宽度（`decliner=85%`）误压 4B；`_event_priority_key` 对 4B 按 `alpha_pct` 而非 15m `relative_strength_pct` 排序。
+    - **P0-3 首轮暴跌红灯警示与跨源透传**：删除重复的 `_resolve_current_market_light`，统一复用 `_read_effective_market_light`（含同轮切灯与在途未 ack 红灯）；Event 2 经 `breadth_sink` 回传本轮已采 `decliner_share_pct`（覆盖首轮 `70%–83%` hithink 兜底），当前 `red` 或首轮 `market_decliner_share_pct >= 70.0` 时强置 `red_light_guard=True` 与 `guard_note="红灯防守期·仅作观察池锚定，禁追高开仓"`。
+    - **P2 收口**：`_collect_active_cooldown_keys` 在初始与 `is_emergency`/`upgrade_key` supersede 重建 `active_cooldown_keys` 时统一保留 `extra_cooldown_keys`。
+  - 更新 `tests/test_runtime_exit_lifecycle.py`、`tests/test_runtime_intraday_sentinel.py`（补齐 EGM 第 1 轮 + 最终收口全部边界回归与 `2026-12-30` 38 行业结构合成复现）与 `README.md`；保持 `SKILL.md` 零改动。
+- **验证**：已完成 PR #235 第 1 轮双路 EGM 盲审拔刺与最终 3 P1 + 3 P2 精准收口；`/opt/homebrew/bin/python3.11` 下单测、隔离 `HOME` 下 `skill_harness`、`registry validate`、`lock check`、`profile resolve project/modeskills`、`deploy_skills.py` dry-run、隐私扫描与 GitHub Actions 5/5 见 PR #235。
+- **限制**：`SKILL.md` 零改动；`finagent_monitor_v3.db` 离线/缺库时仅极强已验证宽度 `industry`（`alpha >= 4.5`, `daily >= 2.0`, `decliner <= 30.0`）兜底并提示实时核验；不触碰宿主技能目录、生产状态目录或自动合并 PR。
+- **交付**：`skills/a-share-intraday-analysis/{scripts/{runtime_sector_counter_trend.py,runtime_counter_trend_radar.py,runtime_intraday_sentinel.py},tests/{test_runtime_intraday_sentinel.py,test_runtime_exit_lifecycle.py},README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(quant-stock-selection): `right-side-bull-alignment-v1` 增加 N 日静默首触发去重与盘后板块前瞻联动
 
 - **需求**：阶段 1 DuckDB 实证显示全市场裸跑 `right-side-bull-alignment-v1` 日均 `201–373` 只、5 日重复率 `72.5%–78.9%`，2Y 同口径净超额为负；在不照搬任何外部策略、不破坏既有 `evaluate()` 与默认批量扫描行为的前提下，补齐前置 N 日静默首触发去重与盘后 `SectorPanel` 前瞻联动门禁。

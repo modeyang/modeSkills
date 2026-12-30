@@ -85,6 +85,15 @@ from runtime_regime_context import (
     validate_loopback_base_url,
 )
 from runtime_research_ledger import SOURCE_LEDGER_FILE, _normalize_handle
+from runtime_sector_counter_trend import (
+    COUNTER_TREND_DEFENSIVE_EXACT_NAMES,
+    COUNTER_TREND_SYNONYM_MAP,
+    OVERBROAD_SHARED_TOKENS,
+    RED_LIGHT_GUARD_NOTE,
+    is_counter_trend_defensive_name,
+    render_sector_surge_card,
+    sector_chain_cooldown_key,
+)
 from runtime_state_chain import _read_jsonl
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -281,6 +290,25 @@ SECTOR_SURGE_NOISE_SUBSTRINGS: tuple[str, ...] = (
     "自由贸易港",
 )
 
+# Event 4B: Counter-trend alpha sector detection (shares Event 4 quota & cooldown pool).
+SECTOR_SURGE_CHANNEL_DAILY_CAP = 1  # 4A and 4B each guarantee 1 slot within SECTOR_SURGE_DAILY_CAP (2)
+COUNTER_TREND_START_TIME = dt.time(10, 0)
+COUNTER_TREND_LUNCH_START = dt.time(11, 30)
+COUNTER_TREND_AFTERNOON_START = dt.time(13, 0)
+COUNTER_TREND_WEAK_BENCHMARK_PCT = -0.5
+COUNTER_TREND_WEAK_MARKET_DECLINER_PCT = 60.0
+COUNTER_TREND_MIN_ALPHA_PCT = 2.0
+COUNTER_TREND_MIN_DAILY_CHANGE_PCT = 0.5
+COUNTER_TREND_MIN_AMOUNT_EARLY_YUAN = 3_000_000_000.0      # 10:00-10:30 >= 30亿
+COUNTER_TREND_MIN_AMOUNT_MID_YUAN = 5_000_000_000.0        # 10:30-13:00 >= 50亿
+COUNTER_TREND_MIN_AMOUNT_AFTERNOON_YUAN = 8_000_000_000.0  # >= 13:00 >= 80亿
+COUNTER_TREND_MAX_DECLINER_SHARE_PCT = 35.0
+COUNTER_TREND_MIN_VALID_QUOTE_COUNT = 5
+COUNTER_TREND_EXTREME_FALLBACK_MIN_ALPHA_PCT = 4.5
+COUNTER_TREND_EXTREME_FALLBACK_MIN_DAILY_PCT = 2.0
+COUNTER_TREND_EXTREME_FALLBACK_MAX_DECLINER_PCT = 30.0
+COUNTER_TREND_MAX_FINAGENT_ROWS = 5000
+
 GENERIC_SECTOR_BLOCKLIST: frozenset[str] = frozenset({
     "机器人", "软件", "汽车", "算力", "ai", "芯片", "医药", "化工",
     "半导体", "新能源", "光伏", "军工", "消费", "金融", "地产", "银行",
@@ -292,6 +320,12 @@ HARD_CATALYST_VERBS: tuple[str, ...] = (
     "发布", "签约", "中标", "获批", "涨价", "制裁", "收购", "停产",
     "反制", "关税", "禁令", "断供", "扩产", "减产", "并购", "重整",
     "复牌", "停牌", "暴雷", "立案", "退市", "裁员", "违约",
+)
+COUNTER_TREND_NEGATIVE_CATALYST_VERBS: frozenset[str] = frozenset({
+    "暴雷", "立案", "退市", "裁员", "违约", "停牌",
+})
+COUNTER_TREND_HARD_CATALYST_VERBS: tuple[str, ...] = tuple(
+    v for v in HARD_CATALYST_VERBS if v not in COUNTER_TREND_NEGATIVE_CATALYST_VERBS
 )
 
 _CODE6_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
@@ -1072,6 +1106,8 @@ def _default_sentinel_state(trade_date: str) -> dict[str, Any]:
         "daily_quota_used": 0,
         "position_quota_used": 0,
         "sector_surge_quota_used": 0,
+        "sector_surge_4a_quota_used": 0,
+        "sector_surge_4b_quota_used": 0,
         "cooldowns": {},
         "upgrade_cooldowns": {},
         "current_market_light": None,
@@ -1094,6 +1130,10 @@ def _load_state_unlocked(state_dir: Path, trade_date: str) -> dict[str, Any]:
         had_position_quota = (
             "position_quota_used" in data and data.get("position_quota_used") is not None
         )
+        had_surge_split = (
+            ("sector_surge_4a_quota_used" in data and data.get("sector_surge_4a_quota_used") is not None)
+            or ("sector_surge_4b_quota_used" in data and data.get("sector_surge_4b_quota_used") is not None)
+        )
         for key in state:
             if key in data and data[key] is not None:
                 state[key] = data[key]
@@ -1104,6 +1144,14 @@ def _load_state_unlocked(state_dir: Path, trade_date: str) -> dict[str, Any]:
             daily = int(state.get("daily_quota_used") or 0)
             if daily > 0:
                 state["position_quota_used"] = min(daily, POSITION_REGULAR_QUOTA_CAP)
+        if not had_surge_split:
+            surge_used = int(state.get("sector_surge_quota_used") or 0)
+            if surge_used == 1:
+                state["sector_surge_4a_quota_used"] = 1
+                state["sector_surge_4b_quota_used"] = 0
+            elif surge_used >= 2:
+                state["sector_surge_4a_quota_used"] = 1
+                state["sector_surge_4b_quota_used"] = min(surge_used - 1, SECTOR_SURGE_CHANNEL_DAILY_CAP)
     return state
 
 
@@ -1121,6 +1169,7 @@ def _build_event(
     now: dt.datetime,
     is_emergency: bool = False,
     upgrade_cooldown_key: str | None = None,
+    extra_cooldown_keys: list[str] | None = None,
     extra_upgrade_cooldown_keys: list[str] | None = None,
     consumes_quota: bool = True,
     cooldown_sec: int = COOLDOWN_SEC,
@@ -1153,6 +1202,8 @@ def _build_event(
         "allow_feishu": False,
         "payload": payload,
     }
+    if extra_cooldown_keys:
+        ev["extra_cooldown_keys"] = list(dict.fromkeys(str(k) for k in extra_cooldown_keys if k))
     if extra_upgrade_cooldown_keys:
         ev["extra_upgrade_cooldown_keys"] = list(dict.fromkeys(str(k) for k in extra_upgrade_cooldown_keys if k))
     return ev
@@ -1193,10 +1244,22 @@ def _event_priority_key(event: dict[str, Any]) -> tuple[Any, ...]:
     type_prio = EVENT_TYPE_PRIORITY.get(ev_type, 99)
     if ev_type == "sector_mainline_surge":
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-        rel = _parse_float(payload.get("relative_strength_pct")) or 0.0
-        abs_ret = _parse_float(payload.get("absolute_return_pct")) or 0.0
+        if str(payload.get("trigger_channel") or "") == "counter_trend_alpha":
+            primary = _parse_float(payload.get("alpha_pct"))
+            if primary is None:
+                primary = _parse_float(payload.get("relative_strength_pct")) or 0.0
+            secondary = _parse_float(payload.get("daily_change_pct"))
+            if secondary is None:
+                secondary = _parse_float(payload.get("absolute_return_pct")) or 0.0
+        else:
+            primary = _parse_float(payload.get("relative_strength_pct"))
+            if primary is None:
+                primary = _parse_float(payload.get("alpha_pct")) or 0.0
+            secondary = _parse_float(payload.get("absolute_return_pct"))
+            if secondary is None:
+                secondary = _parse_float(payload.get("daily_change_pct")) or 0.0
         amt = _parse_float(payload.get("amount_yuan")) or 0.0
-        return (is_em, type_prio, 0, -rel, -abs_ret, -amt, 0.0, str(payload.get("code") or "").strip().upper())
+        return (is_em, type_prio, 0, -primary, -secondary, -amt, 0.0, str(payload.get("code") or "").strip().upper())
     if ev_type != "position_defense":
         return (is_em, type_prio, 0, 0.0, 0.0, 0.0, 0.0, "")
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
@@ -1232,6 +1295,13 @@ def _is_regular_quota_event(event: dict[str, Any]) -> bool:
     return bool(event.get("consumes_quota")) and not event.get("is_emergency")
 
 
+def _is_sector_surge_4b_event(event: dict[str, Any]) -> bool:
+    if not _is_sector_surge_quota_event(event):
+        return False
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    return str(payload.get("trigger_channel") or "") == "counter_trend_alpha"
+
+
 def _regular_quota_blocked(
     event: dict[str, Any],
     *,
@@ -1241,23 +1311,31 @@ def _regular_quota_blocked(
     in_flight_position: int,
     sector_surge_used: int = 0,
     in_flight_sector_surge: int = 0,
+    sector_surge_4a_used: int = 0,
+    sector_surge_4b_used: int = 0,
+    in_flight_sector_surge_4a: int = 0,
+    in_flight_sector_surge_4b: int = 0,
 ) -> bool:
     """True when a regular event must not be enqueued.
 
     Emergencies are never blocked. Non-position regulars (catalyst_alert,
     quota-consuming market_light_shift, sector_mainline_surge) may use any free
     slot in the total pool of 8, so at least NON_POSITION_RESERVED_QUOTA (2)
-    stay available once the position pool is full. Position regulars also stop
-    once they would occupy more than POSITION_REGULAR_QUOTA_CAP (6), and
-    sector_mainline_surge has its own cap of SECTOR_SURGE_DAILY_CAP (2),
-    counting delivered acks plus in-flight pending/claimed events.
+    stay available once the position pool is full. Position regulars stop at
+    POSITION_REGULAR_QUOTA_CAP (6). sector_mainline_surge has total cap 2 with
+    each sub-channel (4A / 4B) guaranteed 1 slot (hard cap 1 each), counting
+    delivered acks plus in-flight pending/claimed events.
     """
     if not _is_regular_quota_event(event):
         return False
     if quota_used + max(0, in_flight_total) >= DAILY_QUOTA_LIMIT:
         return True
     if _is_sector_surge_quota_event(event):
-        return sector_surge_used + max(0, in_flight_sector_surge) >= SECTOR_SURGE_DAILY_CAP
+        if sector_surge_used + max(0, in_flight_sector_surge) >= SECTOR_SURGE_DAILY_CAP:
+            return True
+        if _is_sector_surge_4b_event(event):
+            return sector_surge_4b_used + max(0, in_flight_sector_surge_4b) >= SECTOR_SURGE_CHANNEL_DAILY_CAP
+        return sector_surge_4a_used + max(0, in_flight_sector_surge_4a) >= SECTOR_SURGE_CHANNEL_DAILY_CAP
     if not _is_position_quota_event(event):
         return False
     return position_used + max(0, in_flight_position) >= POSITION_REGULAR_QUOTA_CAP
@@ -2819,29 +2897,45 @@ def _fetch_intraday_market_breadth(
 
 def _read_effective_market_light(
     trade_date: str,
-    aux_rdir: Path,
-    state: dict[str, Any],
+    aux_rdir: Path | None,
+    state: dict[str, Any] | None,
+    *,
+    round_light_events: list[dict[str, Any]] | None = None,
+    in_flight_light: str | None = None,
+    fallback_t1_regime: bool = False,
 ) -> str:
-    """Read current market_light from usable runtime_state_chain records + sentinel state."""
+    """Read current market_light across same-round shifts, in-flight shifts, chain, state, and optional T-1 regime."""
+    for ev in reversed(round_light_events or []):
+        if ev.get("event_type") == "market_light_shift":
+            pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            to_light = str(pl.get("to_light") or "").strip().lower()
+            if to_light in ("red", "yellow_intraday_repair", "yellow"):
+                return to_light
+    if isinstance(in_flight_light, str):
+        infl = in_flight_light.strip().lower()
+        if infl in ("red", "yellow_intraday_repair", "yellow"):
+            return infl
+
     chain_light: str | None = None
     chain_ts: dt.datetime | None = None
-    chain_path = aux_rdir / f"{trade_date}.jsonl"
-    if chain_path.is_file():
-        try:
-            records = _read_jsonl(chain_path)
-        except (OSError, json.JSONDecodeError):
-            records = []
-        for rec in reversed(records):
-            if rec.get("usable_as_baseline") is False:
-                continue
-            flags = rec.get("flags")
-            if isinstance(flags, dict) and isinstance(flags.get("market_light"), str) and flags["market_light"].strip():
-                chain_light = flags["market_light"].strip().lower()
-                chain_ts = _parse_iso_dt(rec.get("captured_at"))
-                break
+    if aux_rdir is not None:
+        chain_path = aux_rdir / f"{trade_date}.jsonl"
+        if chain_path.is_file():
+            try:
+                records = _read_jsonl(chain_path)
+            except (OSError, json.JSONDecodeError):
+                records = []
+            for rec in reversed(records):
+                if rec.get("usable_as_baseline") is False:
+                    continue
+                flags = rec.get("flags")
+                if isinstance(flags, dict) and isinstance(flags.get("market_light"), str) and flags["market_light"].strip():
+                    chain_light = flags["market_light"].strip().lower()
+                    chain_ts = _parse_iso_dt(rec.get("captured_at"))
+                    break
 
-    sentinel_light = state.get("current_market_light")
-    sentinel_ts = _parse_iso_dt(state.get("market_light_updated_at"))
+    sentinel_light = (state or {}).get("current_market_light")
+    sentinel_ts = _parse_iso_dt((state or {}).get("market_light_updated_at"))
     if isinstance(sentinel_light, str) and sentinel_light.strip():
         if chain_light is None:
             return sentinel_light.strip().lower()
@@ -2849,6 +2943,10 @@ def _read_effective_market_light(
             return sentinel_light.strip().lower()
     if chain_light is not None:
         return chain_light
+    if fallback_t1_regime and aux_rdir is not None:
+        regime_light, regime_fallback, _basis = _resolve_regime_light(aux_rdir, trade_date)
+        if not regime_fallback:
+            return regime_light
     return "yellow"
 
 
@@ -2862,6 +2960,7 @@ def _evaluate_market_light_event(
     sector_heatmap_url: str | None,
     heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None,
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None,
+    breadth_sink: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Evaluate Event 2 (market_light_shift). Never emits official green light intraday."""
     breadth, degraded, fb_reason = _fetch_intraday_market_breadth(
@@ -2876,6 +2975,9 @@ def _evaluate_market_light_event(
         return [], 1, 1
 
     decliner = float(breadth["decliner_share_pct"])
+    if breadth_sink is not None:
+        breadth_sink["decliner_share_pct"] = decliner
+        breadth_sink["source"] = breadth.get("source")
     median_ret = float(breadth["median_daily_return_pct"])
     current_light = _read_effective_market_light(trade_date, aux_rdir, state)
     events: list[dict[str, Any]] = []
@@ -3370,12 +3472,60 @@ def _fetch_concept_rotation_summary(base_url: str, timeout: float) -> dict[str, 
     return payload
 
 
+def _fetch_industry_rotation_summary(base_url: str, timeout: float) -> dict[str, Any]:
+    """GET /api/rotation/summary?window=15&universe=industry&view=matrix&limit=400 on loopback heatmap."""
+    origin = _sector_surge_origin(base_url)
+    url = f"{origin}/api/rotation/summary?window=15&universe=industry&view=matrix&limit={SECTOR_SURGE_MATRIX_LIMIT}"
+    payload = fetch_loopback_json(url, timeout=min(float(timeout), SECTOR_SURGE_TIMEOUT_SEC))
+    if not isinstance(payload, dict):
+        raise RuntimeError("industry rotation summary is not an object")
+    return payload
+
+
 def _sector_surge_min_amount_yuan(clock: dt.time) -> float:
     if clock < dt.time(10, 15):
         return SECTOR_SURGE_MIN_AMOUNT_EARLY_YUAN
     if clock < dt.time(13, 5):
         return SECTOR_SURGE_MIN_AMOUNT_MID_YUAN
     return SECTOR_SURGE_MIN_AMOUNT_AFTERNOON_YUAN
+
+
+def _counter_trend_min_amount_yuan(clock: dt.time) -> float:
+    if clock < dt.time(10, 30):
+        return COUNTER_TREND_MIN_AMOUNT_EARLY_YUAN
+    if clock < COUNTER_TREND_AFTERNOON_START:
+        return COUNTER_TREND_MIN_AMOUNT_MID_YUAN
+    return COUNTER_TREND_MIN_AMOUNT_AFTERNOON_YUAN
+
+
+def _counter_trend_search_terms(name: str) -> list[str]:
+    """Collect non-overbroad base sector terms plus curated synonym catalyst terms (deduped)."""
+    base_terms = _concept_search_terms(name)
+    raw_name = str(name or "").strip()
+    extra_terms: list[str] = []
+    if raw_name in COUNTER_TREND_SYNONYM_MAP:
+        extra_terms.extend(COUNTER_TREND_SYNONYM_MAP[raw_name])
+    for term in base_terms:
+        if term in COUNTER_TREND_SYNONYM_MAP:
+            extra_terms.extend(COUNTER_TREND_SYNONYM_MAP[term])
+    overbroad_folded = {w.casefold() for w in GENERIC_SECTOR_BLOCKLIST} | {
+        w.casefold() for w in OVERBROAD_SHARED_TOKENS
+    }
+    filtered_base = [
+        term for term in base_terms if term.casefold() not in overbroad_folded
+    ]
+    terms: list[str] = []
+    seen: set[str] = set()
+    for term in [*filtered_base, *extra_terms]:
+        cleaned = str(term or "").strip()
+        if len(cleaned) < 2:
+            continue
+        key = cleaned.casefold()
+        if key in AMBIGUOUS_CONCEPT_ENGLISH_TERMS or key in seen:
+            continue
+        seen.add(key)
+        terms.append(cleaned)
+    return terms
 
 
 def is_noise_concept_name(name: str) -> bool:
@@ -3436,26 +3586,54 @@ def _concept_search_terms(concept: str) -> list[str]:
 
 
 def _concept_term_matches(term: str, cleaned_blob: str) -> bool:
-    if term.isascii() and any(ch.isalnum() for ch in term):
-        return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", cleaned_blob, re.IGNORECASE))
+    if not term:
+        return False
+    prefix = r"(?<![A-Za-z0-9])" if (term[0].isascii() and term[0].isalnum()) else ""
+    suffix = r"(?![A-Za-z0-9])" if (term[-1].isascii() and term[-1].isalnum()) else ""
+    if prefix or suffix:
+        return bool(re.search(rf"{prefix}{re.escape(term)}{suffix}", cleaned_blob, re.IGNORECASE))
     return term.casefold() in cleaned_blob.casefold()
 
 
-def _finagent_concept_author_count(
+def _is_reply_or_repost(row: dict[str, Any], raw_text: str) -> bool:
+    for col in ("is_reply", "is_repost"):
+        val = row.get(col)
+        if isinstance(val, bool) and val:
+            return True
+        if isinstance(val, int) and val != 0:
+            return True
+    raw_json = row.get("raw_json")
+    if isinstance(raw_json, str) and raw_json.strip().startswith("{"):
+        try:
+            parsed = json.loads(raw_json)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            if parsed.get("is_reply") or parsed.get("is_repost") or parsed.get("is_retweet"):
+                return True
+            if parsed.get("inReplyToStatusId") or parsed.get("in_reply_to_status_id"):
+                return True
+            if parsed.get("retweeted_status") or parsed.get("retweetedStatus"):
+                return True
+    stripped = raw_text.lstrip()
+    if stripped.upper().startswith("RT @") or stripped.startswith("转发微博") or "//@" in stripped:
+        return True
+    return False
+
+
+def _load_finagent_24h_posts(
     finagent_db: Path,
-    concept: str,
     now: dt.datetime,
     timeout: float,
-) -> int | None:
-    """Distinct authors mentioning ``concept`` in the last 24h. Read-only URI, no query flags beyond mode=ro."""
-    terms = _concept_search_terms(concept)
-    if not terms:
-        return None
+) -> list[tuple[str, str, str]] | None:
+    """Read last-24h non-reply/non-repost posts with SQL UTC pushdown (?mode=ro, no immutable=1)."""
     try:
         conn = _open_readonly_sqlite(finagent_db, timeout=min(SQLITE_BUSY_TIMEOUT_SEC, max(0.1, timeout)))
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
         return None
+    start = now - dt.timedelta(seconds=SECTOR_SURGE_CATALYST_LOOKBACK_SEC)
+    end = now + dt.timedelta(seconds=SECTOR_SURGE_FUTURE_SKEW_SEC)
     try:
         tables = {
             row[0]
@@ -3474,45 +3652,129 @@ def _finagent_concept_author_count(
         raw_json = "r.raw_json" if "raw_json" in columns else "NULL"
         join = ""
         canonical = "NULL"
+        text_hash_col = "NULL"
+        is_reply_col = "0"
+        is_repost_col = "0"
+        where_clauses: list[str] = []
+        params: list[str] = []
         if "normalized_posts" in tables:
             norm_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(normalized_posts)").fetchall()}
+            join = "LEFT JOIN normalized_posts np ON np.raw_event_id = r.id"
             if "canonical_text" in norm_cols:
                 canonical = "np.canonical_text"
-                join = "LEFT JOIN normalized_posts np ON np.raw_event_id = r.id"
+            if "normalized_text_hash" in norm_cols:
+                text_hash_col = "np.normalized_text_hash"
+            if "is_reply" in norm_cols:
+                is_reply_col = "COALESCE(np.is_reply, 0)"
+                where_clauses.append("COALESCE(np.is_reply, 0) = 0")
+            if "is_repost" in norm_cols:
+                is_repost_col = "COALESCE(np.is_repost, 0)"
+                where_clauses.append("COALESCE(np.is_repost, 0) = 0")
+        if "created_at" in columns or "fetched_at" in columns:
+            lower = start.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            upper = end.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            # Same UTC naive pushdown as runtime_counter_trend_radar.py; offset ISO (incl. space-separated +/-/Z) & RFC2822 pass through.
+            passthrough = (
+                "instr({col}, ',') > 0 OR instr({col}, 'T') > 0 OR {col} GLOB '[A-Za-z]*' "
+                "OR instr({col}, '+') > 0 OR instr({col}, 'Z') > 0 OR instr({col}, 'z') > 0 "
+                "OR substr({col}, 20) LIKE '%-%'"
+            )
+            time_parts: list[str] = []
+            if "created_at" in columns:
+                time_parts.append(f"(({passthrough.format(col='r.created_at')}) OR (r.created_at >= ? AND r.created_at <= ?))")
+                params.extend((lower, upper))
+            if "fetched_at" in columns:
+                time_parts.append(f"(({passthrough.format(col='r.fetched_at')}) OR (r.fetched_at >= ? AND r.fetched_at <= ?))")
+                params.extend((lower, upper))
+            where_clauses.append("(" + " OR ".join(time_parts) + ")")
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
         order_col = "ORDER BY r.id DESC" if "id" in columns else ""
         sql = (
             f"SELECT {ev_id} AS id, {source_col} AS source, {post_id_col} AS source_post_id, "
             f"{author_user} AS author_username, {author_name} AS author_name, "
             f"{created} AS created_at, {fetched} AS fetched_at, "
-            f"{raw_json} AS raw_json, {canonical} AS canonical_text "
-            f"FROM raw_events r {join} {order_col} LIMIT 2000"
+            f"{raw_json} AS raw_json, {canonical} AS canonical_text, "
+            f"{text_hash_col} AS normalized_text_hash, {is_reply_col} AS is_reply, {is_repost_col} AS is_repost "
+            f"FROM raw_events r {join} {where_sql} {order_col} LIMIT {int(COUNTER_TREND_MAX_FINAGENT_ROWS)}"
         )
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql, tuple(params)).fetchall()
     except sqlite3.Error:
         return None
     finally:
         conn.close()
 
-    cutoff = now - dt.timedelta(seconds=SECTOR_SURGE_CATALYST_LOOKBACK_SEC)
-    authors: set[str] = set()
+    posts: list[tuple[str, str, str]] = []
     for row in rows:
         event_dt = _parse_iso_dt(row["created_at"], default_tz=dt.timezone.utc)
         if event_dt is None:
             event_dt = _parse_iso_dt(row["fetched_at"], default_tz=dt.timezone.utc)
-        if event_dt is None or event_dt < cutoff or event_dt > now + dt.timedelta(seconds=SECTOR_SURGE_FUTURE_SKEW_SEC):
+        if event_dt is None or event_dt < start or event_dt > end:
             continue
-        cleaned_blob = re.sub(r"https?://\S+", " ", _extract_event_text(dict(row)))
-        if not any(_concept_term_matches(term, cleaned_blob) for term in terms):
+        row_dict = dict(row)
+        raw_text = _extract_event_text(row_dict)
+        if _is_reply_or_repost(row_dict, raw_text):
             continue
+        cleaned_blob = re.sub(r"https?://\S+", " ", raw_text)
         author = _normalize_handle(str(row["author_username"] or row["author_name"] or ""))
         if not author:
             src = str(row["source"] or "unknown").strip() or "unknown"
             pid = str(row["source_post_id"] or row["id"] or "").strip()
             if pid:
                 author = f"anon:{src}:{pid}"
-        if author:
-            authors.add(author)
-    return len(authors)
+        norm_hash = str(row["normalized_text_hash"] or "").strip()
+        if not norm_hash:
+            norm_hash = hashlib.sha256(cleaned_blob.strip().casefold().encode("utf-8")).hexdigest()
+        posts.append((cleaned_blob, author, norm_hash))
+    return posts
+
+
+def _match_finagent_24h_posts(
+    posts: list[tuple[str, str, str]] | None,
+    terms: list[str],
+    *,
+    hard_verbs: tuple[str, ...] | None = None,
+) -> tuple[int | None, list[str], list[str]]:
+    """Return (independent_author_count, top_matched_keywords, matched_hard_verbs)."""
+    if posts is None or not terms:
+        return None, [], []
+    seen_authors: set[str] = set()
+    seen_hashes: set[str] = set()
+    kw_hits: dict[str, int] = {}
+    hit_verbs: list[str] = []
+    seen_verbs: set[str] = set()
+    term_order = {term: idx for idx, term in enumerate(terms)}
+    for entry in posts:
+        cleaned_blob, author, text_hash = entry
+        matched_in_post = [term for term in terms if _concept_term_matches(term, cleaned_blob)]
+        if not matched_in_post:
+            continue
+        for term in matched_in_post:
+            kw_hits[term] = kw_hits.get(term, 0) + 1
+        if hard_verbs:
+            for verb in hard_verbs:
+                if verb in cleaned_blob and verb not in seen_verbs:
+                    seen_verbs.add(verb)
+                    hit_verbs.append(verb)
+        if author and author not in seen_authors and text_hash not in seen_hashes:
+            seen_authors.add(author)
+            seen_hashes.add(text_hash)
+    ordered_kws = sorted(kw_hits.keys(), key=lambda t: (-kw_hits[t], term_order[t]))[:8]
+    return len(seen_authors), ordered_kws, hit_verbs
+
+
+def _finagent_concept_author_count(
+    finagent_db: Path,
+    concept: str,
+    now: dt.datetime,
+    timeout: float,
+) -> int | None:
+    """Distinct independent authors mentioning ``concept`` in the last 24h (?mode=ro)."""
+    terms = _concept_search_terms(concept)
+    if not terms:
+        return None
+    posts = _load_finagent_24h_posts(finagent_db, now, timeout)
+    count, _kws, _verbs = _match_finagent_24h_posts(posts, terms)
+    return count
 
 
 def _classify_rotation_snapshot(
@@ -3520,6 +3782,7 @@ def _classify_rotation_snapshot(
     *,
     trade_date: str,
     now: dt.datetime,
+    expected_universe: str = "ths_concept",
 ) -> tuple[str, dt.datetime | None]:
     """Return ('ok'|'wait'|'degraded', snapshot_dt)."""
     if "http_status" in payload and payload.get("http_status") is not None:
@@ -3530,11 +3793,14 @@ def _classify_rotation_snapshot(
         return "degraded", None
     if not _blank_reason(payload.get("collection_error")):
         return "degraded", None
+    freshness = str(payload.get("freshness") or "").strip().lower()
+    if freshness in ("stale", "expired"):
+        return "degraded", None
     if payload.get("stale") is not False:
         return "degraded", None
     if str(payload.get("collection_state") or "").strip() != "ready":
         return "degraded", None
-    if str(payload.get("universe") or "").strip() != "ths_concept":
+    if str(payload.get("universe") or "").strip() != expected_universe:
         return "degraded", None
     window = payload.get("window")
     if not isinstance(window, dict):
@@ -3559,13 +3825,121 @@ def _classify_rotation_snapshot(
     return "degraded", None
 
 
-def _snapshot_active_surge_state_unlocked(state_dir: Path, now: dt.datetime) -> tuple[set[str], bool]:
-    """Read-only scan of live pending/in_flight queue files for precheck surge gating."""
+def _extract_rotation_benchmark_change(payload: dict[str, Any]) -> float | None:
+    bm = payload.get("benchmark")
+    if not isinstance(bm, dict):
+        return None
+    if not _blank_reason(bm.get("missing_reason")):
+        return None
+    bm_status = str(bm.get("status") or "").strip().lower()
+    if bm_status and bm_status not in ("available", "ok", "ready"):
+        return None
+    return _parse_float(bm.get("change_pct"))
+
+
+def _extract_rotation_market_decliner(payload: dict[str, Any]) -> float | None:
+    mb = payload.get("market_breadth")
+    if not isinstance(mb, dict):
+        return None
+    if _is_truthy_stale(mb.get("stale")):
+        return None
+    if not _blank_reason(mb.get("missing_reason")):
+        return None
+    mb_status = str(mb.get("status") or "").strip().lower()
+    if mb_status and mb_status not in ("supported", "ok", "ready"):
+        return None
+    if "coverage_pct" in mb and mb.get("coverage_pct") is not None:
+        cov = _parse_float(mb.get("coverage_pct"))
+        if cov is None or cov < HEATMAP_MIN_COVERAGE_PCT:
+            return None
+    decliner = _parse_float(mb.get("decliner_share_pct"))
+    if decliner is None or decliner < 0.0 or decliner > 100.0:
+        return None
+    return decliner
+
+
+def _parse_valid_quote_count(breadth: dict[str, Any]) -> int | None:
+    raw = breadth.get("valid_quote_count")
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, float) and math.isfinite(raw) and raw >= 0.0 and raw.is_integer():
+        return int(raw)
+    return None
+
+
+def _extract_row_breadth_check(row: dict[str, Any]) -> tuple[bool, bool, float | None]:
+    """Require valid non-stale breadth (decliner<=35%, valid_quote_count>=5) for both universes.
+
+    Returns (passes_breadth_gate, breadth_unavailable, decliner_share_pct).
+    """
+    br = row.get("breadth")
+    if not isinstance(br, dict) or _is_truthy_stale(br.get("stale")) or not _blank_reason(br.get("missing_reason")):
+        return False, True, None
+    br_status = str(br.get("status") or "").strip().lower()
+    if br_status and br_status not in ("supported", "ok", "ready"):
+        return False, True, None
+    dec = _parse_float(br.get("decliner_share_pct"))
+    if dec is None or dec < 0.0 or dec > 100.0:
+        return False, True, None
+    vq = _parse_valid_quote_count(br)
+    if vq is None:
+        return False, True, dec
+    if vq < COUNTER_TREND_MIN_VALID_QUOTE_COUNT:
+        return False, False, dec
+    return dec <= COUNTER_TREND_MAX_DECLINER_SHARE_PCT, False, dec
+
+
+def _extract_all_rotation_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = payload.get("rows")
+    if isinstance(rows, list) and rows:
+        raw_rows = rows
+    else:
+        summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+        strengthening = summary.get("strengthening")
+        weakening = summary.get("weakening")
+        raw_rows = [
+            *(strengthening if isinstance(strengthening, list) else []),
+            *(weakening if isinstance(weakening, list) else []),
+        ]
+    deduped: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        raw_code = row.get("code")
+        if not isinstance(raw_code, str):
+            continue
+        code = raw_code.strip().upper()
+        if not code or code in seen_codes:
+            continue
+        seen_codes.add(code)
+        deduped.append(row)
+    return deduped
+
+
+def _collect_active_cooldown_keys(events_list: list[tuple[Path, dict[str, Any]]]) -> set[str]:
+    keys: set[str] = set()
+    for _, ev_item in events_list:
+        ck = str(ev_item.get("cooldown_key") or "")
+        if ck:
+            keys.add(ck)
+        for ek in ev_item.get("extra_cooldown_keys") or []:
+            if isinstance(ek, str) and ek:
+                keys.add(ek)
+    return keys
+
+
+def _snapshot_active_surge_state_unlocked(state_dir: Path, now: dt.datetime) -> tuple[set[str], bool, str | None]:
+    """Read-only scan of live pending/in_flight queue files for surge cooldowns & in-flight market light."""
     ev_dir = _events_dir(state_dir)
     active_cooldown_keys: set[str] = set()
     has_in_flight_surge = False
+    in_flight_light: str | None = None
+    in_flight_light_ts: dt.datetime | None = None
     if not ev_dir.is_dir():
-        return active_cooldown_keys, has_in_flight_surge
+        return active_cooldown_keys, has_in_flight_surge, None
     for entry in ev_dir.glob("*.json"):
         ev = _read_json_safe(entry)
         if not isinstance(ev, dict):
@@ -3585,9 +3959,19 @@ def _snapshot_active_surge_state_unlocked(state_dir: Path, now: dt.datetime) -> 
         ck = str(ev.get("cooldown_key") or "")
         if ck:
             active_cooldown_keys.add(ck)
+        for ek in ev.get("extra_cooldown_keys") or []:
+            if isinstance(ek, str) and ek:
+                active_cooldown_keys.add(ek)
         if _is_sector_surge_quota_event(ev):
             has_in_flight_surge = True
-    return active_cooldown_keys, has_in_flight_surge
+        if ev.get("event_type") == "market_light_shift":
+            pl = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            to_light = str(pl.get("to_light") or "").strip().lower()
+            if to_light in ("red", "yellow_intraday_repair", "yellow"):
+                if in_flight_light_ts is None or (created_dt is not None and created_dt >= in_flight_light_ts):
+                    in_flight_light = to_light
+                    in_flight_light_ts = created_dt
+    return active_cooldown_keys, has_in_flight_surge, in_flight_light
 
 
 def _evaluate_sector_surge_events(
@@ -3602,126 +3986,427 @@ def _evaluate_sector_surge_events(
     cooldowns: dict[str, Any] | None = None,
     active_cooldown_keys: set[str] | None = None,
     has_in_flight_sector_surge: bool = False,
+    industry_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    market_light: str = "yellow",
+    intraday_market_decliner_pct: float | None = None,
+    daily_quota_used: int = 0,
+    sector_surge_quota_used: int = 0,
+    sector_surge_4a_used: int = 0,
+    sector_surge_4b_used: int = 0,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Evaluate sector_mainline_surge. Wait on provisional windows; degrade on real faults."""
+    """Evaluate Event 4A (15m concept surge) and Event 4B (counter-trend alpha).
+
+    Both channels share event_type='sector_mainline_surge', total daily cap 2
+    (each sub-channel guaranteed 1 slot), global 45m cooldown, per-sector 180m
+    cooldown, and same-chain 881/884 180m cooldown. Emits at most 1 event/cycle.
+    """
     clock = now.astimezone(SHANGHAI).timetz().replace(tzinfo=None)
     if clock < SECTOR_SURGE_START_TIME or in_avoidance:
         return [], 0, 0
     cd_map = cooldowns or {}
     in_flight_keys = active_cooldown_keys or set()
-    if has_in_flight_sector_surge or _is_cooldown_active(cd_map, SECTOR_SURGE_GLOBAL_COOLDOWN_KEY, now):
+    if (
+        has_in_flight_sector_surge
+        or _is_cooldown_active(cd_map, SECTOR_SURGE_GLOBAL_COOLDOWN_KEY, now)
+        or sector_surge_quota_used >= SECTOR_SURGE_DAILY_CAP
+        or daily_quota_used >= DAILY_QUOTA_LIMIT
+    ):
         return [], 0, 0
+
+    in_4b_window = (
+        clock >= COUNTER_TREND_START_TIME
+        and not (COUNTER_TREND_LUNCH_START <= clock < COUNTER_TREND_AFTERNOON_START)
+        and not in_avoidance
+    )
+    can_run_4a = sector_surge_4a_used < SECTOR_SURGE_CHANNEL_DAILY_CAP
+    can_run_4b = in_4b_window and (sector_surge_4b_used < SECTOR_SURGE_CHANNEL_DAILY_CAP)
+    if not can_run_4a and not can_run_4b:
+        return [], 0, 0
+
     remaining = deadline - time.monotonic()
     if remaining < MIN_STEP_BUDGET_SEC:
         return [], 0, 1
+
     try:
         base_url = _sector_surge_base_url(sector_heatmap_url)
-        fetcher = concept_rotation_fetcher or _fetch_concept_rotation_summary
-        payload = fetcher(base_url, min(remaining, SECTOR_SURGE_TIMEOUT_SEC))
-        if not isinstance(payload, dict):
-            return [], 0, 1
     except Exception:
         return [], 0, 1
 
-    snap_state, snapshot_dt = _classify_rotation_snapshot(payload, trade_date=trade_date, now=now)
-    if snap_state == "degraded":
-        return [], 0, 1
-    if snap_state == "wait" or snapshot_dt is None:
-        return [], 0, 0
-
-    rows = payload.get("rows")
-    if isinstance(rows, list) and rows:
-        candidates = [
-            r for r in rows if isinstance(r, dict) and str(r.get("status") or "").strip() == "strengthening"
-        ]
-    else:
-        summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
-        strengthening = summary.get("strengthening")
-        candidates = strengthening if isinstance(strengthening, list) else []
-
-    min_amount_yuan = _sector_surge_min_amount_yuan(clock)
-    min_amount_yi = round(min_amount_yuan / 1e8, 2)
-    window = payload.get("window") if isinstance(payload.get("window"), dict) else {}
-    snap_id = str(payload.get("snapshot_id") or "").strip() or snapshot_dt.isoformat(timespec="seconds")
-    qualified: list[tuple[tuple[float, float, float, str], dict[str, Any], float, float, float, float, str, str]] = []
-    for row in candidates:
-        if not isinstance(row, dict):
-            continue
-        raw_code = row.get("code")
-        raw_name = row.get("name")
-        if not isinstance(raw_code, str) or not isinstance(raw_name, str):
-            continue
-        code = raw_code.strip().upper()
-        name = raw_name.strip()
-        if not code or not name or str(row.get("status") or "").strip() != "strengthening":
-            continue
-        if _is_sector_surge_noise(name):
-            continue
-        if not _blank_reason(row.get("missing_reason")) or not _blank_reason(row.get("relative_strength_missing_reason")):
-            continue
-        amount = _parse_float(row.get("amount"))
-        abs_ret = _parse_float(row.get("absolute_return_pct"))
-        rel = _parse_float(row.get("relative_strength_pct"))
-        daily = _parse_float(row.get("daily_change_pct"))
-        if amount is None or amount < min_amount_yuan:
-            continue
-        if abs_ret is None or abs_ret < SECTOR_SURGE_MIN_ABS_RET_PCT:
-            continue
-        if rel is None or rel < SECTOR_SURGE_MIN_REL_STRENGTH_PCT:
-            continue
-        if daily is None or daily < SECTOR_SURGE_MIN_DAILY_CHANGE_PCT:
-            continue
-        sort_key = (-rel, -abs_ret, -amount, code)
-        qualified.append((sort_key, row, amount, abs_ret, rel, daily, code, name))
-
-    qualified.sort(key=lambda item: item[0])
-    eligible = [
-        item for item in qualified
-        if f"sector_surge:{item[6]}" not in in_flight_keys
-        and not _is_cooldown_active(cd_map, f"sector_surge:{item[6]}", now)
-    ]
-    events: list[dict[str, Any]] = []
-    for _sort_key, row, amount, abs_ret, rel, daily, code, name in eligible[:SECTOR_SURGE_TOP_N]:
-        catalyst_count: int | None = None
-        if finagent_db is not None and finagent_db.is_file() and (deadline - time.monotonic()) >= MIN_STEP_BUDGET_SEC:
-            catalyst_count = _finagent_concept_author_count(
-                finagent_db,
-                name,
-                now,
-                deadline - time.monotonic(),
+    # Fetch concept snapshot once (shared by 4A and 4B).
+    concept_payload: dict[str, Any] | None = None
+    concept_state = "wait"
+    concept_snap_dt: dt.datetime | None = None
+    concept_degraded = False
+    try:
+        c_fetcher = concept_rotation_fetcher or _fetch_concept_rotation_summary
+        raw_concept = c_fetcher(base_url, min(deadline - time.monotonic(), SECTOR_SURGE_TIMEOUT_SEC))
+        if isinstance(raw_concept, dict):
+            concept_payload = raw_concept
+            concept_state, concept_snap_dt = _classify_rotation_snapshot(
+                concept_payload, trade_date=trade_date, now=now, expected_universe="ths_concept",
             )
-        elapsed = _parse_float(row.get("elapsed_minutes"))
-        if elapsed is None:
-            elapsed = _parse_float(window.get("elapsed_minutes"))
-        events.append(
-            _build_event(
-                trade_date=trade_date,
-                event_type="sector_mainline_surge",
-                dedupe_key=f"sector_surge:{trade_date}:{code}:{snap_id}",
-                cooldown_key=f"sector_surge:{code}",
-                cooldown_sec=SECTOR_SURGE_COOLDOWN_SEC,
-                is_emergency=False,
-                consumes_quota=True,
-                now=now,
-                payload={
+            concept_degraded = (concept_state == "degraded")
+        else:
+            concept_degraded = True
+    except Exception:
+        concept_degraded = True
+
+    # Fetch industry snapshot once only when 4B can actually fire.
+    industry_payload: dict[str, Any] | None = None
+    industry_state = "wait"
+    industry_snap_dt: dt.datetime | None = None
+    industry_degraded = False
+    if can_run_4b:
+        rem_ind = deadline - time.monotonic()
+        if rem_ind < MIN_STEP_BUDGET_SEC:
+            industry_degraded = True
+        else:
+            try:
+                i_fetcher = industry_rotation_fetcher or _fetch_industry_rotation_summary
+                raw_industry = i_fetcher(base_url, min(rem_ind, SECTOR_SURGE_TIMEOUT_SEC))
+                if isinstance(raw_industry, dict):
+                    industry_payload = raw_industry
+                    industry_state, industry_snap_dt = _classify_rotation_snapshot(
+                        industry_payload, trade_date=trade_date, now=now, expected_universe="ths_industry",
+                    )
+                    industry_degraded = (industry_state == "degraded")
+                else:
+                    industry_degraded = True
+            except Exception:
+                industry_degraded = True
+
+    degraded_flag = 1 if (concept_degraded or industry_degraded) else 0
+
+    def _is_sector_or_chain_cooled(name: str, code: str) -> tuple[bool, list[str]]:
+        ck = f"sector_surge:{code}"
+        chain_ck = sector_chain_cooldown_key(name, code)
+        extra = [chain_ck] if chain_ck else []
+        for key in (ck, *extra):
+            if key in in_flight_keys or _is_cooldown_active(cd_map, key, now):
+                return True, extra
+        return False, extra
+
+    # Channel 4A: 15m concept surge candidates.
+    candidates_4a: list[dict[str, Any]] = []
+    con_bench: float | None = None
+    if can_run_4a and concept_state == "ok" and concept_payload is not None and concept_snap_dt is not None:
+        con_bench = _extract_rotation_benchmark_change(concept_payload)
+        rows = concept_payload.get("rows")
+        if isinstance(rows, list) and rows:
+            raw_4a = [
+                r for r in rows if isinstance(r, dict) and str(r.get("status") or "").strip() == "strengthening"
+            ]
+        else:
+            summary = concept_payload.get("summary") if isinstance(concept_payload.get("summary"), dict) else {}
+            strengthening = summary.get("strengthening")
+            raw_4a = strengthening if isinstance(strengthening, list) else []
+        min_amt_4a = _sector_surge_min_amount_yuan(clock)
+        min_amt_4a_yi = round(min_amt_4a / 1e8, 2)
+        c_window = concept_payload.get("window") if isinstance(concept_payload.get("window"), dict) else {}
+        c_snap_id = str(concept_payload.get("snapshot_id") or "").strip() or concept_snap_dt.isoformat(timespec="seconds")
+        qualified_4a: list[tuple[tuple[float, float, float, str], dict[str, Any]]] = []
+        for row in raw_4a:
+            if not isinstance(row, dict):
+                continue
+            raw_code = row.get("code")
+            raw_name = row.get("name")
+            if not isinstance(raw_code, str) or not isinstance(raw_name, str):
+                continue
+            code = raw_code.strip().upper()
+            name = raw_name.strip()
+            if not code or not name or str(row.get("status") or "").strip() != "strengthening":
+                continue
+            if _is_sector_surge_noise(name):
+                continue
+            if not _blank_reason(row.get("missing_reason")) or not _blank_reason(row.get("relative_strength_missing_reason")):
+                continue
+            amount = _parse_float(row.get("amount"))
+            abs_ret = _parse_float(row.get("absolute_return_pct"))
+            rel = _parse_float(row.get("relative_strength_pct"))
+            daily = _parse_float(row.get("daily_change_pct"))
+            if amount is None or amount < min_amt_4a:
+                continue
+            if abs_ret is None or abs_ret < SECTOR_SURGE_MIN_ABS_RET_PCT:
+                continue
+            if rel is None or rel < SECTOR_SURGE_MIN_REL_STRENGTH_PCT:
+                continue
+            if daily is None or daily < SECTOR_SURGE_MIN_DAILY_CHANGE_PCT:
+                continue
+            cooled, extra_cks = _is_sector_or_chain_cooled(name, code)
+            if cooled:
+                continue
+            elapsed = _parse_float(row.get("elapsed_minutes"))
+            if elapsed is None:
+                elapsed = _parse_float(c_window.get("elapsed_minutes"))
+            alpha_4a = round(daily - con_bench, 6) if con_bench is not None else None
+            passes_b4a, b_unavail_4a, row_dec_4a = _extract_row_breadth_check(row)
+            cand = {
+                "trigger_channel": "15m_concept_surge",
+                "universe": "concept",
+                "code": code,
+                "name": name,
+                "snapshot_dt": concept_snap_dt,
+                "snapshot_id": str(concept_payload.get("snapshot_id") or "") or None,
+                "dedupe_snap_id": c_snap_id,
+                "elapsed_minutes": elapsed,
+                "benchmark_change_pct": con_bench,
+                "alpha_pct": alpha_4a,
+                "absolute_return_pct": abs_ret,
+                "relative_strength_pct": rel,
+                "daily_change_pct": daily,
+                "amount_yuan": amount,
+                "min_amount_threshold_yi": min_amt_4a_yi,
+                "breadth": row.get("breadth"),
+                "breadth_unavailable": b_unavail_4a,
+                "breadth_passed": passes_b4a,
+                "row_decliner_pct": row_dec_4a,
+                "catalyst_gate": "not_required",
+                "catalyst_count": None,
+                "matched_keywords": [],
+                "matched_hard_verbs": [],
+                "extra_cooldown_keys": extra_cks,
+            }
+            qualified_4a.append(((-rel, -abs_ret, -amount, code), cand))
+        qualified_4a.sort(key=lambda item: item[0])
+        candidates_4a = [item[1] for item in qualified_4a[:SECTOR_SURGE_TOP_N]]
+
+    # Market decliner & red-light guard (covers first-round plunge >= 70% before 2-round shift).
+    ind_decliner = (
+        _extract_rotation_market_decliner(industry_payload)
+        if (industry_state == "ok" and industry_payload is not None)
+        else None
+    )
+    con_decliner = (
+        _extract_rotation_market_decliner(concept_payload)
+        if (concept_state == "ok" and concept_payload is not None)
+        else None
+    )
+    market_decliner = ind_decliner if ind_decliner is not None else (
+        con_decliner if con_decliner is not None else _parse_float(intraday_market_decliner_pct)
+    )
+    if market_decliner is not None and (market_decliner < 0.0 or market_decliner > 100.0):
+        market_decliner = None
+
+    norm_light = str(market_light or "yellow").strip().lower() or "yellow"
+    red_light_guard = (norm_light == "red") or (
+        market_decliner is not None and market_decliner >= RED_DECLINER_SHARE_PCT
+    )
+    guard_note = RED_LIGHT_GUARD_NOTE if red_light_guard else None
+
+    # Channel 4B: counter-trend alpha candidates (weak market + mandatory verified breadth).
+    pre_4b: list[dict[str, Any]] = []
+    if can_run_4b:
+        min_amt_4b = _counter_trend_min_amount_yuan(clock)
+        min_amt_4b_yi = round(min_amt_4b / 1e8, 2)
+        sources_4b: list[tuple[str, dict[str, Any], dt.datetime]] = []
+        if industry_state == "ok" and industry_payload is not None and industry_snap_dt is not None:
+            sources_4b.append(("industry", industry_payload, industry_snap_dt))
+        if concept_state == "ok" and concept_payload is not None and concept_snap_dt is not None:
+            sources_4b.append(("concept", concept_payload, concept_snap_dt))
+        for universe, src_payload, snap_dt in sources_4b:
+            snap_bench = _extract_rotation_benchmark_change(src_payload)
+            if snap_bench is None:
+                continue
+            is_weak = (
+                snap_bench <= COUNTER_TREND_WEAK_BENCHMARK_PCT
+                or (market_decliner is not None and market_decliner >= COUNTER_TREND_WEAK_MARKET_DECLINER_PCT)
+            )
+            if not is_weak:
+                continue
+            src_window = src_payload.get("window") if isinstance(src_payload.get("window"), dict) else {}
+            src_snap_id = str(src_payload.get("snapshot_id") or "").strip() or snap_dt.isoformat(timespec="seconds")
+            for row in _extract_all_rotation_rows(src_payload):
+                raw_code = row.get("code")
+                raw_name = row.get("name")
+                if not isinstance(raw_code, str) or not isinstance(raw_name, str):
+                    continue
+                code = raw_code.strip().upper()
+                name = raw_name.strip()
+                if not code or not name:
+                    continue
+                if not _blank_reason(row.get("missing_reason")):
+                    continue
+                cooled, extra_cks = _is_sector_or_chain_cooled(name, code)
+                if cooled:
+                    continue
+                if _is_sector_surge_noise(name) or is_counter_trend_defensive_name(name):
+                    continue
+                amount = _parse_float(row.get("amount"))
+                daily = _parse_float(row.get("daily_change_pct"))
+                if amount is None or amount < min_amt_4b:
+                    continue
+                if daily is None or daily < COUNTER_TREND_MIN_DAILY_CHANGE_PCT:
+                    continue
+                alpha = round(daily - snap_bench, 6)
+                if alpha < COUNTER_TREND_MIN_ALPHA_PCT:
+                    continue
+                # P0-2: Mandatory valid non-stale breadth (decliner<=35%, valid_quote_count>=5) for BOTH universes.
+                passes_breadth, breadth_unavailable, row_dec = _extract_row_breadth_check(row)
+                if not passes_breadth:
+                    continue
+                elapsed = _parse_float(row.get("elapsed_minutes"))
+                if elapsed is None:
+                    elapsed = _parse_float(src_window.get("elapsed_minutes"))
+                pre_4b.append({
+                    "trigger_channel": "counter_trend_alpha",
+                    "universe": universe,
                     "code": code,
                     "name": name,
-                    "snapshot_time": snapshot_dt.isoformat(timespec="seconds"),
-                    "snapshot_id": str(payload.get("snapshot_id") or "") or None,
-                    "window_minutes": 15,
+                    "snapshot_dt": snap_dt,
+                    "snapshot_id": str(src_payload.get("snapshot_id") or "") or None,
+                    "dedupe_snap_id": src_snap_id,
                     "elapsed_minutes": elapsed,
-                    "absolute_return_pct": abs_ret,
-                    "relative_strength_pct": rel,
+                    "benchmark_change_pct": snap_bench,
+                    "alpha_pct": alpha,
+                    "absolute_return_pct": _parse_float(row.get("absolute_return_pct")),
+                    "relative_strength_pct": _parse_float(row.get("relative_strength_pct")),
                     "daily_change_pct": daily,
                     "amount_yuan": amount,
-                    "amount_yi": round(amount / 1e8, 2),
-                    "min_amount_threshold_yi": min_amount_yi,
+                    "min_amount_threshold_yi": min_amt_4b_yi,
                     "breadth": row.get("breadth"),
-                    "finagent_catalyst_count": catalyst_count,
-                },
-            )
+                    "breadth_unavailable": breadth_unavailable,
+                    "breadth_passed": True,
+                    "row_decliner_pct": row_dec,
+                    "catalyst_gate": "pending",
+                    "catalyst_count": None,
+                    "matched_keywords": [],
+                    "matched_hard_verbs": [],
+                    "extra_cooldown_keys": extra_cks,
+                })
+
+    if not candidates_4a and not pre_4b:
+        return [], 0, degraded_flag
+
+    # Load last-24h FinAgent posts at most once per precheck cycle.
+    posts_24h: list[tuple[str, str, str]] | None = None
+    if finagent_db is not None and finagent_db.is_file() and (deadline - time.monotonic()) >= MIN_STEP_BUDGET_SEC:
+        posts_24h = _load_finagent_24h_posts(finagent_db, now, deadline - time.monotonic())
+
+    # Apply strict 24h catalyst gate to 4B candidates:
+    # >= 2 independent authors OR (>= 1 author AND non-negative HARD_CATALYST_VERBS hit).
+    candidates_4b: list[dict[str, Any]] = []
+    for cand in pre_4b:
+        terms = _counter_trend_search_terms(cand["name"])
+        cat_count, matched_kws, matched_verbs = _match_finagent_24h_posts(
+            posts_24h, terms, hard_verbs=COUNTER_TREND_HARD_CATALYST_VERBS,
         )
-    return events, 0, 0
+        cand["catalyst_count"] = cat_count
+        cand["matched_keywords"] = matched_kws
+        cand["matched_hard_verbs"] = matched_verbs
+        catalyst_ok = (cat_count is not None and cat_count >= 2) or (
+            cat_count is not None and cat_count >= 1 and bool(matched_verbs)
+        )
+        if catalyst_ok:
+            cand["catalyst_gate"] = "finagent_24h_matched"
+            candidates_4b.append(cand)
+        elif (
+            cand["universe"] == "industry"
+            and cand["breadth_passed"]
+            and cand["row_decliner_pct"] is not None
+            and cand["row_decliner_pct"] <= COUNTER_TREND_EXTREME_FALLBACK_MAX_DECLINER_PCT
+            and cand["alpha_pct"] >= COUNTER_TREND_EXTREME_FALLBACK_MIN_ALPHA_PCT
+            and cand["daily_change_pct"] >= COUNTER_TREND_EXTREME_FALLBACK_MIN_DAILY_PCT
+        ):
+            cand["catalyst_gate"] = "extreme_alpha_fallback_requires_live_x"
+            candidates_4b.append(cand)
+
+    # Enrich 4A candidate(s) using original _concept_search_terms (preserves 4A strict term semantics).
+    for cand in candidates_4a:
+        terms = _concept_search_terms(cand["name"])
+        cat_count, matched_kws, _verbs = _match_finagent_24h_posts(posts_24h, terms)
+        cand["catalyst_count"] = cat_count
+        cand["matched_keywords"] = matched_kws
+
+    if not candidates_4a and not candidates_4b:
+        return [], 0, degraded_flag
+
+    def _merged_rank_key(cand: dict[str, Any]) -> tuple[Any, ...]:
+        has_cat = (cand["catalyst_count"] or 0) > 0
+        is_ind = cand["universe"] == "industry"
+        b_unavail = bool(cand["breadth_unavailable"])
+        b_passed = bool(cand["breadth_passed"])
+        ch = cand["trigger_channel"]
+        if ch == "counter_trend_alpha":
+            if is_ind and not b_unavail and b_passed and has_cat and cand["catalyst_gate"] == "finagent_24h_matched":
+                tier = 0
+            elif not is_ind and not b_unavail and b_passed and has_cat and cand["catalyst_gate"] == "finagent_24h_matched":
+                tier = 1
+            else:
+                tier = 2
+        else:
+            # P0-2: Only true-breadth 4A concepts with catalyst earn tier 1; poor-breadth 4A stays tier 5.
+            if not b_unavail and b_passed and has_cat:
+                tier = 1
+            elif b_unavail and has_cat:
+                tier = 3
+            elif not b_unavail and b_passed:
+                tier = 4
+            else:
+                tier = 5
+        eff_alpha = cand["alpha_pct"] if (ch == "counter_trend_alpha" and cand["alpha_pct"] is not None) else (
+            cand["relative_strength_pct"] if cand["relative_strength_pct"] is not None else (cand["alpha_pct"] or 0.0)
+        )
+        ch_rank = 0 if ch == "counter_trend_alpha" else 1
+        return (
+            tier,
+            -eff_alpha,
+            -cand["amount_yuan"],
+            -cand["daily_change_pct"],
+            ch_rank,
+            cand["code"],
+        )
+
+    merged_best_by_code: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    for cand in [*candidates_4b, *candidates_4a]:
+        rk = _merged_rank_key(cand)
+        prev = merged_best_by_code.get(cand["code"])
+        if prev is None or rk < prev[0]:
+            merged_best_by_code[cand["code"]] = (rk, cand)
+
+    chosen = min(merged_best_by_code.values(), key=lambda pair: pair[0])[1]
+    dedupe_prefix = "sector_surge" if chosen["trigger_channel"] == "15m_concept_surge" else "counter_trend"
+    snap_dt = chosen["snapshot_dt"]
+    ev = _build_event(
+        trade_date=trade_date,
+        event_type="sector_mainline_surge",
+        dedupe_key=f"{dedupe_prefix}:{trade_date}:{chosen['code']}:{chosen['dedupe_snap_id']}",
+        cooldown_key=f"sector_surge:{chosen['code']}",
+        extra_cooldown_keys=chosen["extra_cooldown_keys"],
+        cooldown_sec=SECTOR_SURGE_COOLDOWN_SEC,
+        is_emergency=False,
+        consumes_quota=True,
+        now=now,
+        payload={
+            "trigger_channel": chosen["trigger_channel"],
+            "universe": chosen["universe"],
+            "code": chosen["code"],
+            "name": chosen["name"],
+            "snapshot_time": snap_dt.isoformat(timespec="seconds"),
+            "snapshot_id": chosen["snapshot_id"],
+            "window_minutes": 15,
+            "elapsed_minutes": chosen["elapsed_minutes"],
+            "benchmark_change_pct": round(chosen["benchmark_change_pct"], 4) if chosen["benchmark_change_pct"] is not None else None,
+            "alpha_pct": round(chosen["alpha_pct"], 4) if chosen["alpha_pct"] is not None else None,
+            "market_decliner_share_pct": round(market_decliner, 4) if market_decliner is not None else None,
+            "absolute_return_pct": chosen["absolute_return_pct"],
+            "relative_strength_pct": chosen["relative_strength_pct"],
+            "daily_change_pct": chosen["daily_change_pct"],
+            "amount_yuan": chosen["amount_yuan"],
+            "amount_yi": round(chosen["amount_yuan"] / 1e8, 2),
+            "min_amount_threshold_yi": chosen["min_amount_threshold_yi"],
+            "breadth": chosen["breadth"],
+            "breadth_unavailable": chosen["breadth_unavailable"],
+            "breadth_passed": chosen["breadth_passed"],
+            "catalyst_gate": chosen["catalyst_gate"],
+            "finagent_catalyst_count": chosen["catalyst_count"],
+            "matched_keywords": chosen["matched_keywords"],
+            "matched_hard_verbs": chosen["matched_hard_verbs"],
+            "market_light": norm_light,
+            "red_light_guard": red_light_guard,
+            "guard_note": guard_note,
+        },
+    )
+    return [ev], 0, degraded_flag
 
 
 # ------------------------------------------------------------------ 2.2 precheck / claim / ack
@@ -3747,6 +4432,7 @@ def run_precheck(
     heatmap_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
     concept_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    industry_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run one zero-LLM sentinel precheck cycle.
 
@@ -3803,7 +4489,9 @@ def run_precheck(
     # Load state snapshot (without holding lock during short network I/O)
     with _sentinel_lock(sdir):
         state = _load_state_unlocked(sdir, day_iso)
-        initial_active_cooldown_keys, initial_has_in_flight_surge = _snapshot_active_surge_state_unlocked(sdir, current)
+        initial_active_cooldown_keys, initial_has_in_flight_surge, initial_in_flight_light = (
+            _snapshot_active_surge_state_unlocked(sdir, current)
+        )
 
     # Event 1: Position defense, portfolio negative alpha & ma_cache_missing
     peak_pnl_updates: dict[str, float] = {}
@@ -3837,6 +4525,8 @@ def run_precheck(
         deg_delta += d1
 
     # Event 2: Market light shift
+    light_events: list[dict[str, Any]] = []
+    event2_breadth: dict[str, Any] = {}
     if not skip_market_light:
         light_events, e2, d2 = _evaluate_market_light_event(
             trade_date=day_iso,
@@ -3847,6 +4537,7 @@ def run_precheck(
             sector_heatmap_url=sector_heatmap_url,
             heatmap_fetcher=heatmap_fetcher,
             hithink_breadth_fetcher=hithink_breadth_fetcher,
+            breadth_sink=event2_breadth,
         )
         candidate_events.extend(light_events)
         err_delta += e2
@@ -3874,9 +4565,25 @@ def run_precheck(
         err_delta += e3
         deg_delta += d3
 
-    # Event 4: 15m concept mainline surge (runs after Event 3). Cooldown and quota stay in ack(delivered).
+    # Event 4: 15m concept mainline surge (4A) & counter-trend alpha (4B). Cooldown and quota stay in ack(delivered).
     if not skip_sector_surge:
         fa_for_surge = Path(finagent_db).expanduser() if (not skip_finagent and finagent_db) else None
+        effective_market_light = _read_effective_market_light(
+            day_iso,
+            aux_rdir,
+            state,
+            round_light_events=light_events if not skip_market_light else None,
+            in_flight_light=initial_in_flight_light,
+            fallback_t1_regime=True,
+        )
+        round_decliner = _parse_float(event2_breadth.get("decliner_share_pct"))
+        if round_decliner is None:
+            for lev in light_events:
+                lpl = lev.get("payload") if isinstance(lev.get("payload"), dict) else {}
+                d_val = _parse_float(lpl.get("decliner_share_pct"))
+                if d_val is not None:
+                    round_decliner = d_val
+                    break
         surge_events, e4, d4 = _evaluate_sector_surge_events(
             trade_date=day_iso,
             now=current,
@@ -3888,6 +4595,13 @@ def run_precheck(
             cooldowns=state.get("cooldowns"),
             active_cooldown_keys=initial_active_cooldown_keys,
             has_in_flight_sector_surge=initial_has_in_flight_surge,
+            industry_rotation_fetcher=industry_rotation_fetcher,
+            market_light=effective_market_light,
+            intraday_market_decliner_pct=round_decliner,
+            daily_quota_used=int(state.get("daily_quota_used") or 0),
+            sector_surge_quota_used=int(state.get("sector_surge_quota_used") or 0),
+            sector_surge_4a_used=int(state.get("sector_surge_4a_quota_used") or 0),
+            sector_surge_4b_used=int(state.get("sector_surge_4b_quota_used") or 0),
         )
         candidate_events.extend(surge_events)
         err_delta += e4
@@ -3974,12 +4688,14 @@ def run_precheck(
         dead_today = dead_by_date.get(day_iso, 0)
 
         active_dedupe_keys = {str(ev.get("dedupe_key") or "") for _, ev in active_events}
-        active_cooldown_keys = {str(ev.get("cooldown_key") or "") for _, ev in active_events}
+        active_cooldown_keys = _collect_active_cooldown_keys(active_events)
         cooldowns = latest_state.get("cooldowns") or {}
         upgrade_cooldowns = latest_state.get("upgrade_cooldowns") or {}
         quota_used = int(latest_state.get("daily_quota_used") or 0)
         position_used = int(latest_state.get("position_quota_used") or 0)
         sector_surge_used = int(latest_state.get("sector_surge_quota_used") or 0)
+        sector_surge_4a_used = int(latest_state.get("sector_surge_4a_quota_used") or 0)
+        sector_surge_4b_used = int(latest_state.get("sector_surge_4b_quota_used") or 0)
         pending_regular_count = sum(
             1 for _, ev in active_events
             if _is_regular_quota_event(ev)
@@ -3991,6 +4707,14 @@ def run_precheck(
         in_flight_sector_surge = sum(
             1 for _, ev in active_events
             if _is_regular_quota_event(ev) and _is_sector_surge_quota_event(ev)
+        )
+        in_flight_sector_surge_4a = sum(
+            1 for _, ev in active_events
+            if _is_regular_quota_event(ev) and _is_sector_surge_quota_event(ev) and not _is_sector_surge_4b_event(ev)
+        )
+        in_flight_sector_surge_4b = sum(
+            1 for _, ev in active_events
+            if _is_regular_quota_event(ev) and _is_sector_surge_4b_event(ev)
         )
 
         for ev in candidate_events:
@@ -4038,7 +4762,7 @@ def run_precheck(
                         remaining_active.append((p_old, ev_old))
                 active_events = remaining_active
                 active_dedupe_keys = {str(e.get("dedupe_key") or "") for _, e in active_events}
-                active_cooldown_keys = {str(e.get("cooldown_key") or "") for _, e in active_events}
+                active_cooldown_keys = _collect_active_cooldown_keys(active_events)
             elif upgrade_key:
                 # Non-emergency severity upgrade (e.g. portfolio_negative_alpha <= -3.0):
                 # allows ONE upgrade during normal cooldown, while still obeying avoidance windows & daily quota.
@@ -4092,16 +4816,19 @@ def run_precheck(
                             remaining_active.append((p_old, ev_old))
                     active_events = remaining_active
                     active_dedupe_keys = {str(e.get("dedupe_key") or "") for _, e in active_events}
-                    active_cooldown_keys = {str(e.get("cooldown_key") or "") for _, e in active_events}
+                    active_cooldown_keys = _collect_active_cooldown_keys(active_events)
             else:
                 if _is_sector_surge_quota_event(ev) and (
                     in_flight_sector_surge > 0
                     or _is_cooldown_active(cooldowns, SECTOR_SURGE_GLOBAL_COOLDOWN_KEY, current)
                 ):
                     continue
-                if cooldown_key in active_cooldown_keys:
+                extra_cks = [str(k) for k in (ev.get("extra_cooldown_keys") or []) if isinstance(k, str) and k]
+                if cooldown_key in active_cooldown_keys or any(k in active_cooldown_keys for k in extra_cks):
                     continue
-                if _is_cooldown_active(cooldowns, cooldown_key, current):
+                if _is_cooldown_active(cooldowns, cooldown_key, current) or any(
+                    _is_cooldown_active(cooldowns, k, current) for k in extra_cks
+                ):
                     continue
                 if _regular_quota_blocked(
                     ev,
@@ -4111,6 +4838,10 @@ def run_precheck(
                     in_flight_position=in_flight_position,
                     sector_surge_used=sector_surge_used,
                     in_flight_sector_surge=in_flight_sector_surge,
+                    sector_surge_4a_used=sector_surge_4a_used,
+                    sector_surge_4b_used=sector_surge_4b_used,
+                    in_flight_sector_surge_4a=in_flight_sector_surge_4a,
+                    in_flight_sector_surge_4b=in_flight_sector_surge_4b,
                 ):
                     continue
 
@@ -4120,6 +4851,9 @@ def run_precheck(
             active_dedupe_keys.add(dedupe_key)
             if cooldown_key:
                 active_cooldown_keys.add(cooldown_key)
+            for ek in ev.get("extra_cooldown_keys") or []:
+                if isinstance(ek, str) and ek:
+                    active_cooldown_keys.add(ek)
             enqueued_ids.append(ev["event_id"])
             enqueued_events.append(ev)
             if _is_regular_quota_event(ev):
@@ -4128,6 +4862,10 @@ def run_precheck(
                     in_flight_position += 1
                 if _is_sector_surge_quota_event(ev):
                     in_flight_sector_surge += 1
+                    if _is_sector_surge_4b_event(ev):
+                        in_flight_sector_surge_4b += 1
+                    else:
+                        in_flight_sector_surge_4a += 1
 
         if not skip_positions and (highwater_updates or holdings_resolved_ok):
             with _highwater_lock(aux_rdir):
@@ -4232,6 +4970,8 @@ def claim_event(
             result_ev["rendered_card"] = render_position_action_card(chosen_ev, lifecycle_overlay=overlay)
         elif ev_type == "portfolio_negative_alpha":
             result_ev["rendered_card"] = render_position_action_card(chosen_ev)
+        elif ev_type == "sector_mainline_surge":
+            result_ev["rendered_card"] = render_sector_surge_card(chosen_ev)
         return 0, result_ev
 
 
@@ -4284,6 +5024,9 @@ def ack_event(
             up_key = ev.get("upgrade_cooldown_key")
             if cd_key:
                 state.setdefault("cooldowns", {})[cd_key] = cooldown_until
+            for extra_ck in ev.get("extra_cooldown_keys") or []:
+                if isinstance(extra_ck, str) and extra_ck:
+                    state.setdefault("cooldowns", {})[extra_ck] = cooldown_until
             if up_key:
                 state.setdefault("upgrade_cooldowns", {})[str(up_key)] = upgrade_until
             for extra_uk in ev.get("extra_upgrade_cooldown_keys") or []:
@@ -4295,6 +5038,10 @@ def ack_event(
                     state["position_quota_used"] = int(state.get("position_quota_used") or 0) + 1
                 if _is_sector_surge_quota_event(ev):
                     state["sector_surge_quota_used"] = int(state.get("sector_surge_quota_used") or 0) + 1
+                    if _is_sector_surge_4b_event(ev):
+                        state["sector_surge_4b_quota_used"] = int(state.get("sector_surge_4b_quota_used") or 0) + 1
+                    else:
+                        state["sector_surge_4a_quota_used"] = int(state.get("sector_surge_4a_quota_used") or 0) + 1
             if _is_sector_surge_quota_event(ev):
                 global_until = (current + dt.timedelta(seconds=SECTOR_SURGE_GLOBAL_COOLDOWN_SEC)).isoformat(timespec="seconds")
                 state.setdefault("cooldowns", {})[SECTOR_SURGE_GLOBAL_COOLDOWN_KEY] = global_until
@@ -4326,6 +5073,8 @@ def ack_event(
                 "daily_quota_used": state["daily_quota_used"],
                 "position_quota_used": int(state.get("position_quota_used") or 0),
                 "sector_surge_quota_used": int(state.get("sector_surge_quota_used") or 0),
+                "sector_surge_4a_quota_used": int(state.get("sector_surge_4a_quota_used") or 0),
+                "sector_surge_4b_quota_used": int(state.get("sector_surge_4b_quota_used") or 0),
                 "cooldown_key": cd_key,
                 "cooldown_until": cooldown_until,
             }
