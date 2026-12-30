@@ -1,5 +1,22 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): 新增脱敏交易时间轴 JSONL 生产端（M1）
+
+- **需求**：为独立只读消费端（`modebot-timeline`）提供确定性、纯 stdlib、强制过隐私闸门的每日脱敏交易时间序列 JSONL 生产端，自动镜像定时分析节点与盘中哨兵已交付事件，且保持 `SKILL.md` 零膨胀。
+- **实现**：
+  - 新增纯 stdlib 模块 `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_timeline_feed.py`：
+    - 输出 Schema v1 紧凑 JSONL 至 `~/.local/share/modebot-intraday/timeline/YYYY-MM-DD.jsonl`（支持 `MODEBOT_TIMELINE_DIR` / `--timeline-dir` 覆盖，拒写 Git 仓库），`0700/0600` 权限、独立 `.timeline.lock` `fcntl.flock` + `os.replace` 原子写（锁内复检 symlink）、同 `dedupe_key` 幂等去重/覆盖、单日 `500` 条 / `2 MiB` 上限截断、严格 `YYYY-MM-DD` 日期与 `resolve()` 路径防穿越。
+    - 对齐 M3 归一化契约：`tickers[].code` 按精确 2 位前缀补全为大写 `XXXXXX.(SH|SZ|BJ)`（`60/68/90/50/51/52/56/58 -> .SH`，`00/12/15/16/18/20/30 -> .SZ`，`43/83/87/92 -> .BJ`，其余裸 6 位跳过）；`tickers[].role` 仅允许 `"watch" | "sector_leader"`；`artifact_url` 仅允许无嵌入凭证、主机有效且过隐私闸门的 `https://` 链接；`timestamp` 强制解析并归一化为合法 `+08:00` ISO 时间戳（历史日期缺时间确定性落当日 `00:00:00+08:00`，写入层 fail-closed 拒收非法时间戳）。
+    - 双层 fail-closed 隐私闸门复用 `runtime_feishu_deliver.scan_privacy()` 并叠加时间轴专属私域键/短语/词边界正则（`account_id`、仓位占比、私域金额、股数、私域角色与私域令牌）；彻底过滤 `portfolio_negative_alpha` / `ma_cache_missing` / `finagent_offline`；`position_defense` 仅用确定性公开价量模板构造，绝不透传成本/股数/浮亏/仓位/账户 ID 等自由文本；`sector_mainline_surge` 兼容 4A/4B 并保留 `red_light_guard` 与「红灯只观察不追高」提示。
+    - 提供 `backfill_trade_date()`（逐条 `ValueError` 容错计数，只读回填 `state_chain` 与已 `delivered` 哨兵归档且同过白名单模板与隐私闸门）与 `backfill` / `inspect` CLI 子命令。
+  - `runtime_state_chain.py`：`append_observation()` 原子写入成功后锁外 fail-open 调用 `mirror_state_chain_observation()`（带同目录导入回退，保留原返回值 `market_light` 不变并透传 `yellow_intraday_repair` 至时间轴）。
+  - `runtime_intraday_sentinel.py`：`ack_event()` 仅在 `status == "delivered"` 且彻底释放 `.sentinel.lock` 后锁外 fail-open 调用 `mirror_sentinel_delivered_event()`（带同目录导入回退与不可达分支防护；`status == "failed"` 不写时间轴）。
+  - 新增完整离线单测 `tests/test_runtime_timeline_feed.py`（全量使用 `tempfile.TemporaryDirectory()` 与 `MODEBOT_TIMELINE_DIR` 隔离，覆盖 Schema v1、M3 契约、隐私硬拦截、`position_defense` 剥离、3 类事件过滤、去重/权限/截断/防穿越/并发、双源锁外 fail-open 集成、端到端回填与 CLI smoke）。
+  - 更新 `README.md` 与控制面 `control-plane/{registry.json,skills.lock.json}`；保持 `SKILL.md` 零改动。
+- **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测、隔离 `HOME` 下 `tests/skill_harness`、`registry validate`、`lock check`、`profile resolve project/modeskills`、`deploy_skills.py` dry-run、隐私扫描与 GitHub Actions 5/5 见本 PR。
+- **限制**：`SKILL.md` 零改动；仅输出脱敏公开市场与防线观察事实，不触碰主仓、宿主 `~/.agents/skills/` 或生产 `~/.local/share/modebot-intraday/`；不自动合并 PR。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_timeline_feed.py,runtime_state_chain.py,runtime_intraday_sentinel.py},tests/test_runtime_timeline_feed.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 盘中哨兵新增通道 4B「弱势抗压穿越板块探测」
 
 - **需求**：全 A 大跌弱势盘面下（如 `2026-12-30` 全 A `-2.44%`、下跌占比 `83.88%`、`电池化学品(884310.TI)` 逆势 `+3.20%`、超额 `+5.64pp`、成交 `156.3亿`），现有 Event 4（4A `15m_concept_surge`）仅扫 `universe=concept` 且仅盯 15 分钟瞬时急拉，漏抓具隔夜红头文件硬催化的行业级逆势穿越主线。

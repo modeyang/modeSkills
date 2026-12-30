@@ -4993,6 +4993,9 @@ def ack_event(
 
     current = (now or dt.datetime.now(SHANGHAI)).astimezone(SHANGHAI)
     sdir = resolve_sentinel_dir(state_dir, runtime_dir=runtime_dir)
+    delivered_result: dict[str, Any] | None = None
+    delivered_event_snapshot: dict[str, Any] | None = None
+    aux_dir_for_timeline: Path | None = None
 
     with _sentinel_lock(sdir):
         ev_path = _events_dir(sdir) / f"{event_id}.json"
@@ -5066,7 +5069,9 @@ def ack_event(
             ev["acked_at"] = ts_iso
             _save_state_unlocked(sdir, day_iso, state)
             _archive_event_unlocked(sdir, ev_path, ev)
-            return 0, {
+            delivered_event_snapshot = json.loads(json.dumps(ev, ensure_ascii=False))
+            aux_dir_for_timeline = _resolve_aux_runtime_dir(runtime_dir, sdir)
+            delivered_result = {
                 "status": "delivered",
                 "event_id": event_id,
                 "trade_date": day_iso,
@@ -5078,33 +5083,53 @@ def ack_event(
                 "cooldown_key": cd_key,
                 "cooldown_until": cooldown_until,
             }
+        else:
+            # Failed delivery: NEVER lock 120m cooldown or consume daily quota.
+            retries = int(ev.get("retry_count") or 0)
+            if retries < MAX_EVENT_RETRIES:
+                ev["retry_count"] = retries + 1
+                ev["status"] = "pending"
+                ev["claimed_at"] = None
+                ev["lease_token"] = None
+                ev["lease_expires_at"] = None
+                _write_json_atomic(ev_path, ev)
+                return 0, {
+                    "status": "requeued",
+                    "event_id": event_id,
+                    "retry_count": ev["retry_count"],
+                    "cooldown_locked": False,
+                }
 
-        # Failed delivery: NEVER lock 120m cooldown or consume daily quota.
-        retries = int(ev.get("retry_count") or 0)
-        if retries < MAX_EVENT_RETRIES:
-            ev["retry_count"] = retries + 1
-            ev["status"] = "pending"
-            ev["claimed_at"] = None
-            ev["lease_token"] = None
-            ev["lease_expires_at"] = None
-            _write_json_atomic(ev_path, ev)
+            ev["status"] = "dead_letter"
+            ev["acked_at"] = ts_iso
+            _archive_event_unlocked(sdir, ev_path, ev)
+            _update_stats_unlocked(sdir, day_iso, current, errors=1)
             return 0, {
-                "status": "requeued",
+                "status": "dead_letter",
                 "event_id": event_id,
-                "retry_count": ev["retry_count"],
+                "retry_count": retries,
                 "cooldown_locked": False,
             }
 
-        ev["status"] = "dead_letter"
-        ev["acked_at"] = ts_iso
-        _archive_event_unlocked(sdir, ev_path, ev)
-        _update_stats_unlocked(sdir, day_iso, current, errors=1)
-        return 0, {
-            "status": "dead_letter",
-            "event_id": event_id,
-            "retry_count": retries,
-            "cooldown_locked": False,
-        }
+    if delivered_result is not None:
+        if delivered_event_snapshot is not None:
+            try:
+                try:
+                    from runtime_timeline_feed import mirror_sentinel_delivered_event
+                except ImportError:
+                    script_dir = str(Path(__file__).resolve().parent)
+                    if script_dir not in sys.path:
+                        sys.path.insert(0, script_dir)
+                    from runtime_timeline_feed import mirror_sentinel_delivered_event
+
+                mirror_sentinel_delivered_event(
+                    delivered_event_snapshot,
+                    runtime_dir=aux_dir_for_timeline,
+                )
+            except Exception:
+                pass
+        return 0, delivered_result
+    raise RuntimeError("unreachable ack_event state")
 
 
 # ------------------------------------------------------------------ CLI
