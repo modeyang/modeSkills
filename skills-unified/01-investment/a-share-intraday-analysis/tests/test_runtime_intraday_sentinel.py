@@ -2703,7 +2703,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(g30_res["enqueued_count"], 0)
         self.assertEqual(g30_calls, [])
 
-        # At +46m with 4A soft cap=1 already used, a 2nd 4A is blocked while 4B still gets its reserved slot.
+        # At +46m with 4A hard cap=1 already used, a 2nd 4A is blocked while 4B still gets its reserved slot.
         dup_now = now + dt.timedelta(minutes=46)
         both = self._surge_payload(dup_now, [
             self._surge_row("885343.TI", "稀土永磁", rel=2.0),
@@ -2774,7 +2774,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(res_cap["enqueued_count"], 0)
         self.assertEqual(cap_calls, [])
 
-        # Cooldown expiry recovery (>180m later, isolating cooldown from the 4A daily soft cap of 1).
+        # Cooldown expiry recovery (>180m later, isolating cooldown from the 4A daily hard cap of 1).
         exp_dir = self.root / "surge_cd_expire"
         self._run_surge(now, self._surge_payload(now, [self._surge_row()]), state_dir=exp_dir)
         _, ev_e1 = ris.claim_event(now=now, state_dir=exp_dir)
@@ -3159,6 +3159,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "种植业与林业", "粮食种植", "农业综合", "农产品加工",
             "养殖业", "生猪养殖", "白酒", "啤酒", "餐饮",
             "食品加工制造", "调味发酵品", "肉制品", "饮料乳品", "饮料制造", "乳品", "白色家电",
+            "冰洗", "空调", "果蔬加工", "电能综合服务", "航空运输", "焦炭加工", "油服工程",
         )
         for name in blocked_defensive:
             self.assertTrue(ris.is_counter_trend_defensive_name(name), f"should block {name}")
@@ -3183,6 +3184,24 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertTrue(ris._concept_term_matches("BD交易", "创新药出海BD交易达成"))
         self.assertFalse(ris._concept_term_matches("医疗IT", "某医疗item列表更新"))
         self.assertTrue(ris._concept_term_matches("医疗IT", "医疗IT中标大单"))
+
+        # P1-2: Overbroad base sector names MUST NOT leak back into 4B search terms.
+        self.assertNotIn("半导体", ris._counter_trend_search_terms("半导体"))
+        self.assertNotIn("机器人", ris._counter_trend_search_terms("机器人"))
+        self.assertIn("电池化学品", ris._counter_trend_search_terms("电池化学品"))
+        self.assertIn("稀土", ris._counter_trend_search_terms("稀土"))
+        broad_posts = [
+            ("半导体行业点评发布", "broad_a", "bh1"),
+            ("机器人热点追踪发布", "broad_b", "bh2"),
+        ]
+        self.assertEqual(
+            ris._match_finagent_24h_posts(broad_posts, ris._counter_trend_search_terms("半导体"), hard_verbs=ris.COUNTER_TREND_HARD_CATALYST_VERBS)[0],
+            0,
+        )
+        self.assertEqual(
+            ris._match_finagent_24h_posts(broad_posts, ris._counter_trend_search_terms("机器人"), hard_verbs=ris.COUNTER_TREND_HARD_CATALYST_VERBS)[0],
+            0,
+        )
 
         # 2) Window & avoidance gating: <10:00 never calls industry fetcher; lunch/avoidance skip.
         ind_calls: list[tuple[str, float]] = []
@@ -3681,6 +3700,34 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertEqual(yel_ev["payload"]["market_light"], "yellow")
             self.assertFalse(yel_ev["payload"]["red_light_guard"])
             self.assertIsNone(yel_ev["payload"]["guard_note"])
+
+            # P1-3: Event 2 first-round hithink fallback (76% decliner, red_streak=1 -> returns []) still passes decliner to 4B!
+            st_e2_fb = self.root / "ct_e2_hithink_decliner"
+            rc_e2, res_e2 = ris.run_precheck(
+                now=t_mid, trade_date=self.trade_date, state_dir=st_e2_fb, runtime_dir=self.runtime_dir,
+                finagent_db=fa_db, skip_positions=True, skip_market_light=False, skip_finagent=False,
+                heatmap_fetcher=lambda _u, _t: {"stale": True},
+                hithink_breadth_fetcher=lambda _t: {"decliner_share_pct": 76.0, "median_daily_return_pct": -1.5, "source": "hithink_market_snapshot"},
+                concept_rotation_fetcher=lambda _b, _t: self._surge_payload(t_mid, []),
+                industry_rotation_fetcher=lambda _b, _t: self._industry_payload(t_mid, [self._industry_row()], benchmark_change_pct=-1.5, market_breadth=None),
+            )
+            self.assertEqual(rc_e2, 0)
+            self.assertEqual(res_e2["enqueued_count"], 1)
+            _, e2_fb_ev = ris.claim_event(now=t_mid, state_dir=st_e2_fb)
+            assert e2_fb_ev is not None
+            self.assertEqual(e2_fb_ev["payload"]["market_decliner_share_pct"], 76.0)
+            self.assertTrue(e2_fb_ev["payload"]["red_light_guard"])
+            self.assertEqual(e2_fb_ev["payload"]["guard_note"], "红灯防守期·仅作观察池锚定，禁追高开仓")
+
+            # P2-2: _collect_active_cooldown_keys preserves extra_cooldown_keys on supersede rebuild.
+            dummy_events = [
+                (Path("a.json"), {"cooldown_key": "sector_surge:884310.TI", "extra_cooldown_keys": ["sector_chain:battery_lithium"]}),
+                (Path("b.json"), {"cooldown_key": "pos:000001.SZ"}),
+            ]
+            self.assertEqual(
+                ris._collect_active_cooldown_keys(dummy_events),
+                {"sector_surge:884310.TI", "sector_chain:battery_lithium", "pos:000001.SZ"},
+            )
         finally:
             conn.close()
 
@@ -3699,6 +3746,19 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "VALUES ('x', 'target1', 'early_src', 'E', ?, ?, ?)",
             (target_utc, target_utc, json.dumps({"text": "2027新能源车国补发布，电解液需求改善"})),
         )
+        # P1-1: SQL passthrough keeps space-separated offset ISO formats (+08:00, +00:00, Z, -05:00) within 24h.
+        space_tz_rows = [
+            ("tz_plus8", "2026-12-25 10:20:00+08:00", "u_p8", "新能源车国补发布 甲"),
+            ("tz_plus0", "2026-12-25 02:31:00+00:00", "u_p0", "电解液扩产公告 乙"),
+            ("tz_z", "2026-12-25 02:31:00Z", "u_z", "碳酸锂涨价通知 丙"),
+            ("tz_minus5", "2026-12-24 21:31:00-05:00", "u_m5", "动力电池签约订单 丁"),
+        ]
+        for pid, ts_str, uname, txt in space_tz_rows:
+            pconn.execute(
+                "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+                "VALUES ('x', ?, ?, 'U', ?, ?, ?)",
+                (pid, uname, ts_str, ts_str, json.dumps({"text": txt})),
+            )
         pconn.executemany(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', ?, 'spam', 'S', ?, ?, '{}')",
@@ -3708,11 +3768,11 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         try:
             pushed = ris._load_finagent_24h_posts(push_db, t_ref, 2.0)
             assert pushed is not None
-            self.assertEqual(len(pushed), 1)
+            self.assertEqual(len(pushed), 5)
             cnt, kws, verbs = ris._match_finagent_24h_posts(
                 pushed, ris._counter_trend_search_terms("电池化学品"), hard_verbs=ris.COUNTER_TREND_HARD_CATALYST_VERBS,
             )
-            self.assertEqual(cnt, 1)
+            self.assertEqual(cnt, 5)
             self.assertIn("发布", verbs)
             self.assertTrue(kws)
         finally:

@@ -25,10 +25,11 @@ SHARED_THEME_KEYWORDS: dict[str, list[str]] = {
     "后量子密码": ["后量子密码", "后量子", "抗量子"],
 }
 
-# Broad tokens stripped when deriving 4B synonym keywords from SHARED_THEME_KEYWORDS.
-_OVERBROAD_SHARED_TOKENS: frozenset[str] = frozenset({
+# Broad tokens stripped when deriving 4B synonym keywords or filtering 4B base sector names.
+OVERBROAD_SHARED_TOKENS: frozenset[str] = frozenset({
     "芯片", "光刻", "算力", "火箭", "低空", "机器人", "半导体", "组件", "GPU", "UPS", "出口管制",
 })
+_OVERBROAD_SHARED_TOKENS = OVERBROAD_SHARED_TOKENS
 
 
 def _narrow_shared(theme: str, *extras: str) -> tuple[str, ...]:
@@ -56,19 +57,19 @@ COUNTER_TREND_DEFENSIVE_EXACT_NAMES: frozenset[str] = frozenset({
     "保险", "通信服务", "电信运营商",
     "公路铁路运输", "铁路运输", "高速公路",
     "港口航运", "港口", "航运", "机场航运", "机场",
-    "电力", "火电", "水电", "热力", "新能源发电", "水务", "水务及水治理", "燃气",
-    # 煤炭 / 油气 / 贵金属避险类
-    "煤炭开采加工", "煤炭开采",
-    "油气开采及服务", "油气开采", "石油加工贸易", "石油加工", "油品石化贸易",
+    "电力", "火电", "水电", "热力", "新能源发电", "电能综合服务", "水务", "水务及水治理", "燃气",
+    # 航空运输 / 煤炭焦炭 / 油气油服 / 贵金属避险类
+    "航空运输", "煤炭开采加工", "煤炭开采", "焦炭加工",
+    "油气开采及服务", "油气开采", "油服工程", "石油加工贸易", "石油加工", "油品石化贸易",
     "贵金属", "黄金",
     # 必选消费 / 农林牧渔 / 白色家电避险类
     "种植业", "种植业与林业", "粮食种植", "其他种植业", "农业综合",
-    "农产品加工", "粮油加工", "其他农产品加工",
+    "农产品加工", "果蔬加工", "粮油加工", "其他农产品加工",
     "养殖业", "生猪养殖", "肉鸡养殖", "水产养殖", "其他养殖",
     "白酒", "啤酒", "其他酒类", "餐饮",
     "食品加工", "食品加工制造", "肉制品", "调味发酵品", "预加工食品", "休闲食品", "其他食品",
     "饮料乳品", "饮料制造", "软饮料", "乳品",
-    "白色家电",
+    "白色家电", "冰洗", "空调",
 })
 
 # Precise industry-to-catalyst synonym map (no broad generic terms like 组件/芯片/GPU/UPS/出口管制).
