@@ -651,6 +651,26 @@ def append_observation(
         if any_red_today
         else ("green" if rolling.get("green_light_status") == "hit" else "yellow")
     )
+    try:
+        from runtime_timeline_feed import mirror_state_chain_observation
+
+        timeline_light = (
+            "yellow_intraday_repair"
+            if (
+                not any_red_today
+                and rolling.get("green_light_status") != "hit"
+                and (clean.get("flags") or {}).get("market_light") == "yellow_intraday_repair"
+            )
+            else market_light
+        )
+        mirror_state_chain_observation(
+            clean,
+            market_light=timeline_light,
+            artifact_url=raw.get("artifact_url") if isinstance(raw, dict) else None,
+            runtime_dir=directory,
+        )
+    except Exception:
+        pass
     return {
         "trade_date": clean["trade_date"],
         "slot": clean["slot"],
