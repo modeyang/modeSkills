@@ -29,6 +29,7 @@ from _duckdb_lock import (
     resolve_duckdb_lock_path,
     run_hithink_cmd,
 )
+import sector_relative_strength
 from sync_concept_constituents import is_noise_concept_name
 
 STRATEGY_ID = "right-side-bull-alignment-v1"
@@ -45,6 +46,12 @@ EARLY_STAGE_MAX_RET_20D_PCT = 35.0
 INVALIDATION_DROP_PCT = -5.0
 INVALIDATION_VOL_RATIO = 2.0
 LOOKBACK_CALENDAR_DAYS = 140
+MIN_QUIET_DAYS = 1
+MAX_QUIET_DAYS = 60
+SECTOR_GATE_MODES = ("tag", "filter")
+THS_INDUSTRY_L2_SCOPE = "ths_industry_l2_90"
+CONCEPT_SECTOR_CODE_PATTERN = re.compile(r"^88[56]\d{3}\.TI$")
+INDUSTRY_L2_SECTOR_CODE_PATTERN = re.compile(r"^881\d{3}\.TI$")
 CLUSTER_TOP_N = 15
 
 WEIGHTS: dict[str, int] = {
@@ -536,6 +543,340 @@ def apply_ma5_bias_filter(report: dict[str, Any], max_ma5_bias: float | None) ->
     return report
 
 
+def _validate_quiet_days(quiet_days: int | None) -> int | None:
+    if quiet_days is None:
+        return None
+    if isinstance(quiet_days, bool) or not isinstance(quiet_days, int) or not (MIN_QUIET_DAYS <= quiet_days <= MAX_QUIET_DAYS):
+        raise ValueError(f"quiet_days must be an integer between {MIN_QUIET_DAYS} and {MAX_QUIET_DAYS}")
+    return quiet_days
+
+
+def _validate_sector_gate_mode(mode: str) -> str:
+    if not isinstance(mode, str) or mode not in SECTOR_GATE_MODES:
+        raise ValueError("sector_gate_mode must be 'tag' or 'filter'")
+    return mode
+
+
+def check_prior_quiet_window(
+    payload: dict[str, Any],
+    quiet_days: int,
+    *,
+    max_ma5_bias: float | None = None,
+    min_turnover_yuan: float | None = None,
+    market_dates: list[str] | None = None,
+    stop_on_first: bool = False,
+) -> tuple[bool, list[str]]:
+    """Return (is_quiet, prior_eligible_dates) over the prior N trading sessions."""
+    if quiet_days is None:
+        raise ValueError(f"quiet_days must be an integer between {MIN_QUIET_DAYS} and {MAX_QUIET_DAYS}")
+    _validate_quiet_days(quiet_days)
+    if max_ma5_bias is not None and (_number(max_ma5_bias) is None or float(max_ma5_bias) < 0):
+        raise ValueError("max_ma5_bias must be a non-negative finite number")
+    if min_turnover_yuan is not None and (_number(min_turnover_yuan) is None or float(min_turnover_yuan) < 0):
+        raise ValueError("min_turnover_yuan must be a non-negative finite number")
+    if not isinstance(stop_on_first, bool):
+        raise ValueError("stop_on_first must be a bool")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    if any(not isinstance(payload.get(key), str) or not payload[key].strip() for key in ("code", "name")):
+        raise ValueError("code and name must be non-empty strings")
+    bars, _future_count, _effective_cutoff, error = _prepare(payload)
+    if error is not None or not bars:
+        detail = error[1] if error is not None else "no eligible bars"
+        raise ValueError(f"cannot evaluate quiet window: {detail}")
+
+    as_of_iso = bars[-1]["date"]
+    if market_dates is not None:
+        if not isinstance(market_dates, list):
+            raise ValueError("market_dates must be a list of YYYY-MM-DD strings")
+        normalized = sorted({d for d in market_dates if isinstance(d, str) and _as_date(d) is not None})
+        prior_market = [d for d in normalized if d < as_of_iso]
+        if not prior_market:
+            raise ValueError(f"market_dates must contain at least one valid date before {as_of_iso}")
+        window_dates = set(prior_market[-quiet_days:])
+    else:
+        window_dates = {bar["date"] for bar in bars[:-1][-quiet_days:]}
+
+    if not window_dates:
+        return True, []
+
+    check_indices = [
+        idx
+        for idx in range(len(bars) - 1)
+        if bars[idx]["date"] in window_dates and idx + 1 >= MIN_BARS
+    ]
+    ordered_indices = reversed(check_indices) if stop_on_first else iter(check_indices)
+    turnover_floor = float(min_turnover_yuan) if min_turnover_yuan is not None else None
+    prior_eligible_dates: list[str] = []
+    has_data_cutoff = "data_cutoff" in payload
+    for idx in ordered_indices:
+        bar = bars[idx]
+        day = bar["date"]
+        if turnover_floor is not None:
+            day_amount = _number(bar.get("amount"))
+            if day_amount is None or day_amount < turnover_floor:
+                continue
+        prefix_payload: dict[str, Any] = {
+            **payload,
+            "as_of": day,
+            "bars": bars[: idx + 1],
+        }
+        if has_data_cutoff:
+            prefix_payload["data_cutoff"] = day
+        prior_res = evaluate(prefix_payload)
+        if max_ma5_bias is not None:
+            prior_res = apply_ma5_bias_filter(prior_res, max_ma5_bias)
+        if prior_res.get("status") == "eligible":
+            if stop_on_first:
+                return False, [day]
+            prior_eligible_dates.append(day)
+
+    return len(prior_eligible_dates) == 0, prior_eligible_dates
+
+
+def apply_quiet_window_overlay(
+    payload: dict[str, Any],
+    report: dict[str, Any],
+    quiet_days: int | None,
+    *,
+    max_ma5_bias: float | None = None,
+) -> dict[str, Any]:
+    """Annotate single-stock CLI output with quiet-window repeat status without altering evaluate()."""
+    if quiet_days is None:
+        return report
+    _validate_quiet_days(quiet_days)
+    if max_ma5_bias is not None and (_number(max_ma5_bias) is None or float(max_ma5_bias) < 0):
+        raise ValueError("max_ma5_bias must be a non-negative finite number")
+
+    status = report.get("status")
+    if status == "eligible":
+        is_quiet, prior_dates = check_prior_quiet_window(payload, quiet_days, max_ma5_bias=max_ma5_bias)
+        report["quiet_window_days"] = quiet_days
+        report["repeat_trigger"] = not is_quiet
+        report["prior_eligible_dates"] = prior_dates
+        extra_notes: list[str] = []
+        bars_used = (report.get("coverage") or {}).get("bars_used")
+        if isinstance(bars_used, int) and bars_used - MIN_BARS < quiet_days:
+            evaluable_prior = max(0, bars_used - MIN_BARS)
+            extra_notes.append(
+                f"前置可评估历史仅 {evaluable_prior} 个交易日（不足 quiet_days={quiet_days}），静默窗口校验不完整。"
+            )
+        if not is_quiet:
+            extra_notes.append(
+                f"前 {quiet_days} 个交易日内已触发 eligible（{', '.join(prior_dates)}），当前为重复触发信号。"
+            )
+        if extra_notes:
+            report["uncertainties"] = [*report.get("uncertainties", []), *extra_notes]
+    elif status in {"invalid_input", "insufficient_data"}:
+        report["quiet_window_days"] = quiet_days
+        report["repeat_trigger"] = None
+        report["prior_eligible_dates"] = []
+    else:
+        report["quiet_window_days"] = quiet_days
+        report["repeat_trigger"] = False
+        report["prior_eligible_dates"] = []
+    return report
+
+
+def _resolve_ma20_scope(sector_panel: dict[str, Any]) -> str | None:
+    raw = sector_panel.get("ma20_scope")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    prov = sector_panel.get("provenance")
+    if isinstance(prov, dict):
+        prov_scope = prov.get("ma20_scope")
+        if isinstance(prov_scope, str) and prov_scope.strip():
+            return prov_scope.strip()
+    return None
+
+
+def _sector_choice_sort_key(entry: dict[str, Any]) -> tuple[int, int, float, str]:
+    passed = entry.get("sector_passed")
+    passed_rank = 0 if passed is True else (1 if passed is False else 2)
+    score = _number(entry.get("_raw_momentum_score"))
+    has_score_rank = 0 if score is not None else 1
+    score_desc = -score if score is not None else 0.0
+    return (passed_rank, has_score_rank, score_desc, str(entry.get("sector_code") or ""))
+
+
+def _unmapped_sector_context(ma20_scope: str | None) -> dict[str, Any]:
+    return {
+        "mapped": False,
+        "sector_code": None,
+        "sector_name": None,
+        "sector_passed": None,
+        "sector_momentum_score": None,
+        "sector_momentum_rank": None,
+        "sector_breadth_above_ma20_pct": None,
+        "sector_is_rs_leader": False,
+        "ma20_scope": ma20_scope,
+    }
+
+
+def _prevalidate_sector_panel(sector_panel: Any, as_of_iso: str) -> str | None:
+    """Validate SectorPanel structure, date alignment, provenance types, code uniqueness and scope before evaluation."""
+    if not isinstance(sector_panel, dict):
+        raise ValueError("sector_panel must be a JSON object")
+    panel_as_of = sector_panel.get("as_of")
+    if panel_as_of != as_of_iso:
+        raise ValueError(f"sector_panel as_of ({panel_as_of!r}) does not match scan as_of ({as_of_iso!r})")
+
+    raw_sectors = sector_panel.get("sectors")
+    if not isinstance(raw_sectors, list):
+        raise ValueError("sector_panel.sectors must be a list")
+
+    if "provenance" in sector_panel and sector_panel["provenance"] is not None:
+        prov = sector_panel["provenance"]
+        if not isinstance(prov, dict):
+            raise ValueError("sector_panel.provenance must be an object")
+        if "membership" in prov and prov["membership"] is not None:
+            membership = prov["membership"]
+            if not isinstance(membership, dict):
+                raise ValueError("sector_panel.provenance.membership must be an object")
+            if "snapshot_dates" in membership:
+                raw_snap = membership["snapshot_dates"]
+                if not isinstance(raw_snap, list) or any(not isinstance(item, str) or not item.strip() for item in raw_snap):
+                    raise ValueError("sector_panel.provenance.membership.snapshot_dates must be a list of non-empty strings")
+
+    resolved_scope = _resolve_ma20_scope(sector_panel)
+    seen_codes: set[str] = set()
+    for raw in raw_sectors:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("members") is not None and not isinstance(raw.get("members"), list):
+            raise ValueError(f"sector {raw.get('code')!r} members must be a list")
+        raw_code = raw.get("code")
+        if isinstance(raw_code, str) and raw_code.strip():
+            norm_code = raw_code.strip().upper()
+            if norm_code in seen_codes:
+                raise ValueError(f"duplicate sector code in sector_panel: {norm_code}")
+            seen_codes.add(norm_code)
+            if CONCEPT_SECTOR_CODE_PATTERN.fullmatch(norm_code):
+                raise ValueError(f"concept panel codes (885*/886*.TI) are not allowed in --sector-panel: {norm_code}")
+            if resolved_scope == THS_INDUSTRY_L2_SCOPE and not INDUSTRY_L2_SECTOR_CODE_PATTERN.fullmatch(norm_code):
+                raise ValueError(f"sector code {norm_code!r} does not match ma20_scope={THS_INDUSTRY_L2_SCOPE}")
+
+    return resolved_scope
+
+
+def _build_sector_gate_state(sector_panel: dict[str, Any], as_of_iso: str) -> dict[str, Any]:
+    """Evaluate caller-provided SectorPanel once (zero external I/O) and build deterministic stock->sector context."""
+    ma20_scope = _prevalidate_sector_panel(sector_panel, as_of_iso)
+    raw_sector_list = sector_panel["sectors"]
+
+    srs_report = sector_relative_strength.evaluate(sector_panel)
+    srs_status = str(srs_report.get("status") or "insufficient_data")
+    srs_sectors = srs_report.get("sectors") if isinstance(srs_report.get("sectors"), list) else []
+
+    srs_by_code: dict[str, dict[str, Any]] = {}
+    for row in srs_sectors:
+        if not isinstance(row, dict):
+            continue
+        raw_code = row.get("code")
+        if not isinstance(raw_code, str) or not raw_code.strip():
+            continue
+        norm_code = raw_code.strip().upper()
+        if norm_code in srs_by_code:
+            raise ValueError(f"duplicate sector code in sector evaluation report: {norm_code}")
+        srs_by_code[norm_code] = row
+
+    code_to_entries: dict[str, list[dict[str, Any]]] = {}
+    for raw in raw_sector_list:
+        if not isinstance(raw, dict):
+            continue
+        raw_code = raw.get("code")
+        if not isinstance(raw_code, str) or not raw_code.strip():
+            continue
+        sector_code = raw_code.strip().upper()
+
+        row = srs_by_code.get(sector_code)
+        raw_name = (
+            row.get("name")
+            if (isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"].strip())
+            else raw.get("name")
+        )
+        sector_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else sector_code
+
+        row_status = row.get("status") if isinstance(row, dict) else "insufficient_data"
+        raw_passed = row.get("sector_filter_passed") if isinstance(row, dict) else None
+        if row is None or row_status == "insufficient_data" or raw_passed is None:
+            sector_passed: bool | None = None
+        else:
+            sector_passed = raw_passed is True
+
+        metrics = row.get("metrics") if (isinstance(row, dict) and isinstance(row.get("metrics"), dict)) else {}
+        raw_momentum_score = _number(metrics.get("momentum_score"))
+        raw_rank = row.get("sector_momentum_rank") if isinstance(row, dict) else None
+        momentum_rank = raw_rank if isinstance(raw_rank, int) and not isinstance(raw_rank, bool) else None
+        breadth_obj = row.get("breadth") if (isinstance(row, dict) and isinstance(row.get("breadth"), dict)) else {}
+        breadth_pct = _number(breadth_obj.get("percentage"))
+
+        leader_codes = {
+            item["code"].strip().upper()
+            for item in ((row.get("selected_leaders") or []) if isinstance(row, dict) else [])
+            if isinstance(item, dict) and isinstance(item.get("code"), str) and item["code"].strip()
+        }
+        seen_members: set[str] = set()
+        for member in (raw.get("members") or []):
+            if not isinstance(member, dict):
+                continue
+            m_code = member.get("code")
+            if not isinstance(m_code, str) or not m_code.strip():
+                continue
+            key = m_code.strip().upper()
+            if key in seen_members:
+                continue
+            seen_members.add(key)
+            code_to_entries.setdefault(key, []).append({
+                "mapped": True,
+                "sector_code": sector_code,
+                "sector_name": sector_name,
+                "sector_passed": sector_passed,
+                "sector_momentum_score": _round_metric(raw_momentum_score, 4),
+                "_raw_momentum_score": raw_momentum_score,
+                "sector_momentum_rank": momentum_rank,
+                "sector_breadth_above_ma20_pct": _round_metric(breadth_pct, 4),
+                "sector_is_rs_leader": key in leader_codes,
+                "ma20_scope": ma20_scope,
+            })
+
+    stock_sector_context: dict[str, dict[str, Any]] = {}
+    for code, entries in code_to_entries.items():
+        best = dict(min(entries, key=_sector_choice_sort_key))
+        best.pop("_raw_momentum_score", None)
+        stock_sector_context[code] = best
+
+    qualified_sector_count = sum(
+        1 for row in srs_sectors if isinstance(row, dict) and row.get("sector_filter_passed") is True
+    )
+    summary_obj = srs_report.get("summary") if isinstance(srs_report.get("summary"), dict) else {}
+    raw_total = summary_obj.get("sectors_total")
+    if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > 0:
+        sectors_total = raw_total
+    else:
+        sectors_total = len(raw_sector_list)
+
+    prov = sector_panel.get("provenance") if isinstance(sector_panel.get("provenance"), dict) else {}
+    membership_prov = prov.get("membership") if isinstance(prov.get("membership"), dict) else {}
+    raw_snapshot_dates = membership_prov.get("snapshot_dates")
+    snapshot_dates = [
+        day.strip()
+        for day in (raw_snapshot_dates if isinstance(raw_snapshot_dates, list) else [])
+        if isinstance(day, str) and day.strip()
+    ]
+
+    return {
+        "status": srs_status,
+        "as_of": as_of_iso,
+        "ma20_scope": ma20_scope,
+        "qualified_sector_count": qualified_sector_count,
+        "sectors_total": sectors_total,
+        "errors": [str(err) for err in (srs_report.get("errors") or [])][:10],
+        "snapshot_dates": sorted(set(snapshot_dates)),
+        "stock_sector_context": stock_sector_context,
+    }
+
+
 # ------------------------------------------------------------------ Optional DuckDB Batch Scanner
 
 
@@ -701,7 +1042,17 @@ def _parse_csv_float(raw: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _candidate_sort_key(cand: dict[str, Any]) -> tuple[Any, ...]:
+def _candidate_sort_key(cand: dict[str, Any], *, ignore_sector_rank: bool = False) -> tuple[Any, ...]:
+    sector_ctx = cand.get("sector_context")
+    if not ignore_sector_rank and isinstance(sector_ctx, dict):
+        if sector_ctx.get("sector_passed") is True:
+            sector_rank = 0
+        elif sector_ctx.get("mapped") is True:
+            sector_rank = 1
+        else:
+            sector_rank = 2
+    else:
+        sector_rank = 0
     metrics = cand.get("metrics") if isinstance(cand.get("metrics"), dict) else {}
     stage_rank = 0 if metrics.get("stage_tag") == "early_stage" else 1
     non_chasing_rank = 0 if metrics.get("strict_non_chasing") is True else 1
@@ -709,7 +1060,7 @@ def _candidate_sort_key(cand: dict[str, Any]) -> tuple[Any, ...]:
     bias_val = bias if bias is not None else 9999.0
     vr = _number(metrics.get("max_vol_ratio_5d"))
     vr_val = vr if vr is not None else 0.0
-    return (non_chasing_rank, stage_rank, bias_val, -vr_val, str(cand.get("code") or ""))
+    return (sector_rank, non_chasing_rank, stage_rank, bias_val, -vr_val, str(cand.get("code") or ""))
 
 
 def _theme_labels(meta: dict[str, Any] | None) -> tuple[str | None, list[str]]:
@@ -802,23 +1153,27 @@ def summarize_clusters(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if not usable:
         return empty
 
-    def _touch(bucket: dict[str, dict[str, int]], label: str, *, eligible: bool, early: bool) -> None:
-        rec = bucket.setdefault(label, {"sample": 0, "eligible": 0, "early": 0})
+    def _touch(bucket: dict[str, dict[str, int]], label: str, *, eligible: bool, fresh: bool, early: bool) -> None:
+        rec = bucket.setdefault(label, {"sample": 0, "eligible": 0, "fresh": 0, "early": 0})
         rec["sample"] += 1
         if eligible:
             rec["eligible"] += 1
+            if fresh:
+                rec["fresh"] += 1
             if early:
                 rec["early"] += 1
 
     industries: dict[str, dict[str, int]] = {}
     concepts_bucket: dict[str, dict[str, int]] = {}
     for row, industry, concepts in usable:
-        eligible = row.get("status") == "eligible"
+        status = row.get("status")
+        eligible = status in {"eligible", "excluded_repeat", "excluded_sector_gate", "excluded_sector_unmapped"}
+        fresh = status in {"eligible", "excluded_sector_gate", "excluded_sector_unmapped"}
         early = eligible and row.get("stage_tag") == "early_stage"
         if industry:
-            _touch(industries, industry, eligible=eligible, early=early)
+            _touch(industries, industry, eligible=eligible, fresh=fresh, early=early)
         for concept in concepts:
-            _touch(concepts_bucket, concept, eligible=eligible, early=early)
+            _touch(concepts_bucket, concept, eligible=eligible, fresh=fresh, early=early)
 
     def _pack(bucket: dict[str, dict[str, int]], kind: str) -> list[dict[str, Any]]:
         items = []
@@ -828,6 +1183,7 @@ def summarize_clusters(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "name": name,
                 "kind": kind,
                 "eligible_count": rec["eligible"],
+                "fresh_eligible_count": rec["fresh"],
                 "sample_count": sample,
                 "eligible_share": round(rec["eligible"] / sample, 4) if sample else 0.0,
                 "early_stage_count": rec["early"],
@@ -863,6 +1219,9 @@ def scan_duckdb(
     max_ma5_bias: float | None = None,
     min_turnover_yuan: float | None = None,
     codes: list[str] | None = None,
+    quiet_days: int | None = None,
+    sector_panel: dict[str, Any] | None = None,
+    sector_gate_mode: str = "tag",
     lock_path: Path | None = None,
     cache_dir: Path = SECTOR_CACHE_DIR,
     sector_meta: dict[str, Any] | None = None,
@@ -880,8 +1239,13 @@ def scan_duckdb(
             raise ValueError("codes must not be empty")
         if any(not isinstance(c, str) or not CODE_PATTERN.fullmatch(c) for c in codes):
             raise ValueError("all codes must match NNNNNN.(SH|SZ|BJ)")
+    _validate_quiet_days(quiet_days)
+    _validate_sector_gate_mode(sector_gate_mode)
 
     as_of_iso = as_of_date.isoformat()
+    if sector_panel is not None:
+        _prevalidate_sector_panel(sector_panel, as_of_iso)
+
     check_sql = (
         "SELECT MAX(date) AS latest_date, "
         f"SUM(CASE WHEN date = DATE '{as_of_iso}' THEN 1 ELSE 0 END) AS as_of_rows "
@@ -903,7 +1267,32 @@ def scan_duckdb(
             f"If {as_of_iso} is a completed trading session, sync with `{QFQ_SYNC_CMD}` and verify via `{QFQ_CHECK_CMD}`."
         )
 
-    start_iso = (as_of_date - dt.timedelta(days=LOOKBACK_CALENDAR_DAYS)).isoformat()
+    sector_gate_state = _build_sector_gate_state(sector_panel, as_of_iso) if sector_panel is not None else None
+
+    effective_lookback_days = (
+        LOOKBACK_CALENDAR_DAYS
+        if quiet_days is None
+        else max(LOOKBACK_CALENDAR_DAYS, LOOKBACK_CALENDAR_DAYS + quiet_days * 2)
+    )
+    start_iso = (as_of_date - dt.timedelta(days=effective_lookback_days)).isoformat()
+    market_dates: list[str] | None = None
+    if quiet_days is not None:
+        # Query full-market trading sessions independently so --codes never collapses market_dates onto a suspended subset.
+        dates_sql = (
+            "SELECT DISTINCT date FROM v_daily_qfq "
+            f"WHERE date >= DATE '{start_iso}' AND date <= DATE '{as_of_iso}' ORDER BY date"
+        )
+        dates_res = _run_hithink_db("db", "query", "--sql", dates_sql, lock_path=lock_path)
+        raw_date_rows = dates_res.get("data")
+        date_set = {
+            str(row.get("date")).strip()[:10]
+            for row in (raw_date_rows if isinstance(raw_date_rows, list) else [])
+            if isinstance(row, dict) and row.get("date") not in (None, "")
+        }
+        market_dates = sorted(d for d in date_set if d <= as_of_iso and _as_date(d) is not None)
+        if not market_dates:
+            raise RuntimeError(f"local v_daily_qfq returned no trading dates in {start_iso}..{as_of_iso}")
+
     # Do NOT drop null/non-positive OHLCV rows in SQL; keep every dated row so evaluate() fails closed without shifting windows.
     where_parts = [
         f"date >= DATE '{start_iso}'",
@@ -942,6 +1331,15 @@ def scan_duckdb(
     excluded_min_turnover_count = 0
     excluded_missing_turnover_count = 0
     excluded_max_ma5_bias_count = 0
+    raw_eligible_count = 0
+    excluded_repeat_count = 0
+    quiet_window_incomplete_count = 0
+    excluded_sector_gate_count = 0
+    excluded_sector_unmapped_count = 0
+    candidates_before_gate = 0
+    candidates_in_qualified_sectors = 0
+    candidates_outside_qualified_sectors = 0
+    unmapped_candidates = 0
     rows_exported = 0
     seen_codes: set[str] = set()
     per_code_results: list[dict[str, Any]] = []
@@ -960,6 +1358,10 @@ def scan_duckdb(
     def _process_stock(code: str, stock_bars: list[dict[str, Any]]) -> None:
         nonlocal total_scanned, excluded_st_count, st_unverified_missing_name_count
         nonlocal excluded_min_turnover_count, excluded_missing_turnover_count, excluded_max_ma5_bias_count
+        nonlocal raw_eligible_count, excluded_repeat_count, quiet_window_incomplete_count
+        nonlocal excluded_sector_gate_count, excluded_sector_unmapped_count
+        nonlocal candidates_before_gate, candidates_in_qualified_sectors
+        nonlocal candidates_outside_qualified_sectors, unmapped_candidates
 
         total_scanned += 1
         seen_codes.add(code)
@@ -1021,17 +1423,106 @@ def scan_duckdb(
                 excluded_max_ma5_bias_count += 1
 
         st = res["status"]
-        status_counts[st] = status_counts.get(st, 0) + 1
-        if codes is not None:
-            per_code_results.append(res)
-        stage_tag = None
         metrics = res.get("metrics") if isinstance(res.get("metrics"), dict) else {}
-        if isinstance(metrics.get("stage_tag"), str):
-            stage_tag = metrics["stage_tag"]
-        _remember(code, st, stage_tag)
-        if st == "eligible" and res["candidates"]:
+        stage_tag = metrics["stage_tag"] if isinstance(metrics.get("stage_tag"), str) else None
+
+        if st != "eligible":
+            status_counts[st] = status_counts.get(st, 0) + 1
+            if codes is not None:
+                per_code_results.append(res)
+            _remember(code, st, stage_tag)
+            return
+
+        raw_eligible_count += 1
+
+        if quiet_days is not None:
+            is_quiet, prior_dates = check_prior_quiet_window(
+                payload,
+                quiet_days,
+                max_ma5_bias=max_ma5_bias,
+                min_turnover_yuan=min_turnover_yuan,
+                market_dates=market_dates,
+                stop_on_first=(codes is None),
+            )
+            if not is_quiet:
+                excluded_repeat_count += 1
+                status_counts["excluded_repeat"] = status_counts.get("excluded_repeat", 0) + 1
+                if codes is not None:
+                    per_code_results.append({
+                        "code": code,
+                        "name": display_name,
+                        "status": "excluded_repeat",
+                        "raw_status": "eligible",
+                        "prior_eligible_dates": prior_dates,
+                        "reason": f"前 {quiet_days} 个市场交易日内已触发 eligible ({', '.join(prior_dates)})",
+                        "metrics": metrics,
+                    })
+                _remember(code, "excluded_repeat", stage_tag)
+                return
+
+        sector_ctx: dict[str, Any] | None = None
+        if sector_gate_state is not None:
+            raw_ctx = sector_gate_state["stock_sector_context"].get(code.upper())
+            sector_ctx = dict(raw_ctx) if raw_ctx is not None else _unmapped_sector_context(sector_gate_state["ma20_scope"])
+            candidates_before_gate += 1
+            if not sector_ctx["mapped"]:
+                unmapped_candidates += 1
+            elif sector_ctx["sector_passed"] is True:
+                candidates_in_qualified_sectors += 1
+            else:
+                candidates_outside_qualified_sectors += 1
+
+            if sector_gate_mode == "filter":
+                gate_ok = (
+                    sector_gate_state["status"] != "insufficient_data"
+                    and sector_ctx["mapped"] is True
+                    and sector_ctx["sector_passed"] is True
+                )
+                if not gate_ok:
+                    if sector_gate_state["status"] == "insufficient_data":
+                        eval_status = "excluded_sector_gate"
+                        excluded_sector_gate_count += 1
+                        gate_reason = "SectorPanel 评估为 insufficient_data，filter 模式 fail-closed 挡出"
+                    elif not sector_ctx["mapped"]:
+                        eval_status = "excluded_sector_unmapped"
+                        excluded_sector_unmapped_count += 1
+                        gate_reason = "未映射至 SectorPanel 任一行业成分，filter 模式挡出"
+                    elif sector_ctx["sector_passed"] is None:
+                        eval_status = "excluded_sector_gate"
+                        excluded_sector_gate_count += 1
+                        gate_reason = f"所属主行业 {sector_ctx['sector_name']}({sector_ctx['sector_code']}) 自身覆盖不足（未评估），filter 模式挡出"
+                    else:
+                        eval_status = "excluded_sector_gate"
+                        excluded_sector_gate_count += 1
+                        gate_reason = f"所属主行业 {sector_ctx['sector_name']}({sector_ctx['sector_code']}) 未通过板块相对强度门禁"
+                    status_counts[eval_status] = status_counts.get(eval_status, 0) + 1
+                    if codes is not None:
+                        per_code_results.append({
+                            "code": code,
+                            "name": display_name,
+                            "status": eval_status,
+                            "raw_status": "eligible",
+                            "sector_context": dict(sector_ctx),
+                            "reason": gate_reason,
+                            "metrics": metrics,
+                        })
+                    _remember(code, eval_status, stage_tag)
+                    return
+
+        if quiet_days is not None:
+            bars_used = (res.get("coverage") or {}).get("bars_used")
+            if isinstance(bars_used, int) and bars_used - MIN_BARS < quiet_days:
+                quiet_window_incomplete_count += 1
+
+        status_counts["eligible"] = status_counts.get("eligible", 0) + 1
+        if codes is not None:
+            per_code_results.append({**res, "sector_context": dict(sector_ctx)} if sector_ctx is not None else res)
+        _remember(code, "eligible", stage_tag)
+        if res["candidates"]:
             cand = dict(res["candidates"][0])
             cand["name_known"] = known_name is not None
+            if sector_ctx is not None:
+                cand["sector_context"] = dict(sector_ctx)
             candidates.append(cand)
 
     with tempfile.TemporaryDirectory(prefix="rsba-scan-") as tmp_dir:
@@ -1079,7 +1570,8 @@ def scan_duckdb(
                 "reason": f"本地 v_daily_qfq 在 {start_iso}..{as_of_iso} 窗口内无该标的数据",
             })
 
-    candidates.sort(key=_candidate_sort_key)
+    ignore_sector_rank = sector_gate_state is not None and sector_gate_state["status"] == "insufficient_data"
+    candidates.sort(key=lambda c: _candidate_sort_key(c, ignore_sector_rank=ignore_sector_rank))
     early_stage_count = sum(1 for c in candidates if c["metrics"].get("stage_tag") == "early_stage")
     accelerating_count = sum(1 for c in candidates if c["metrics"].get("stage_tag") == "accelerating")
     strict_non_chasing_count = sum(1 for c in candidates if c["metrics"].get("strict_non_chasing") is True)
@@ -1102,12 +1594,64 @@ def scan_duckdb(
         if not name_sources:
             uncertainties.append("本地 v_symbol 与 sector-universe 缓存均未提供股票简称，--exclude-st 无法核验任何标的。")
 
+    if quiet_days is not None and quiet_window_incomplete_count > 0:
+        uncertainties.append(
+            f"有 {quiet_window_incomplete_count} 只放行候选的历史有效 K 线不足以覆盖完整 quiet_days={quiet_days} 前置静默窗口。"
+        )
+
+    if sector_gate_state is not None:
+        uncertainties.append("板块联动基于当期 SectorPanel，仅作盘后前瞻研究过滤，不构成无前视历史回测证明。")
+        err_note = f"（错误摘要：{'; '.join(sector_gate_state['errors'][:3])}）" if sector_gate_state["errors"] else ""
+        if sector_gate_state["status"] == "insufficient_data":
+            uncertainties.append(
+                f"SectorPanel 评估结果为 insufficient_data{err_note}；"
+                + ("filter 模式已 fail-closed 清空候选池并返回 insufficient_data。" if sector_gate_mode == "filter" else "tag 模式下板块门禁标签均未通过。")
+            )
+        elif sector_gate_state["status"] == "partial":
+            snap_note = f"（membership snapshot_dates: {', '.join(sector_gate_state['snapshot_dates'])}）" if sector_gate_state["snapshot_dates"] else ""
+            uncertainties.append(f"SectorPanel 存在部分行业覆盖不足或快照日期滞后（status=partial）{snap_note}{err_note}，板块联动结果仅反映有效子集。")
+
     if total_scanned == 0:
+        report_status = "insufficient_data"
+    elif sector_gate_state is not None and sector_gate_mode == "filter" and sector_gate_state["status"] == "insufficient_data":
         report_status = "insufficient_data"
     elif candidates:
         report_status = "eligible"
     else:
         report_status = "no_match"
+
+    if sector_gate_state is not None:
+        sector_gate_block: dict[str, Any] = {
+            "enabled": True,
+            "mode": sector_gate_mode,
+            "as_of": sector_gate_state["as_of"],
+            "ma20_scope": sector_gate_state["ma20_scope"],
+            "status": sector_gate_state["status"],
+            "qualified_sector_count": sector_gate_state["qualified_sector_count"],
+            "sectors_total": sector_gate_state["sectors_total"],
+            "candidates_before_gate": candidates_before_gate,
+            "candidates_after_gate": len(candidates),
+            "candidates_in_qualified_sectors": candidates_in_qualified_sectors,
+            "candidates_outside_qualified_sectors": candidates_outside_qualified_sectors,
+            "unmapped_candidates": unmapped_candidates,
+            "errors": sector_gate_state["errors"],
+        }
+    else:
+        sector_gate_block = {
+            "enabled": False,
+            "mode": None,
+            "as_of": None,
+            "ma20_scope": None,
+            "status": "disabled",
+            "qualified_sector_count": None,
+            "sectors_total": None,
+            "candidates_before_gate": None,
+            "candidates_after_gate": None,
+            "candidates_in_qualified_sectors": None,
+            "candidates_outside_qualified_sectors": None,
+            "unmapped_candidates": None,
+            "errors": [],
+        }
 
     report: dict[str, Any] = {
         "report_type": "BatchScanReport",
@@ -1122,10 +1666,19 @@ def scan_duckdb(
             "max_ma5_bias": max_ma5_bias,
             "min_turnover_yuan": min_turnover_yuan,
             "codes": codes,
+            "quiet_days": quiet_days,
+            "sector_panel_as_of": sector_gate_state["as_of"] if sector_gate_state is not None else None,
+            "sector_gate_mode": sector_gate_mode if sector_gate_state is not None else None,
         },
         "summary": {
             "total_scanned": total_scanned,
+            "raw_eligible_count": raw_eligible_count,
             "eligible_count": len(candidates),
+            "excluded_repeat_count": excluded_repeat_count,
+            "quiet_window_incomplete_count": quiet_window_incomplete_count,
+            "excluded_sector_gate_count": excluded_sector_gate_count,
+            "excluded_sector_unmapped_count": excluded_sector_unmapped_count,
+            "sector_unmapped_count": unmapped_candidates,
             "early_stage_count": early_stage_count,
             "accelerating_count": accelerating_count,
             "strict_non_chasing_count": strict_non_chasing_count,
@@ -1137,18 +1690,19 @@ def scan_duckdb(
             "excluded_max_ma5_bias_count": excluded_max_ma5_bias_count,
             "missing_codes_count": len(missing_codes),
         },
+        "sector_gate": sector_gate_block,
         "candidates": candidates,
         "coverage": {
             "requested_as_of": as_of_iso,
             "latest_bar_date_on_or_before": latest_on_or_before,
             "as_of_rows_in_duckdb": as_of_rows,
-            "lookback_calendar_days": LOOKBACK_CALENDAR_DAYS,
+            "lookback_calendar_days": effective_lookback_days,
             "rows_exported": rows_exported,
             "total_symbols_scanned": total_scanned,
             "missing_codes": missing_codes,
             "name_sources": name_sources,
             "name_cache_fetched_dates": cache_dates,
-            "sufficient": total_scanned > 0 and len(missing_codes) == 0,
+            "sufficient": report_status != "insufficient_data" and total_scanned > 0 and len(missing_codes) == 0,
         },
         "limitations": [
             "本策略为纯前复权日线K线研究启发式初筛，尚未做样本外正期望回测，不生成买卖指令。",
@@ -1286,6 +1840,24 @@ def main() -> int:
         default=None,
         help="可选只读 JSON：代码到 industry/concepts 的映射，用于 cluster_summary",
     )
+    parser.add_argument(
+        "--quiet-days",
+        type=int,
+        default=None,
+        help="可选：前置静默窗口交易日数（1..60）；启用后按市场交易日识别并剔除重复触发（--input 模式仅外层标注）",
+    )
+    parser.add_argument(
+        "--sector-panel",
+        type=Path,
+        default=None,
+        help="仅批量模式（--as-of）：同日 SectorPanel JSON，复用 sector_relative_strength 做盘后前瞻联动",
+    )
+    parser.add_argument(
+        "--sector-gate-mode",
+        choices=SECTOR_GATE_MODES,
+        default=None,
+        help="仅与 --sector-panel 联用：tag（默认，保留全部并置顶强板块）或 filter（硬筛强板块）",
+    )
 
     args = parser.parse_args()
     if args.self_test:
@@ -1295,25 +1867,37 @@ def main() -> int:
             args.codes is not None,
             args.max_ma5_bias is not None,
             args.sector_map is not None,
+            args.quiet_days is not None,
+            args.sector_panel is not None,
+            args.sector_gate_mode is not None,
         )):
             parser.error("--self-test cannot be combined with scan/filter options")
         self_test()
         print("self-test: ok (eligible + anti-lookahead + no-match + invalidated + insufficient-data)")
         return 0
 
+    if args.sector_gate_mode is not None and args.sector_panel is None:
+        parser.error("--sector-gate-mode requires --sector-panel")
+
     if args.input is not None and any((
         args.exclude_st,
         args.min_turnover_yuan is not None,
         args.codes is not None,
         args.sector_map is not None,
+        args.sector_panel is not None,
+        args.sector_gate_mode is not None,
     )):
-        parser.error("--exclude-st, --min-turnover-yuan, --codes, and --sector-map are only valid with --as-of")
+        parser.error(
+            "--exclude-st, --min-turnover-yuan, --codes, --sector-map, --sector-panel, and --sector-gate-mode are only valid with --as-of"
+        )
 
     try:
         if args.input is not None:
             text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
-            result = evaluate(json.loads(text))
+            payload = json.loads(text)
+            result = evaluate(payload)
             result = apply_ma5_bias_filter(result, args.max_ma5_bias)
+            result = apply_quiet_window_overlay(payload, result, args.quiet_days, max_ma5_bias=args.max_ma5_bias)
         else:
             parsed_codes = _parse_codes(args.codes)
             explicit_meta = None
@@ -1322,12 +1906,21 @@ def main() -> int:
                 if not isinstance(loaded, dict):
                     raise ValueError("--sector-map must be a JSON object")
                 explicit_meta = loaded
+            sector_panel_data = None
+            if args.sector_panel is not None:
+                loaded_panel = json.loads(args.sector_panel.read_text(encoding="utf-8"))
+                if not isinstance(loaded_panel, dict):
+                    raise ValueError("--sector-panel must be a JSON object")
+                sector_panel_data = loaded_panel
             result = scan_duckdb(
                 args.as_of,
                 exclude_st=args.exclude_st,
                 max_ma5_bias=args.max_ma5_bias,
                 min_turnover_yuan=args.min_turnover_yuan,
                 codes=parsed_codes,
+                quiet_days=args.quiet_days,
+                sector_panel=sector_panel_data,
+                sector_gate_mode=args.sector_gate_mode or "tag",
                 sector_meta=explicit_meta,
             )
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
