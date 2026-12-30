@@ -13,6 +13,12 @@
   - `runtime_intraday_sentinel.py`：`ack_event()` 仅在 `status == "delivered"` 且彻底释放 `.sentinel.lock` 后锁外 fail-open 调用 `mirror_sentinel_delivered_event()`（带同目录导入回退与不可达分支防护；`status == "failed"` 不写时间轴）。
   - 新增完整离线单测 `tests/test_runtime_timeline_feed.py`（全量使用 `tempfile.TemporaryDirectory()` 与 `MODEBOT_TIMELINE_DIR` 隔离，覆盖 Schema v1、M3 契约、隐私硬拦截、`position_defense` 剥离、3 类事件过滤、去重/权限/截断/防穿越/并发、双源锁外 fail-open 集成、端到端回填与 CLI smoke）。
   - 更新 `README.md` 与控制面 `control-plane/{registry.json,skills.lock.json}`；保持 `SKILL.md` 零改动。
+  - **第 1 轮双路 EGM 盲审拔刺收口（3 P0 + 6 P1 + 3 P2）**：
+    - `position_defense` 严禁回退读取 T-1 `regime_light`（仅读当日 `market_light`），且 `ma10_unadjusted_ex_dividend=True` 时置 `ma10=None`。
+    - 双向修复隐私闸门：英文 `account` 须带 ID/编号后缀、金额/股数改为邻近 ±16 字私域锚词窗口匹配并收窄 `TIMELINE_EXTRA_PRIVATE_PHRASES` 为复合短语（放行公开行情/催化与 `official account` / `公募重仓AI` 等）；补齐 `weight_pct`/`cost`/`pnl`/`shares`/`qty` 键值及中文简写（`成本 26.54`/`硬止损 24.95`/`浮盈 +5.2%`）硬拦截；非法/空白 `role` 统一返回静态标签 `"timeline-private-role:disallowed"` 不回显原值。
+    - `resolve_timeline_dir()` 修正优先级为显式 `timeline_dir` > 自定义 `runtime_dir` > `MODEBOT_TIMELINE_DIR` > 默认值。
+    - 按 `timestamp` 升序合并排序落盘与派生 `light_chain`、`replace_on_dedupe` 截断保护新写入目标记录、`backfill_trade_date()` 单次持锁批量原子写并复用 `runtime_state_chain` 3 日红绿灯派生（返回 `sources_checked`、跳过 symlink）、哨兵时间戳优先 `created_at`、`.timeline.lock` 加 `O_NOFOLLOW`、捕获 `UnicodeDecodeError`、修复 `_truncate_text` 重复拼接 `"红灯只观察不追高"`、改用模块级单锁并清理钩子冗余 `sys.path.insert`。
+    - 瘦身 `runtime_timeline_feed.py` 至 **754 行**（删除无上游生产者的投机分支与重复扫描），补齐真实 `run_precheck -> claim -> ack` 端到端测试与双向隐私回归。
 - **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测、隔离 `HOME` 下 `tests/skill_harness`、`registry validate`、`lock check`、`profile resolve project/modeskills`、`deploy_skills.py` dry-run、隐私扫描与 GitHub Actions 5/5 见本 PR。
 - **限制**：`SKILL.md` 零改动；仅输出脱敏公开市场与防线观察事实，不触碰主仓、宿主 `~/.agents/skills/` 或生产 `~/.local/share/modebot-intraday/`；不自动合并 PR。
 - **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_timeline_feed.py,runtime_state_chain.py,runtime_intraday_sentinel.py},tests/test_runtime_timeline_feed.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。

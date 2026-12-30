@@ -652,13 +652,7 @@ def append_observation(
         else ("green" if rolling.get("green_light_status") == "hit" else "yellow")
     )
     try:
-        try:
-            from runtime_timeline_feed import mirror_state_chain_observation
-        except ImportError:
-            script_dir = str(Path(__file__).resolve().parent)
-            if script_dir not in sys.path:
-                sys.path.insert(0, script_dir)
-            from runtime_timeline_feed import mirror_state_chain_observation
+        from runtime_timeline_feed import mirror_state_chain_observation
 
         timeline_light = (
             "yellow_intraday_repair"

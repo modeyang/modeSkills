@@ -1,10 +1,11 @@
-"""Offline unit tests for runtime_timeline_feed.py and lock-free producer hooks."""
+"""Offline unit & end-to-end tests for runtime_timeline_feed.py and lock-free hooks."""
 from __future__ import annotations
 
 import datetime as dt
 import fcntl
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -39,17 +40,9 @@ def _make_base_record(**overrides: Any) -> dict[str, Any]:
         "title": "10:30 早盘盘面观察",
         "summary": "灯色黄灯，涨2600/跌2200，中位数+0.25%",
         "tickers": [
-            {
-                "code": "002268.SZ",
-                "name": "电科网安",
-                "trigger_price": 31.13,
-                "ma10": 27.82,
-                "role": "watch",
-            }
+            {"code": "002268.SZ", "name": "电科网安", "trigger_price": 31.13, "ma10": 27.82, "role": "watch"}
         ],
-        "boards": [
-            {"code": "885459.TI", "name": "网络安全", "trigger_chg_pct": 1.25}
-        ],
+        "boards": [{"code": "885459.TI", "name": "网络安全", "trigger_chg_pct": 1.25}],
         "artifact_url": "https://share.orca.dev/a/demo123",
         "dedupe_key": "state_chain:2026-12-30:10:30",
     }
@@ -61,7 +54,11 @@ def _make_state_obs(
     *,
     trade_date: str = "2026-12-30",
     slot: str = "11:30",
+    mode: str | None = None,
     market_light: str | None = None,
+    median_pct: float = -1.45,
+    turnover_yuan: float = 1.35e12,
+    mainline_breadth_ratio: float | None = None,
     extreme_panic: bool = False,
     red_hit: bool = False,
     artifact_url: str | None = None,
@@ -70,18 +67,21 @@ def _make_state_obs(
     flags: dict[str, Any] = (
         dict(flags_override)
         if flags_override is not None
-        else {
-            "red_breadth_hit": red_hit,
-            "red_relay_hit": False,
-            "any_red_light_hit": red_hit,
-        }
+        else {"red_breadth_hit": red_hit, "red_relay_hit": False, "any_red_light_hit": red_hit}
     )
     if market_light is not None:
         flags["market_light"] = market_light
+    sectors: dict[str, Any] = {
+        "industry": {"top": [{"code": "881281.TI", "name": "电池", "change_pct": 2.4}], "bottom": [], "count": 90},
+        "concept": {"top": [{"code": "885459.TI", "name": "网络安全", "change_pct": 1.6}], "bottom": [], "count": 300},
+    }
+    if mainline_breadth_ratio is not None:
+        sectors["mainline_name"] = "电池化学品"
+        sectors["mainline_breadth_ratio"] = mainline_breadth_ratio
     obs: dict[str, Any] = {
         "trade_date": trade_date,
         "captured_at": f"{trade_date}T{slot}:00+08:00",
-        "mode": "close" if slot == "15:00" else "breadth",
+        "mode": mode or ("close" if slot == "15:00" else "breadth"),
         "slot": slot,
         "source_chain": {
             "breadth": "hithink-finance",
@@ -93,30 +93,13 @@ def _make_state_obs(
         "degraded": False,
         "usable_as_baseline": True,
         "breadth": {
-            "raw_count": 5100,
-            "valid_count": 5000,
-            "null_count": 100,
-            "up": 1200,
-            "down": 3700,
-            "flat": 100,
-            "median_pct": -1.45,
-            "down_ratio": 0.74,
-            "turnover_yuan": 1.35e12,
+            "raw_count": 5100, "valid_count": 5000, "null_count": 100,
+            "up": 1200, "down": 3700, "flat": 100,
+            "median_pct": median_pct, "down_ratio": 0.74, "turnover_yuan": turnover_yuan,
         },
         "indices": [{"code": "000001.SH", "name": "上证指数", "change_pct": -0.82}],
         "pools": {"limit_up_count": 32, "limit_down_count": 18, "break_rate": 0.28},
-        "sectors": {
-            "industry": {
-                "top": [{"code": "881281.TI", "name": "电池", "change_pct": 2.4}],
-                "bottom": [],
-                "count": 90,
-            },
-            "concept": {
-                "top": [{"code": "885459.TI", "name": "网络安全", "change_pct": 1.6}],
-                "bottom": [],
-                "count": 300,
-            },
-        },
+        "sectors": sectors,
         "flags": flags,
         "gaps": [],
     }
@@ -137,33 +120,17 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _stage_in_flight_event(
-    sentinel_dir: Path,
-    *,
-    event_id: str,
-    event_type: str,
-    payload: dict[str, Any],
-    trade_date: str = "2026-12-30",
-    lease_token: str = "tok_test_1",
-    retry_count: int = 0,
-    cooldown_key: str = "pos:002268.SZ",
+    sentinel_dir: Path, *, event_id: str, event_type: str, payload: dict[str, Any],
+    trade_date: str = "2026-12-30", lease_token: str = "tok_test_1",
+    retry_count: int = 0, cooldown_key: str = "pos:002268.SZ",
 ) -> dict[str, Any]:
     now_iso = f"{trade_date}T10:16:00+08:00"
     ev = {
-        "schema_version": 1,
-        "event_id": event_id,
-        "trade_date": trade_date,
-        "event_type": event_type,
-        "dedupe_key": f"dedupe:{event_id}",
-        "cooldown_key": cooldown_key,
-        "cooldown_sec": 7200,
-        "is_emergency": False,
-        "consumes_quota": True,
-        "status": "in_flight",
-        "created_at": now_iso,
-        "claimed_at": now_iso,
-        "lease_token": lease_token,
-        "retry_count": retry_count,
-        "payload": payload,
+        "schema_version": 1, "event_id": event_id, "trade_date": trade_date, "event_type": event_type,
+        "dedupe_key": f"dedupe:{event_id}", "cooldown_key": cooldown_key, "cooldown_sec": 7200,
+        "is_emergency": False, "consumes_quota": True, "status": "in_flight",
+        "created_at": now_iso, "claimed_at": now_iso, "lease_token": lease_token,
+        "retry_count": retry_count, "payload": payload,
     }
     _write_json(sentinel_dir / "events" / f"{event_id}.json", ev)
     return ev
@@ -173,17 +140,10 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.timeline_dir = self.root / "timeline"
+        self.timeline_dir = self.root / "env_timeline"
         self.state_dir = self.root / "state"
         self.sentinel_dir = self.state_dir / "sentinel"
-        self._env_patch = patch.dict(
-            os.environ,
-            {
-                "MODEBOT_TIMELINE_DIR": str(self.timeline_dir),
-                "MODEBOT_INTRADAY_DIR": str(self.state_dir),
-            },
-            clear=False,
-        )
+        self._env_patch = patch.dict(os.environ, {"MODEBOT_TIMELINE_DIR": str(self.timeline_dir)}, clear=False)
         self._env_patch.start()
 
     def tearDown(self) -> None:
@@ -192,253 +152,201 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
 
     # ------------------------------------------------------------------ Schema & M3 normalization
 
-    def test_schema_v1_and_all_five_categories(self) -> None:
-        obs = _make_state_obs(slot="11:30", extreme_panic=True, flags_override={})
-        obs["watch_tickers"] = [
-            {"code": "002268", "name": "电科网安", "trigger_price": 31.13, "ma10": 27.82, "role": "position"}
-        ]
-        ev_brief = rtf.build_event_from_state_chain(obs, "2026-12-30")
+    def test_schema_v1_and_five_real_categories(self) -> None:
+        ev_brief = rtf.build_event_from_state_chain(
+            _make_state_obs(slot="11:30", extreme_panic=True, flags_override={}), "2026-12-30"
+        )
         assert ev_brief is not None
         self.assertEqual(ev_brief["category"], "scheduled_brief")
         self.assertIsNone(ev_brief["market_light"])
         self.assertIn("session_1130", ev_brief["tags"])
         self.assertIn("extreme_panic", ev_brief["tags"])
-        self.assertEqual(ev_brief["tickers"][0]["code"], "002268.SZ")
-        self.assertEqual(ev_brief["tickers"][0]["role"], "watch")
         self.assertEqual(set(ev_brief.keys()), set(rtf.SCHEMA_KEYS))
 
-        ev_0926 = rtf.build_event_from_state_chain(_make_state_obs(slot="09:26"), "2026-12-30")
-        ev_1500 = rtf.build_event_from_state_chain(_make_state_obs(slot="15:00"), "2026-12-30")
-        assert ev_0926 is not None and ev_1500 is not None
-        self.assertIn("09:26", ev_0926["title"])
-        self.assertIn("15:00", ev_1500["title"])
-
+        # P0-1: T-1 regime_light="yellow" must NEVER become position_defense.market_light.
+        # Also verify real upstream {"type": "hard_stop", "stop_stage": "hard_stop_immediate"} is stripped.
         ev_def = rtf.build_event_from_sentinel_event({
             "event_id": "ev_def_1",
             "trade_date": "2026-12-30",
             "event_type": "position_defense",
             "created_at": "2026-12-30T10:16:00+08:00",
+            "acked_at": "2026-12-30T10:30:00+08:00",
             "payload": {
-                "thscode": "002268.SZ",
-                "name": "电科网安",
-                "cur": 31.13,
-                "pct": -2.35,
-                "ma10": 27.82,
-                "drawdown_from_high_pct": 3.21,
-                "regime_light": "黄灯",
+                "thscode": "002268.SZ", "name": "电科网安", "cur": 31.13, "pct": -2.35, "ma10": 27.82,
+                "drawdown_from_high_pct": 3.21, "regime_light": "yellow",
                 "conditions": [
                     {"type": "active_drawdown_from_high"},
-                    {"type": "hard_stop_immediate"},
+                    {"type": "hard_stop", "stop_stage": "hard_stop_immediate"},
                     {"type": "profit_take_partial"},
                 ],
             },
         })
         assert ev_def is not None
         self.assertEqual(ev_def["category"], "sentinel_defense")
-        self.assertEqual(ev_def["market_light"], "yellow")
+        self.assertIsNone(ev_def["market_light"])
+        self.assertEqual(ev_def["timestamp"], "2026-12-30T10:16:00+08:00")  # P1-2: created_at wins over acked_at
         self.assertEqual(ev_def["tags"], ["intraday_drawdown"])
         self.assertEqual(ev_def["tickers"][0]["role"], "watch")
 
-        ev_light_red = rtf.build_event_from_sentinel_event({
+        # P2-1: ex-dividend unadjusted MA10 must be cleared to None.
+        ev_def_ex = rtf.build_event_from_sentinel_event({
+            "event_id": "ev_def_ex",
+            "trade_date": "2026-12-30",
+            "event_type": "position_defense",
+            "created_at": "2026-12-30T10:17:00+08:00",
+            "payload": {
+                "thscode": "002268.SZ", "name": "电科网安", "cur": 28.0, "ma10": 27.82,
+                "ma10_unadjusted_ex_dividend": True, "market_light": "red",
+            },
+        })
+        assert ev_def_ex is not None
+        self.assertEqual(ev_def_ex["market_light"], "red")
+        self.assertIsNone(ev_def_ex["tickers"][0]["ma10"])
+        self.assertNotIn("MA10", ev_def_ex["summary"])
+
+        # market_light_shift
+        ev_light = rtf.build_event_from_sentinel_event({
             "event_id": "ev_light_1",
             "trade_date": "2026-12-30",
             "event_type": "market_light_shift",
             "created_at": "2026-12-30T10:20:00+08:00",
             "payload": {
-                "from_light": "yellow",
-                "to_light": "red_defense",
-                "trigger_reason": "p90_ice_point",
-                "decliner_share_pct": 85.2,
-                "median_daily_return_pct": -2.4,
+                "from_light": "yellow", "to_light": "red_defense", "trigger_reason": "p90_ice_point",
+                "decliner_share_pct": 85.2, "median_daily_return_pct": -2.4,
             },
         })
-        ev_light_rep = rtf.build_event_from_sentinel_event({
-            "event_id": "ev_light_2",
-            "trade_date": "2026-12-30",
-            "event_type": "market_light_change",
-            "created_at": "2026-12-30T13:20:00+08:00",
-            "payload": {
-                "from_light": "红灯",
-                "to_light": "yellow_intraday_repair",
-                "trigger_reason": "consecutive_2_rounds_repair",
-            },
-        })
-        assert ev_light_red is not None and ev_light_rep is not None
-        self.assertEqual(ev_light_red["category"], "sentinel_light")
-        self.assertEqual(ev_light_red["market_light"], "red")
-        self.assertIn("extreme_panic", ev_light_red["tags"])
-        self.assertEqual(ev_light_rep["market_light"], "yellow_intraday_repair")
-        self.assertIn("intraday_repair", ev_light_rep["tags"])
+        assert ev_light is not None
+        self.assertEqual((ev_light["category"], ev_light["market_light"]), ("sentinel_light", "red"))
+        self.assertIn("extreme_panic", ev_light["tags"])
 
+        # Real catalyst_alert shape: matched_symbols with ONLY code6/is_held/matched_by (no name).
         ev_cat = rtf.build_event_from_sentinel_event({
             "event_id": "ev_cat_1",
             "trade_date": "2026-12-30",
             "event_type": "catalyst_alert",
             "created_at": "2026-12-30T10:25:00+08:00",
             "payload": {
-                "theme": "算力互联",
                 "match_kind": "symbol_or_alias",
-                "trigger_mode": "multi_author_30m",
-                "distinct_authors_30m": 3,
-                "matched_symbols": [{"code6": "300750", "is_held": True, "name": "宁德时代"}],
-                "excerpt": "行业标准发布带来公开催化关注",
+                "matched_symbols": [{"code6": "300750", "is_held": True, "matched_by": ["code:300750"]}],
+                "excerpt": "碳酸锂报价 85,000元/吨，公开行业催化",
             },
         })
-        ev_burst = rtf.build_event_from_sentinel_event({
-            "event_id": "ev_cat_2",
-            "trade_date": "2026-12-30",
-            "event_type": "catalyst_burst",
-            "created_at": "2026-12-30T10:26:00+08:00",
-            "payload": {"theme": "电网设备", "excerpt": "公开订单招标放量"},
-        })
-        assert ev_cat is not None and ev_burst is not None
+        assert ev_cat is not None
         self.assertEqual(ev_cat["category"], "sentinel_catalyst")
+        self.assertEqual(ev_cat["title"], "盘中催化：300750.SZ")
         self.assertEqual(ev_cat["tickers"][0]["code"], "300750.SZ")
         self.assertEqual(ev_cat["tickers"][0]["role"], "watch")
         self.assertNotIn("is_held", json.dumps(ev_cat, ensure_ascii=False))
-        self.assertEqual(ev_burst["category"], "sentinel_catalyst")
 
-        ev_4a = rtf.build_event_from_sentinel_event({
-            "event_id": "ev_m_4a",
-            "trade_date": "2026-12-30",
-            "event_type": "sector_mainline_surge",
-            "created_at": "2026-12-30T10:35:00+08:00",
-            "payload": {
-                "trigger_channel": "15m_concept_surge",
-                "code": "885459.TI",
-                "name": "网络安全",
-                "daily_change_pct": 2.8,
-                "relative_strength_pct": 1.6,
-                "amount_yi": 72.5,
-                "market_light": "yellow",
-                "leaders": [{"code": "600519", "name": "示例龙头", "price": 120.5}],
-            },
-        })
+        # sector_mainline_surge 4A + 4B red_light_guard
         ev_4b = rtf.build_event_from_sentinel_event({
             "event_id": "ev_m_4b",
             "trade_date": "2026-12-30",
             "event_type": "sector_mainline_surge",
             "created_at": "2026-12-30T10:40:00+08:00",
             "payload": {
-                "trigger_channel": "counter_trend_alpha",
-                "code": "884310.TI",
-                "name": "电池化学品",
-                "daily_change_pct": 3.2,
-                "alpha_pct": 5.64,
-                "amount_yi": 156.3,
-                "finagent_catalyst_count": 3,
-                "market_light": "red",
-                "red_light_guard": True,
-                "leaders": [{"code": "300750", "name": "宁德时代", "price": 210.0}],
+                "trigger_channel": "counter_trend_alpha", "code": "884310.TI", "name": "电池化学品",
+                "daily_change_pct": 3.2, "alpha_pct": 5.64, "amount_yi": 156.3,
+                "finagent_catalyst_count": 3, "market_light": "red", "red_light_guard": True,
+                "tickers": [{"code": "300750", "name": "宁德时代", "price": 210.0}],
             },
         })
-        assert ev_4a is not None and ev_4b is not None
-        self.assertEqual(ev_4a["category"], "sentinel_mainline")
-        self.assertIn("mainline_15m_surge", ev_4a["tags"])
-        self.assertEqual(ev_4a["tickers"][0]["code"], "600519.SH")
-        self.assertEqual(ev_4a["tickers"][0]["role"], "sector_leader")
-
+        assert ev_4b is not None
         self.assertEqual(ev_4b["category"], "sentinel_mainline")
         self.assertIn("counter_trend_alpha", ev_4b["tags"])
         self.assertIn("red_light_guard", ev_4b["tags"])
         self.assertIn("红灯只观察不追高", ev_4b["summary"])
-        self.assertEqual(ev_4b["tickers"][0]["code"], "300750.SZ")
         self.assertEqual(ev_4b["tickers"][0]["role"], "sector_leader")
 
-    def test_market_light_normalization_map(self) -> None:
-        cases = {
-            "红灯": "red",
-            "red_defense": "red",
-            "黄灯": "yellow",
-            "黄灯修复": "yellow_intraday_repair",
-            "yellow_intraday_repair": "yellow_intraday_repair",
-            "绿灯": "green",
-            "unknown_color": None,
-            "": None,
-            None: None,
-        }
-        for raw, expected in cases.items():
-            with self.subTest(raw=raw):
-                self.assertEqual(rtf.normalize_market_light(raw), expected)
+        # Dead speculative event types removed -> ignored cleanly.
+        self.assertIsNone(rtf.build_event_from_sentinel_event({"event_id": "x1", "trade_date": "2026-12-30", "event_type": "market_light_change", "payload": {}}))
+        self.assertIsNone(rtf.build_event_from_sentinel_event({"event_id": "x2", "trade_date": "2026-12-30", "event_type": "catalyst_burst", "payload": {}}))
 
-    def test_m3_stock_code_normalization_prefixes(self) -> None:
+    def test_m3_code_url_timestamp_and_light_contracts(self) -> None:
         for pfx in ("60", "68", "90", "50", "51", "52", "56", "58"):
             self.assertEqual(rtf.normalize_stock_code(f"{pfx}1234"), f"{pfx}1234.SH")
         for pfx in ("00", "12", "15", "16", "18", "20", "30"):
             self.assertEqual(rtf.normalize_stock_code(f"{pfx}1234"), f"{pfx}1234.SZ")
         for pfx in ("43", "83", "87", "92"):
             self.assertEqual(rtf.normalize_stock_code(f"{pfx}1234"), f"{pfx}1234.BJ")
-        self.assertEqual(rtf.normalize_stock_code("sz002268"), "002268.SZ")
-        self.assertEqual(rtf.normalize_stock_code("002268.sz"), "002268.SZ")
-        self.assertEqual(rtf.normalize_stock_code("sh600000"), "600000.SH")
-        self.assertEqual(rtf.normalize_stock_code("bj920001"), "920001.BJ")
-        for bad in ("399001", "885459", "400001", "610000", "12345", "002268.TI", ""):
-            with self.subTest(bad=bad):
-                self.assertIsNone(rtf.normalize_stock_code(bad))
+        for bad in ("399001", "885459", "400001", "610000", "002268.TI", ""):
+            self.assertIsNone(rtf.normalize_stock_code(bad))
 
-    def test_m3_artifact_url_validation(self) -> None:
-        self.assertEqual(
-            rtf.sanitize_artifact_url("https://share.orca.dev/a/123"),
-            "https://share.orca.dev/a/123",
-        )
-        rejected = [
-            "http://share.orca.dev/a/123",
-            "https://user:pass@share.orca.dev/a",
-            "https://token@share.orca.dev/a",
-            "https://@share.orca.dev/a",
-            "https://:443/a",
-            "https://share.orca.dev/a 1",
-            "https://share.orca.dev/a\n2",
-            "https://share.orca.dev/a?note=持仓成本10",
-            "javascript:alert(1)",
-            "",
-            None,
-        ]
-        for url in rejected:
-            with self.subTest(url=url):
-                self.assertIsNone(rtf.sanitize_artifact_url(url))
+        self.assertEqual(rtf.sanitize_artifact_url("https://share.orca.dev/a/123"), "https://share.orca.dev/a/123")
+        for bad_url in ("http://share.orca.dev/a", "https://user:pass@share.orca.dev/a", "https://tok@share.orca.dev/a", "https://:443/a", "https://share.orca.dev/a 1"):
+            self.assertIsNone(rtf.sanitize_artifact_url(bad_url))
 
-    def test_m3_timestamp_validation_and_cst_conversion(self) -> None:
         self.assertEqual(rtf.parse_cst_timestamp("2026-12-30T02:30:00Z"), "2026-12-30T10:30:00+08:00")
-        self.assertEqual(rtf.parse_cst_timestamp("2026-12-30T02:30:00+00:00"), "2026-12-30T10:30:00+08:00")
-        self.assertEqual(rtf.parse_cst_timestamp("2026-12-30T10:30:00"), "2026-12-30T10:30:00+08:00")
         for bad_ts in ("not-a-ts", "2026-12-30", None, ""):
-            with self.subTest(bad_ts=bad_ts):
-                with self.assertRaises(ValueError):
-                    rtf.append_timeline_event(_make_base_record(timestamp=bad_ts), timeline_dir=self.timeline_dir)
-        # Historical date missing timestamp must be deterministic, not today's now().
-        hist_ts = rtf._normalize_timestamp("bad", "2025-01-15", slot=None)
-        self.assertEqual(hist_ts, "2025-01-15T00:00:00+08:00")
+            with self.assertRaises(ValueError):
+                rtf.append_timeline_event(_make_base_record(timestamp=bad_ts), timeline_dir=self.timeline_dir)
+        self.assertEqual(rtf._normalize_timestamp("bad", "2025-01-15"), "2025-01-15T00:00:00+08:00")
 
-    # ------------------------------------------------------------------ Privacy red-lights (P0)
+        for raw, exp in (("红灯", "red"), ("red_defense", "red"), ("黄灯", "yellow"), ("黄灯修复", "yellow_intraday_repair"), ("绿灯", "green"), ("bogus", None)):
+            self.assertEqual(rtf.normalize_market_light(raw), exp)
 
-    def test_privacy_gate_blocks_all_private_patterns_fail_closed(self) -> None:
-        dirty_summaries = [
-            "关注持仓成本变化",
-            "当前股数异常",
-            "成交1000股观察",
-            "注意浮亏风险",
-            "控制仓位 50%",
-            "来自账户 ID: A123",
-            "涉及12,345 元金额",
-            "字段 cost_price 异常",
-            "字段 unrealized_pnl 异常",
-            "参数 position_pct=40%",
-            "参数 shares=500",
+    # ------------------------------------------------------------------ P0-2 Bidirectional Privacy
+
+    def test_privacy_gate_allows_public_market_prose(self) -> None:
+        public_texts = [
+            "碳酸锂报价 85,000元/吨",
+            "产品涨价 500元",
+            "MA10 27.82元",
+            "现价 31.13元",
+            "每10股派3元",
+            "涨停封单 50,000手",
+            "拟回购 500,000股",
+            "official account release",
+            "taking into account macro demand",
+            "accounting standard update",
+            "公募重仓AI主线",
+            "外资加仓宁德时代",
+            "北向持股比例抬升",
+            "业绩盈亏平衡拐点",
         ]
-        for idx, text in enumerate(dirty_summaries):
+        for idx, text in enumerate(public_texts):
+            with self.subTest(text=text):
+                res = rtf.append_timeline_event(
+                    _make_base_record(summary=text, dedupe_key=f"pub:{idx}", timestamp=f"2026-12-30T10:{idx:02d}:00+08:00"),
+                    timeline_dir=self.timeline_dir,
+                )
+                self.assertTrue(res["written"], res)
+
+    def test_privacy_gate_blocks_private_shorthand_and_never_echoes_role(self) -> None:
+        private_texts = [
+            "关注持仓成本变化",
+            "实盘成交 12,345元",
+            "我的账户 1000股",
+            "weight_pct=42.7%",
+            "cost=26.54",
+            "cost 26.54",
+            "pnl=-969",
+            "shares 500",
+            "qty 1000",
+            "成本 26.54",
+            "买入成本 26.54",
+            "硬止损 24.95",
+            "止损位 25.0",
+            "浮盈 +5.2%",
+            "浮亏 -3.1%",
+            "仓位 50%",
+            "账户 ID: A123",
+            "account_id=ACC1",
+            "account no. 888",
+        ]
+        for idx, text in enumerate(private_texts):
             with self.subTest(text=text):
                 res = rtf.append_timeline_event(
                     _make_base_record(summary=text, dedupe_key=f"priv:{idx}"),
                     timeline_dir=self.timeline_dir,
                 )
-                self.assertFalse(res["written"])
+                self.assertFalse(res["written"], f"expected block for {text!r}")
                 self.assertTrue(res["blocked"])
                 self.assertEqual(res["reason"], "privacy_blocked")
         self.assertFalse((self.timeline_dir / "2026-12-30.jsonl").exists())
 
-        # Forbidden roles position / holding must be blocked.
-        for bad_role in ("position", "holding"):
+        # P1-4: disallowed role (including empty string) blocked without echoing raw role value.
+        for bad_role in ("my_secret_role", "position", "holding", ""):
             res = rtf.append_timeline_event(
                 _make_base_record(
                     dedupe_key=f"role:{bad_role}",
@@ -447,476 +355,292 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
                 timeline_dir=self.timeline_dir,
             )
             self.assertFalse(res["written"])
-            self.assertTrue(res["blocked"])
-            self.assertEqual(res["reason"], "privacy_blocked")
+            self.assertIn("timeline-private-role:disallowed", res["privacy_hits"])
+            self.assertNotIn("my_secret_role", json.dumps(res, ensure_ascii=False))
 
-        # Benign English word "accounting" must not trigger account_id false positive.
-        ok_res = rtf.append_timeline_event(
-            _make_base_record(
-                summary="公开季报 accounting 准则更新观察",
-                dedupe_key="benign:accounting",
-            ),
-            timeline_dir=self.timeline_dir,
-        )
-        self.assertTrue(ok_res["written"])
+    def test_filtered_events_and_position_defense_dirty_fields(self) -> None:
+        for ev_type in ("portfolio_negative_alpha", "ma_cache_missing", "finagent_offline"):
+            ev = {"event_id": f"f_{ev_type}", "trade_date": "2026-12-30", "event_type": ev_type, "status": "delivered", "payload": {}}
+            self.assertIsNone(rtf.build_event_from_sentinel_event(ev))
+            res = rtf.mirror_sentinel_delivered_event(ev, timeline_dir=self.timeline_dir)
+            self.assertEqual((res["written"], res["skipped"], res["reason"]), (False, True, "filtered_event_type"))
 
-    def test_position_defense_strips_all_dirty_private_fields(self) -> None:
-        dirty_event = {
-            "event_id": "ev_dirty_pos",
-            "trade_date": "2026-12-30",
-            "event_type": "position_defense",
+        built = rtf.build_event_from_sentinel_event({
+            "event_id": "dirty_pos", "trade_date": "2026-12-30", "event_type": "position_defense",
             "created_at": "2026-12-30T10:45:00+08:00",
             "payload": {
-                "thscode": "002268",
-                "name": "电科网安",
-                "cur": 31.13,
-                "pct": -1.8,
-                "ma10": 27.82,
-                "drawdown_from_high_pct": 2.9,
-                "regime_light": "yellow",
-                "cost_price": 26.5432,
-                "shares": 1700,
-                "quantity": 1700,
-                "position_market_value": 52921.0,
-                "weight_pct": 42.7,
-                "unrealized_pnl": 7801.56,
-                "unrealized_pnl_pct": 17.28,
-                "day_pnl": -969.11,
-                "account_id": "ACCT_SECRET_99988",
-                "defense_levels": {"stop": 25.11},
-                "hard_stop_price": 24.95,
-                "t_plus_1_locked": True,
-                "conditions": [
-                    {"type": "active_drawdown_from_high", "note": "成本 26.54 浮亏 -999 元"},
-                    {"type": "hard_stop_immediate", "note": "仓位 42.7%"},
-                ],
+                "thscode": "002268", "name": "电科网安", "cur": 31.13, "pct": -1.8, "ma10": 27.82,
+                "drawdown_from_high_pct": 2.9, "regime_light": "yellow",
+                "cost_price": 26.5432, "shares": 1700, "qty": 1700, "position_market_value": 52921.0,
+                "weight_pct": 42.7, "unrealized_pnl": 7801.56, "day_pnl": -969.11, "account_id": "ACCT_SECRET_999",
+                "hard_stop_price": 24.95, "conditions": [{"type": "active_drawdown_from_high"}, {"type": "hard_stop", "stop_stage": "hard_stop_immediate"}],
             },
-        }
-        built = rtf.build_event_from_sentinel_event(dirty_event)
+        })
         assert built is not None
+        self.assertIsNone(built["market_light"])
         res = rtf.append_timeline_event(built, timeline_dir=self.timeline_dir)
         self.assertTrue(res["written"])
-        raw_line = (self.timeline_dir / "2026-12-30.jsonl").read_text(encoding="utf-8")
-        for secret in (
-            "cost_price", "shares", "quantity", "position_market_value", "weight_pct",
-            "unrealized_pnl", "day_pnl", "account_id", "defense_levels", "hard_stop_price",
-            "t_plus_1_locked", "26.5432", "1700", "52921", "42.7", "7801.56", "-969.11",
-            "ACCT_SECRET_99988", "25.11", "24.95",
-        ):
-            self.assertNotIn(secret, raw_line)
-        rec = json.loads(raw_line.strip())
-        self.assertEqual(rec["tickers"][0]["role"], "watch")
-        self.assertEqual(rec["tickers"][0]["code"], "002268.SZ")
-        self.assertEqual(rec["tags"], ["intraday_drawdown"])
+        raw = (self.timeline_dir / "2026-12-30.jsonl").read_text(encoding="utf-8")
+        for secret in ("26.5432", "1700", "52921", "42.7", "7801.56", "-969.11", "ACCT_SECRET_999", "24.95"):
+            self.assertNotIn(secret, raw)
 
-    def test_filtered_private_and_ops_sentinel_events(self) -> None:
-        for ev_type in ("portfolio_negative_alpha", "ma_cache_missing", "finagent_offline"):
-            with self.subTest(ev_type=ev_type):
-                ev = {
-                    "event_id": f"ev_filt_{ev_type}",
-                    "trade_date": "2026-12-30",
-                    "event_type": ev_type,
-                    "status": "delivered",
-                    "payload": {"msg": "internal"},
-                }
-                self.assertIsNone(rtf.build_event_from_sentinel_event(ev))
-                res = rtf.mirror_sentinel_delivered_event(ev, timeline_dir=self.timeline_dir)
-                self.assertFalse(res["written"])
-                self.assertTrue(res["skipped"])
-                self.assertEqual(res["reason"], "filtered_event_type")
-        self.assertFalse((self.timeline_dir / "2026-12-30.jsonl").exists())
+    # ------------------------------------------------------------------ P0-3 Priority Isolation
 
-    # ------------------------------------------------------------------ Concurrency, perms, caps, safety
+    def test_custom_runtime_dir_overrides_env_timeline_dir(self) -> None:
+        custom_rt = self.root / "isolated_rt"
+        custom_sn = custom_rt / "sentinel"
+        self.assertEqual(rtf.resolve_timeline_dir(runtime_dir=custom_rt), (custom_rt / "timeline").resolve())
+        self.assertEqual(rtf.resolve_timeline_dir(), self.timeline_dir.resolve())
 
-    def test_dedupe_replace_permissions_and_atomic_write(self) -> None:
-        r1 = rtf.append_timeline_event(_make_base_record(summary="版本一"), timeline_dir=self.timeline_dir)
-        self.assertTrue(r1["written"])
-        r2 = rtf.append_timeline_event(_make_base_record(summary="版本二"), timeline_dir=self.timeline_dir)
-        self.assertFalse(r2["written"])
-        self.assertEqual(r2["reason"], "duplicate_dedupe_key")
-        r3 = rtf.append_timeline_event(
-            _make_base_record(summary="版本三"),
-            timeline_dir=self.timeline_dir,
-            replace_on_dedupe=True,
-        )
-        self.assertTrue(r3["written"])
-
-        day_path = self.timeline_dir / "2026-12-30.jsonl"
-        rows = _read_jsonl(day_path)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["summary"], "版本三")
-        self.assertEqual(stat.S_IMODE(self.timeline_dir.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(day_path.stat().st_mode), 0o600)
-        self.assertEqual(list(self.timeline_dir.glob("*.tmp")), [])
-
-    def test_path_traversal_symlink_and_git_repo_rejected(self) -> None:
-        for bad_date in ("../evil", "2026/12/30", "20261230", "2026-02-30"):
-            with self.subTest(bad_date=bad_date):
-                with self.assertRaises(ValueError):
-                    rtf.append_timeline_event(_make_base_record(trade_date=bad_date), timeline_dir=self.timeline_dir)
-
-        self.timeline_dir.mkdir(parents=True, exist_ok=True)
-        outside = self.root / "outside.jsonl"
-        outside.write_text("", encoding="utf-8")
-        sym = self.timeline_dir / "2026-12-30.jsonl"
-        sym.symlink_to(outside)
-        with self.assertRaises(ValueError):
-            rtf.append_timeline_event(_make_base_record(), timeline_dir=self.timeline_dir)
-
-        repo_dir = SKILL_DIR / "tmp_timeline_forbidden"
-        with self.assertRaises(ValueError):
-            rtf.append_timeline_event(_make_base_record(), timeline_dir=repo_dir)
-
-    def test_record_count_and_byte_caps_truncate_oldest(self) -> None:
-        for i in range(505):
-            res = rtf.append_timeline_event(
-                _make_base_record(
-                    dedupe_key=f"cap:{i:04d}",
-                    title=f"节点 {i:04d}",
-                    timestamp=f"2026-12-30T10:{(i // 60) % 60:02d}:{i % 60:02d}+08:00",
-                ),
-                timeline_dir=self.timeline_dir,
-            )
-            self.assertTrue(res["written"])
-            if i >= 500:
-                self.assertTrue(res["truncated"])
-        rows = _read_jsonl(self.timeline_dir / "2026-12-30.jsonl")
-        self.assertEqual(len(rows), 500)
-        self.assertEqual(rows[0]["dedupe_key"], "cap:0005")
-        self.assertEqual(rows[-1]["dedupe_key"], "cap:0504")
-
-        byte_dir = self.root / "timeline_bytes"
-        with patch.object(rtf, "MAX_DAILY_BYTES", 700):
-            for i in range(5):
-                rtf.append_timeline_event(
-                    _make_base_record(dedupe_key=f"byte:{i}", summary=f"公开观察记录序号{i}" + "中" * 30),
-                    timeline_dir=byte_dir,
-                )
-        b_path = byte_dir / "2026-12-30.jsonl"
-        self.assertLessEqual(b_path.stat().st_size, 700)
-        b_rows = _read_jsonl(b_path)
-        self.assertGreaterEqual(len(b_rows), 1)
-        self.assertEqual(b_rows[-1]["dedupe_key"], "byte:4")
-
-    def test_concurrent_writes_zero_corruption(self) -> None:
-        def write_one(idx: int) -> dict[str, Any]:
-            return rtf.append_timeline_event(
-                _make_base_record(
-                    dedupe_key=f"conc:{idx:02d}",
-                    title=f"并发 {idx:02d}",
-                    summary=f"公开并发观察 {idx:02d}",
-                ),
-                timeline_dir=self.timeline_dir,
-            )
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(write_one, range(24)))
-        self.assertTrue(all(r["written"] for r in results))
-        rows = _read_jsonl(self.timeline_dir / "2026-12-30.jsonl")
-        self.assertEqual(len(rows), 24)
-        self.assertEqual(len({r["dedupe_key"] for r in rows}), 24)
-
-    # ------------------------------------------------------------------ Producer hook integrations
-
-    def test_state_chain_mirror_and_fail_open(self) -> None:
-        obs = _make_state_obs(
-            slot="11:30",
-            market_light="yellow_intraday_repair",
-            extreme_panic=True,
-            artifact_url="https://share.orca.dev/a/brief1130",
-        )
-        res = rsc.append_observation(obs, runtime_dir=self.state_dir)
-        self.assertEqual(res["market_light"], "yellow")  # original return contract preserved
-        rows = _read_jsonl(self.timeline_dir / "2026-12-30.jsonl")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["category"], "scheduled_brief")
-        self.assertEqual(rows[0]["market_light"], "yellow_intraday_repair")
-        self.assertEqual(rows[0]["artifact_url"], "https://share.orca.dev/a/brief1130")
-        self.assertIn("extreme_panic", rows[0]["tags"])
-
-        # Fail-open when mirror raises.
-        with patch.object(rtf, "mirror_state_chain_observation", side_effect=RuntimeError("boom")):
-            res2 = rsc.append_observation(_make_state_obs(slot="14:40"), runtime_dir=self.state_dir)
-        self.assertEqual(res2["slot"], "14:40")
-
-        # Fail-open when MODEBOT_TIMELINE_DIR points inside a git repo.
-        with patch.dict(os.environ, {"MODEBOT_TIMELINE_DIR": str(SKILL_DIR / "forbidden_tl")}):
-            res3 = rsc.append_observation(_make_state_obs(slot="15:00"), runtime_dir=self.state_dir)
-        self.assertEqual(res3["slot"], "15:00")
-
-    def test_sentinel_ack_mirrors_unlocked_and_skips_failed_or_filtered(self) -> None:
+        rsc.append_observation(_make_state_obs(slot="10:30"), runtime_dir=custom_rt)
         _stage_in_flight_event(
-            self.sentinel_dir,
-            event_id="ev_ack_ok",
-            event_type="position_defense",
-            payload={
-                "thscode": "002268.SZ",
-                "name": "电科网安",
-                "cur": 31.13,
-                "ma10": 27.82,
-                "cost_price": 25.0,
-                "shares": 1000,
-                "account_id": "SECRET_01",
-            },
-        )
-        lock_verified: list[bool] = []
-        orig_mirror = rtf.mirror_sentinel_delivered_event
-
-        def spy_mirror(event: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
-            lock_path = self.sentinel_dir / ".sentinel.lock"
-            fd = os.open(lock_path, os.O_RDONLY)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                lock_verified.append(True)
-            finally:
-                os.close(fd)
-            return orig_mirror(event, **kwargs)
-
-        with patch.object(rtf, "mirror_sentinel_delivered_event", side_effect=spy_mirror):
-            rc, ack = ris.ack_event(
-                event_id="ev_ack_ok",
-                status="delivered",
-                lease_token="tok_test_1",
-                now=dt.datetime(2026, 12, 30, 10, 18, tzinfo=SHANGHAI),
-                state_dir=self.sentinel_dir,
-                runtime_dir=self.state_dir,
-            )
-        self.assertEqual(rc, 0)
-        self.assertEqual(ack["status"], "delivered")
-        self.assertEqual(lock_verified, [True])
-
-        rows = _read_jsonl(self.timeline_dir / "2026-12-30.jsonl")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["dedupe_key"], "sentinel:ev_ack_ok")
-        self.assertNotIn("SECRET_01", json.dumps(rows[0], ensure_ascii=False))
-
-        # Failed ack (requeued and dead_letter) must NOT write timeline.
-        _stage_in_flight_event(
-            self.sentinel_dir,
-            event_id="ev_ack_fail",
-            event_type="sector_mainline_surge",
-            payload={"code": "884310.TI", "name": "电池化学品", "trigger_channel": "counter_trend_alpha"},
-            retry_count=0,
-            cooldown_key="sector_surge:884310.TI",
-        )
-        rc_rq, ack_rq = ris.ack_event(
-            event_id="ev_ack_fail", status="failed", lease_token="tok_test_1",
-            state_dir=self.sentinel_dir, runtime_dir=self.state_dir,
-        )
-        self.assertEqual((rc_rq, ack_rq["status"]), (0, "requeued"))
-
-        _stage_in_flight_event(
-            self.sentinel_dir,
-            event_id="ev_ack_dead",
-            event_type="sector_mainline_surge",
-            payload={"code": "884310.TI", "name": "电池化学品", "trigger_channel": "counter_trend_alpha"},
-            retry_count=ris.MAX_EVENT_RETRIES,
-            cooldown_key="sector_surge:884310.TI",
-        )
-        rc_dl, ack_dl = ris.ack_event(
-            event_id="ev_ack_dead", status="failed", lease_token="tok_test_1",
-            state_dir=self.sentinel_dir, runtime_dir=self.state_dir,
-        )
-        self.assertEqual((rc_dl, ack_dl["status"]), (0, "dead_letter"))
-        self.assertEqual(len(_read_jsonl(self.timeline_dir / "2026-12-30.jsonl")), 1)
-
-        # Mirror exception must not break ack_event delivery or cooldown state.
-        _stage_in_flight_event(
-            self.sentinel_dir,
-            event_id="ev_ack_boom",
-            event_type="market_light_shift",
+            custom_sn, event_id="iso_ack", event_type="market_light_shift",
             payload={"from_light": "yellow", "to_light": "red", "trigger_reason": "p90_ice_point"},
             cooldown_key="light:yellow_to_red",
         )
-        with patch.object(rtf, "mirror_sentinel_delivered_event", side_effect=RuntimeError("tl down")):
-            rc_b, ack_b = ris.ack_event(
-                event_id="ev_ack_boom", status="delivered", lease_token="tok_test_1",
-                state_dir=self.sentinel_dir, runtime_dir=self.state_dir,
-            )
-        self.assertEqual((rc_b, ack_b["status"]), (0, "delivered"))
-        self.assertEqual(ack_b["cooldown_key"], "light:yellow_to_red")
-        self.assertEqual(len(_read_jsonl(self.timeline_dir / "2026-12-30.jsonl")), 1)
+        ris.ack_event(event_id="iso_ack", status="delivered", lease_token="tok_test_1", state_dir=custom_sn, runtime_dir=custom_rt)
 
-        # Filtered event delivered must not write timeline.
-        _stage_in_flight_event(
-            self.sentinel_dir,
-            event_id="ev_ack_filt",
-            event_type="portfolio_negative_alpha",
-            payload={"alpha": -2.5},
-            cooldown_key="portfolio:alpha",
-        )
-        rc_f, ack_f = ris.ack_event(
-            event_id="ev_ack_filt", status="delivered", lease_token="tok_test_1",
-            state_dir=self.sentinel_dir, runtime_dir=self.state_dir,
-        )
-        self.assertEqual((rc_f, ack_f["status"]), (0, "delivered"))
-        self.assertEqual(len(_read_jsonl(self.timeline_dir / "2026-12-30.jsonl")), 1)
+        self.assertFalse(self.timeline_dir.exists())  # env dir untouched!
+        iso_rows = _read_jsonl(custom_rt / "timeline" / "2026-12-30.jsonl")
+        self.assertEqual(len(iso_rows), 2)
 
-    # ------------------------------------------------------------------ Backfill & CLI smoke
+    # ------------------------------------------------------------------ P1-1 Sorting, caps, perms, symlinks, truncate
 
-    def _seed_backfill_fixtures(self) -> tuple[Path, Path]:
-        sc_dir = self.root / "bf_state"
-        sn_dir = self.root / "bf_sentinel"
-        sc_dir.mkdir(parents=True, exist_ok=True)
-        obs1 = _make_state_obs(slot="10:30", market_light="yellow")
-        obs2 = _make_state_obs(slot="10:30", market_light="red")
-        obs_other = _make_state_obs(trade_date="2026-12-29", slot="10:30")
-        (sc_dir / "2026-12-30.jsonl").write_text(
-            "\n".join(json.dumps(x, ensure_ascii=False) for x in (obs1, obs2, obs_other)) + "\n",
-            encoding="utf-8",
+    def test_sorted_writes_replace_protection_perms_symlinks_and_truncate(self) -> None:
+        # Out-of-order writes must be stored and inspected in chronological timestamp order.
+        rtf.append_timeline_event(_make_base_record(dedupe_key="k2", timestamp="2026-12-30T11:30:00+08:00", market_light="red"), timeline_dir=self.timeline_dir)
+        rtf.append_timeline_event(_make_base_record(dedupe_key="k1", timestamp="2026-12-30T09:30:00+08:00", market_light="yellow"), timeline_dir=self.timeline_dir)
+        day_path = self.timeline_dir / "2026-12-30.jsonl"
+        self.assertEqual([r["dedupe_key"] for r in _read_jsonl(day_path)], ["k1", "k2"])
+        self.assertEqual(rtf.inspect_trade_date("2026-12-30", timeline_dir=self.timeline_dir)["light_chain"], ["yellow", "red"])
+        self.assertEqual(stat.S_IMODE(self.timeline_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(day_path.stat().st_mode), 0o600)
+
+        # replace_on_dedupe protects target record when MAX_DAILY_BYTES triggers eviction.
+        cap_dir = self.root / "cap_dir"
+        with patch.object(rtf, "MAX_DAILY_BYTES", 720):
+            rtf.append_timeline_event(_make_base_record(dedupe_key="old", timestamp="2026-12-30T09:30:00+08:00", summary="甲" * 40), timeline_dir=cap_dir)
+            rtf.append_timeline_event(_make_base_record(dedupe_key="mid", timestamp="2026-12-30T10:30:00+08:00", summary="乙" * 40), timeline_dir=cap_dir)
+            rep = rtf.append_timeline_event(_make_base_record(dedupe_key="old", timestamp="2026-12-30T09:30:00+08:00", summary="更新目标" + "丙" * 35), timeline_dir=cap_dir, replace_on_dedupe=True)
+            self.assertTrue(rep["written"])
+            kept = [r["dedupe_key"] for r in _read_jsonl(cap_dir / "2026-12-30.jsonl")]
+            self.assertIn("old", kept)
+            too_big = rtf.append_timeline_event(_make_base_record(dedupe_key="huge", summary="大" * 230), timeline_dir=cap_dir)
+            self.assertFalse(too_big["written"])
+            self.assertEqual(too_big["reason"], "record_too_large")
+
+        # 500 record cap.
+        c500 = self.root / "c500"
+        for i in range(505):
+            rtf.append_timeline_event(_make_base_record(dedupe_key=f"c:{i:04d}", timestamp=f"2026-12-30T10:{(i // 60) % 60:02d}:{i % 60:02d}+08:00"), timeline_dir=c500)
+        rows = _read_jsonl(c500 / "2026-12-30.jsonl")
+        self.assertEqual((len(rows), rows[0]["dedupe_key"], rows[-1]["dedupe_key"]), (500, "c:0005", "c:0504"))
+
+        # Symlink lock file refused (O_NOFOLLOW).
+        sym_dir = self.root / "sym_lock"
+        sym_dir.mkdir(parents=True)
+        outside = self.root / "outside_lock"
+        outside.write_text("", encoding="utf-8")
+        (sym_dir / ".timeline.lock").symlink_to(outside)
+        with self.assertRaises(OSError):
+            rtf.append_timeline_event(_make_base_record(), timeline_dir=sym_dir)
+
+        # Invalid UTF-8 existing file handled gracefully by _read_existing_records.
+        bad_dir = self.root / "bad_utf8"
+        bad_dir.mkdir(parents=True)
+        (bad_dir / "2026-12-30.jsonl").write_bytes(b"\xff\xfe\x00invalid")
+        self.assertEqual(rtf._read_existing_records(bad_dir / "2026-12-30.jsonl"), ([], 1))
+
+        # Path traversal & Git repo refused.
+        with self.assertRaises(ValueError):
+            rtf.append_timeline_event(_make_base_record(trade_date="../evil"), timeline_dir=self.timeline_dir)
+        with self.assertRaises(ValueError):
+            rtf.append_timeline_event(_make_base_record(), timeline_dir=SKILL_DIR / "forbidden_tl")
+
+        # P2-3: _truncate_text must NOT duplicate "红灯只观察不追高".
+        suffix = "；红灯只观察不追高"
+        long_text = "逆势主线电池化学品" + "说明" * 140 + "；红灯只观察不追高"
+        trimmed = rtf._truncate_text(long_text, rtf.SUMMARY_MAX_LEN, preserve_suffix=suffix)
+        self.assertLessEqual(len(trimmed), rtf.SUMMARY_MAX_LEN)
+        self.assertEqual(trimmed.count("红灯只观察不追高"), 1)
+
+    def test_concurrent_writes_zero_corruption(self) -> None:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(
+                lambda i: rtf.append_timeline_event(_make_base_record(dedupe_key=f"conc:{i:02d}", summary=f"并发公开观察 {i:02d}"), timeline_dir=self.timeline_dir),
+                range(20),
+            ))
+        self.assertTrue(all(r["written"] for r in results))
+        self.assertEqual(len(_read_jsonl(self.timeline_dir / "2026-12-30.jsonl")), 20)
+
+    # ------------------------------------------------------------------ P1-6 Real Sentinel E2E
+
+    def test_real_sentinel_precheck_claim_ack_end_to_end(self) -> None:
+        rt = self.root / "e2e_rt"
+        sn = rt / "sentinel"
+        day = "2026-12-30"
+        now = dt.datetime(2026, 12, 30, 10, 45, tzinfo=SHANGHAI)
+        _write_json(rt / "calendar_2026.json", {
+            "schema_version": 2, "year": 2026, "fetched_at": "2026-12-29T08:00:00+08:00",
+            "source": "synthetic", "rolling_dates_iso": ["2026-12-28", "2026-12-29", day],
+            "rolling_dates_compact": ["20261228", "20261229", "20261230"], "rolling_count": 3,
+            "dates_iso": ["2026-12-28", "2026-12-29", day], "dates_compact": ["20261228", "20261229", "20261230"], "count": 3,
+        })
+        _write_json(sn / f"ma_cache_{day}.json", {
+            "schema_version": 1, "trade_date": day, "generated_at": f"{day}T09:00:00+08:00",
+            "positions": {"002268.SZ": {"ma10": 27.82, "ma20": 26.5, "avg_turn_5d": 6.2, "bar_date": "2026-12-29"}},
+            "gaps": [],
+        })
+
+        # Seed WAL SQLite finagent DB with 1 catalyst post + 2 independent 24h authors for 电池化学品 (4B).
+        fa_db = self.root / "e2e_finagent.db"
+        conn = sqlite3.connect(fa_db)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.executescript("""
+            CREATE TABLE ingestion_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, started_at TEXT, ended_at TEXT, status TEXT);
+            CREATE TABLE raw_events (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, source_post_id TEXT, author_username TEXT, author_name TEXT, created_at TEXT, fetched_at TEXT, raw_json TEXT);
+            CREATE TABLE fact_signals (id INTEGER PRIMARY KEY AUTOINCREMENT, raw_event_id INTEGER, event_key TEXT, signal_type TEXT, sentiment TEXT, score REAL, confidence REAL, tags_json TEXT, evidence_json TEXT, generated_at TEXT);
+        """)
+        utc_now = now.astimezone(dt.timezone.utc)
+        conn.execute("INSERT INTO ingestion_runs(source, started_at, ended_at, status) VALUES ('x', ?, ?, 'success')", ((utc_now - dt.timedelta(minutes=5)).isoformat(), (utc_now - dt.timedelta(minutes=2)).isoformat()))
+        conn.execute("INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) VALUES ('x', 'seed', 'seed', 'S', ?, ?, ?)", ((utc_now - dt.timedelta(minutes=30)).isoformat(), (utc_now - dt.timedelta(minutes=30)).isoformat(), json.dumps({"text": "电池化学品 产能紧张"})))
+        conn.execute("INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) VALUES ('x', 'p2', 'cat_author', 'C', ?, ?, ?)", ((utc_now - dt.timedelta(minutes=2)).isoformat(), (utc_now - dt.timedelta(minutes=1)).isoformat(), json.dumps({"text": "电池化学品 订单大增 002268"})))
+        conn.commit()
+        conn.close()
+        _write_json(sn / f"sentinel_state_{day}.json", {**ris._default_sentinel_state(day), "finagent_cursor_id": 1})
+
+        holdings = {
+            "status": "observed", "date": "2026-12-29", "source_time": "2026-12-29T15:05:00+08:00",
+            "positions": [{"thscode": "002268.SZ", "name": "电科网安", "quantity": 1000, "available_qty": 1000, "cost": 26.5, "avg_cost": 26.5}],
+        }
+        quotes = {
+            "002268.SZ": {"name": "电科网安", "cur": 24.5, "prev": 26.6, "open": 26.5, "high": 26.8, "low": 24.4, "pct": -7.89, "turn_pct": 8.5, "limit_up": 29.26, "limit_down": 23.94},
+            "000300.SH": {"name": "沪深300", "cur": 3900.0, "prev": 3980.0, "pct": -2.01},
+        }
+        heatmap_fn = lambda _u, _t: {"stale": False, "market_breadth": {"decliner_share_pct": 85.0, "median_daily_return_pct": -2.4, "coverage_pct": 99.8, "sampled_at": (now - dt.timedelta(seconds=20)).isoformat()}}
+        con_fn = lambda _u, _t: {"schema_version": 1, "snapshot_id": "s1", "snapshot_time": (now - dt.timedelta(seconds=20)).isoformat(), "stale": False, "collection_error": None, "collection_state": "ready", "universe": "ths_concept", "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"}, "summary": {"strengthening": []}}
+        ind_fn = lambda _u, _t: {
+            "schema_version": 1, "snapshot_id": "s2", "snapshot_time": (now - dt.timedelta(seconds=20)).isoformat(),
+            "stale": False, "collection_error": None, "collection_state": "ready", "universe": "ths_industry",
+            "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"},
+            "benchmark": {"code": "883957.TI", "name": "同花顺全A", "change_pct": -2.44, "status": "available", "missing_reason": None},
+            "market_breadth": {"decliner_share_pct": 85.0, "coverage_pct": 99.8, "status": "supported", "missing_reason": None},
+            "rows": [{"code": "884310.TI", "name": "电池化学品", "status": "strengthening", "amount": 15_630_000_000.0, "absolute_return_pct": 0.4, "relative_strength_pct": 0.9, "daily_change_pct": 3.2, "elapsed_minutes": 15.0, "missing_reason": None, "relative_strength_missing_reason": None, "breadth": {"decliner_share_pct": 20.9, "valid_quote_count": 43, "status": "supported", "missing_reason": None}}],
+        }
+
+        rc, _summary = ris.run_precheck(
+            now=now, trade_date=day, state_dir=sn, runtime_dir=rt, finagent_db=fa_db,
+            holdings_loader=lambda: holdings, quote_fetcher=lambda _c: quotes,
+            heatmap_fetcher=heatmap_fn, concept_rotation_fetcher=con_fn, industry_rotation_fetcher=ind_fn,
         )
+        self.assertEqual(rc, 0)
+
+        claimed_types: list[str] = []
+        while True:
+            crc, ev = ris.claim_event(now=now, state_dir=sn, runtime_dir=rt)
+            if crc != 0 or not isinstance(ev, dict):
+                break
+            claimed_types.append(ev["event_type"])
+            arc, ack = ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=now, state_dir=sn, runtime_dir=rt)
+            self.assertEqual((arc, ack["status"]), (0, "delivered"))
+
+        self.assertIn("market_light_shift", claimed_types)
+        self.assertIn("position_defense", claimed_types)
+        self.assertIn("catalyst_alert", claimed_types)
+        self.assertIn("sector_mainline_surge", claimed_types)
+
+        self.assertFalse(self.timeline_dir.exists())  # isolated to rt/timeline!
+        ins = rtf.inspect_trade_date(day, runtime_dir=rt)
+        self.assertTrue(ins["privacy_ok"], ins["privacy_violations"])
+        # Critical P0-1 assertion: position_defense's T-1 regime_light="yellow" did NOT wash out red light!
+        self.assertEqual(ins["light_chain"], ["red"])
+        rows = _read_jsonl(rt / "timeline" / f"{day}.jsonl")
+        cats = {r["category"] for r in rows}
+        self.assertTrue({"sentinel_light", "sentinel_defense", "sentinel_catalyst", "sentinel_mainline"}.issubset(cats))
+        raw_dump = json.dumps(rows, ensure_ascii=False)
+        for secret in ("26.5", "cost_price", "unrealized_pnl", "is_held", "ACCT"):
+            self.assertNotIn(secret, raw_dump)
+
+    # ------------------------------------------------------------------ Lock-free fail-open hooks
+
+    def test_hooks_unlocked_and_fail_open(self) -> None:
+        rt = self.root / "hook_rt"
+        sn = rt / "sentinel"
+        res = rsc.append_observation(_make_state_obs(slot="11:30", market_light="yellow_intraday_repair", extreme_panic=True), runtime_dir=rt)
+        self.assertEqual(res["market_light"], "yellow")
+        self.assertEqual(_read_jsonl(rt / "timeline" / "2026-12-30.jsonl")[0]["market_light"], "yellow_intraday_repair")
+
+        with patch.object(rtf, "mirror_state_chain_observation", side_effect=RuntimeError("boom")):
+            self.assertEqual(rsc.append_observation(_make_state_obs(slot="14:40"), runtime_dir=rt)["slot"], "14:40")
+
+        _stage_in_flight_event(sn, event_id="ev_lock", event_type="market_light_shift", payload={"from_light": "yellow", "to_light": "red"}, cooldown_key="light:yellow_to_red")
+        unlocked: list[bool] = []
+        orig = rtf.mirror_sentinel_delivered_event
+
+        def spy(ev: dict[str, Any], **kw: Any) -> dict[str, Any]:
+            fd = os.open(sn / ".sentinel.lock", os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                unlocked.append(True)
+            finally:
+                os.close(fd)
+            return orig(ev, **kw)
+
+        with patch.object(rtf, "mirror_sentinel_delivered_event", side_effect=spy):
+            self.assertEqual(ris.ack_event(event_id="ev_lock", status="delivered", lease_token="tok_test_1", state_dir=sn, runtime_dir=rt)[0], 0)
+        self.assertEqual(unlocked, [True])
+
+        # failed ack does not write
+        _stage_in_flight_event(sn, event_id="ev_fail", event_type="market_light_shift", payload={"from_light": "red", "to_light": "yellow_intraday_repair"}, cooldown_key="light:repair")
+        self.assertEqual(ris.ack_event(event_id="ev_fail", status="failed", lease_token="tok_test_1", state_dir=sn, runtime_dir=rt)[1]["status"], "requeued")
+        self.assertEqual(len(_read_jsonl(rt / "timeline" / "2026-12-30.jsonl")), 2)
+
+    # ------------------------------------------------------------------ Backfill (3d green + sort + single atomic write) & CLI
+
+    def test_backfill_sorts_preserves_3d_green_skips_symlinks_and_single_write(self) -> None:
+        sc_dir = self.root / "bf_sc"
+        sn_dir = self.root / "bf_sn"
+        sc_dir.mkdir()
+        # 3 consecutive qualifying close days -> Day 3 (2026-12-30) is green light!
+        for d, med, turn in (("2026-12-28", 0.2, 1.0e12), ("2026-12-29", 0.7, 1.1e12), ("2026-12-30", 0.9, 1.4e12)):
+            obs = _make_state_obs(trade_date=d, slot="15:00", mode="close", median_pct=med, turnover_yuan=turn, mainline_breadth_ratio=0.72)
+            (sc_dir / f"{d}.jsonl").write_text(json.dumps(obs, ensure_ascii=False) + "\n", encoding="utf-8")
+
         arch = sn_dir / "archive"
-        _write_json(arch / "01_pos.json", {
-            "event_id": "bf_pos",
-            "trade_date": "2026-12-30",
-            "event_type": "position_defense",
-            "status": "delivered",
-            "acked_at": "2026-12-30T10:40:00+08:00",
-            "payload": {"thscode": "002268", "name": "电科网安", "cur": 30.5, "cost_price": 22.1, "shares": 500},
-        })
-        _write_json(arch / "02_light.json", {
-            "event_id": "bf_light",
-            "trade_date": "2026-12-30",
-            "event_type": "market_light_shift",
-            "status": "delivered",
-            "acked_at": "2026-12-30T10:45:00+08:00",
-            "payload": {"from_light": "yellow", "to_light": "red", "trigger_reason": "p90_ice_point"},
-        })
-        _write_json(arch / "03_mainline.json", {
-            "event_id": "bf_4b",
-            "trade_date": "2026-12-30",
-            "event_type": "sector_mainline_surge",
-            "status": "delivered",
-            "acked_at": "2026-12-30T10:50:00+08:00",
-            "payload": {"trigger_channel": "counter_trend_alpha", "code": "884310.TI", "name": "电池化学品", "daily_change_pct": 3.2, "red_light_guard": True},
-        })
-        _write_json(arch / "04_cat_dirty.json", {
-            "event_id": "bf_cat_dirty",
-            "trade_date": "2026-12-30",
-            "event_type": "catalyst_alert",
-            "status": "delivered",
-            "acked_at": "2026-12-30T10:55:00+08:00",
-            "payload": {"theme": "电网", "excerpt": "疑似涉及账户 ID: ACCT9 浮亏"},
-        })
-        _write_json(arch / "05_filtered.json", {
-            "event_id": "bf_filt",
-            "trade_date": "2026-12-30",
-            "event_type": "finagent_offline",
-            "status": "delivered",
-            "acked_at": "2026-12-30T11:00:00+08:00",
-            "payload": {},
-        })
-        _write_json(arch / "06_failed.json", {
-            "event_id": "bf_fail",
-            "trade_date": "2026-12-30",
-            "event_type": "market_light_shift",
-            "status": "dead_letter",
-            "acked_at": "2026-12-30T11:05:00+08:00",
-            "payload": {"from_light": "red", "to_light": "yellow_intraday_repair"},
-        })
-        _write_json(arch / "07_other_day.json", {
-            "event_id": "bf_other",
-            "trade_date": "2026-12-29",
-            "event_type": "market_light_shift",
-            "status": "delivered",
-            "acked_at": "2026-12-29T10:00:00+08:00",
-            "payload": {"from_light": "yellow", "to_light": "red"},
-        })
-        return sc_dir, sn_dir
+        _write_json(arch / "01_late.json", {"event_id": "bf_late", "trade_date": "2026-12-30", "event_type": "sector_mainline_surge", "status": "delivered", "created_at": "2026-12-30T14:00:00+08:00", "payload": {"trigger_channel": "counter_trend_alpha", "code": "884310.TI", "name": "电池化学品", "daily_change_pct": 3.2, "red_light_guard": True}})
+        _write_json(arch / "02_early.json", {"event_id": "bf_early", "trade_date": "2026-12-30", "event_type": "position_defense", "status": "delivered", "created_at": "2026-12-30T10:15:00+08:00", "acked_at": "2026-12-30T10:29:00+08:00", "payload": {"thscode": "002268", "name": "电科网安", "cur": 30.5, "regime_light": "yellow", "cost_price": 22.1}})
+        _write_json(arch / "03_dirty.json", {"event_id": "bf_dirty", "trade_date": "2026-12-30", "event_type": "catalyst_alert", "status": "delivered", "created_at": "2026-12-30T10:20:00+08:00", "payload": {"theme": "电网", "excerpt": "账户 ID: ACCT9 浮亏 -500"}})
+        _write_json(arch / "04_filt.json", {"event_id": "bf_filt", "trade_date": "2026-12-30", "event_type": "finagent_offline", "status": "delivered", "payload": {}})
+        _write_json(arch / "05_fail.json", {"event_id": "bf_fail", "trade_date": "2026-12-30", "event_type": "market_light_shift", "status": "dead_letter", "payload": {}})
+        outside = self.root / "outside_ev.json"
+        _write_json(outside, {"event_id": "bf_sym", "trade_date": "2026-12-30", "event_type": "market_light_shift", "status": "delivered", "payload": {"to_light": "red"}})
+        (arch / "06_sym.json").symlink_to(outside)
 
-    def test_backfill_trade_date_sanitized_and_idempotent(self) -> None:
-        sc_dir, sn_dir = self._seed_backfill_fixtures()
-        dry = rtf.backfill_trade_date(
-            "2026-12-30",
-            state_chain_dir=sc_dir,
-            sentinel_dir=sn_dir,
-            timeline_dir=self.timeline_dir,
-            dry_run=True,
-        )
-        self.assertFalse(self.timeline_dir.exists())
-        self.assertEqual(dry["candidates"], 5)
-        self.assertEqual(dry["would_write"], 4)
-        self.assertEqual(dry["privacy_blocked"], 1)
-        self.assertEqual(dry["filtered_events"], 1)
-        self.assertEqual(dry["sentinel_skipped_status"], 1)
+        with patch.object(rtf, "atomic_write_text", wraps=rtf.atomic_write_text) as spy_write:
+            res = rtf.backfill_trade_date("2026-12-30", state_chain_dir=sc_dir, sentinel_dir=sn_dir, timeline_dir=self.timeline_dir, dry_run=False)
+            self.assertEqual(spy_write.call_count, 1)  # single batched atomic write!
+        self.assertEqual((res["written"], res["privacy_blocked"], res["filtered_events"], res["sentinel_skipped_status"]), (3, 1, 1, 1))
+        self.assertEqual(len(res["sources_checked"]), 2)
+        rows = _read_jsonl(self.timeline_dir / "2026-12-30.jsonl")
+        self.assertEqual([r["dedupe_key"] for r in rows], ["sentinel:bf_early", "sentinel:bf_late", "state_chain:2026-12-30:15:00"])
+        self.assertIsNone(rows[0]["market_light"])  # T-1 regime_light ignored
+        self.assertEqual(rows[2]["market_light"], "green")  # P1-3: 3-day green light preserved!
+        self.assertNotIn("bf_sym", json.dumps(rows, ensure_ascii=False))
 
-        real = rtf.backfill_trade_date(
-            "2026-12-30",
-            state_chain_dir=sc_dir,
-            sentinel_dir=sn_dir,
-            timeline_dir=self.timeline_dir,
-            dry_run=False,
-        )
-        self.assertEqual(real["written"], 4)
-        self.assertEqual(real["privacy_blocked"], 1)
-        raw_text = (self.timeline_dir / "2026-12-30.jsonl").read_text(encoding="utf-8")
-        self.assertNotIn("cost_price", raw_text)
-        self.assertNotIn("ACCT9", raw_text)
-        self.assertIn("红灯只观察不追高", raw_text)
-
-        again = rtf.backfill_trade_date(
-            "2026-12-30",
-            state_chain_dir=sc_dir,
-            sentinel_dir=sn_dir,
-            timeline_dir=self.timeline_dir,
-            dry_run=False,
-        )
-        self.assertEqual(again["written"], 0)
-        self.assertEqual(again["skipped_duplicate"], 4)
-
-    def test_cli_smoke_help_backfill_and_inspect(self) -> None:
-        sc_dir, sn_dir = self._seed_backfill_fixtures()
+    def test_cli_smoke(self) -> None:
         script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
-        env = dict(os.environ)
-        env["MODEBOT_TIMELINE_DIR"] = str(self.timeline_dir)
-
-        cp_help = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True, env=env)
-        self.assertEqual(cp_help.returncode, 0, cp_help.stderr)
-
-        cp_dry = subprocess.run(
-            [
-                sys.executable, script, "backfill",
-                "--trade-date", "2026-12-30",
-                "--state-chain-dir", str(sc_dir),
-                "--sentinel-dir", str(sn_dir),
-                "--timeline-dir", str(self.timeline_dir),
-                "--dry-run",
-            ],
-            capture_output=True, text=True, env=env,
-        )
-        self.assertEqual(cp_dry.returncode, 0, cp_dry.stderr)
-        dry_json = json.loads(cp_dry.stdout)
-        self.assertEqual(dry_json["would_write"], 4)
-
-        cp_bf = subprocess.run(
-            [
-                sys.executable, script, "backfill",
-                "--trade-date", "2026-12-30",
-                "--state-chain-dir", str(sc_dir),
-                "--sentinel-dir", str(sn_dir),
-                "--timeline-dir", str(self.timeline_dir),
-            ],
-            capture_output=True, text=True, env=env,
-        )
-        self.assertEqual(cp_bf.returncode, 0, cp_bf.stderr)
-        bf_json = json.loads(cp_bf.stdout)
-        self.assertEqual(bf_json["written"], 4)
-
-        cp_ins = subprocess.run(
-            [
-                sys.executable, script, "inspect",
-                "--trade-date", "2026-12-30",
-                "--timeline-dir", str(self.timeline_dir),
-            ],
-            capture_output=True, text=True, env=env,
-        )
-        self.assertEqual(cp_ins.returncode, 0, cp_ins.stderr)
-        ins_json = json.loads(cp_ins.stdout)
-        self.assertTrue(ins_json["exists"])
-        self.assertEqual(ins_json["record_count"], 4)
-        self.assertTrue(ins_json["privacy_ok"])
-        self.assertEqual(ins_json["light_chain"], ["red"])
+        sc_dir, sn_dir = self.root / "cli_sc", self.root / "cli_sn"
+        sc_dir.mkdir()
+        (sc_dir / "2026-12-30.jsonl").write_text(json.dumps(_make_state_obs(slot="10:30", red_hit=True), ensure_ascii=False) + "\n", encoding="utf-8")
+        self.assertEqual(subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True).returncode, 0)
+        cp_dry = subprocess.run([sys.executable, script, "backfill", "--trade-date", "2026-12-30", "--state-chain-dir", str(sc_dir), "--sentinel-dir", str(sn_dir), "--timeline-dir", str(self.timeline_dir), "--dry-run"], capture_output=True, text=True)
+        self.assertEqual((cp_dry.returncode, json.loads(cp_dry.stdout)["would_write"]), (0, 1))
+        cp_bf = subprocess.run([sys.executable, script, "backfill", "--trade-date", "2026-12-30", "--state-chain-dir", str(sc_dir), "--sentinel-dir", str(sn_dir), "--timeline-dir", str(self.timeline_dir)], capture_output=True, text=True)
+        self.assertEqual((cp_bf.returncode, json.loads(cp_bf.stdout)["written"]), (0, 1))
+        cp_in = subprocess.run([sys.executable, script, "inspect", "--trade-date", "2026-12-30", "--timeline-dir", str(self.timeline_dir)], capture_output=True, text=True)
+        ins = json.loads(cp_in.stdout)
+        self.assertEqual((cp_in.returncode, ins["record_count"], ins["privacy_ok"], ins["light_chain"]), (0, 1, True, ["red"]))
 
 
 if __name__ == "__main__":

@@ -5114,13 +5114,7 @@ def ack_event(
     if delivered_result is not None:
         if delivered_event_snapshot is not None:
             try:
-                try:
-                    from runtime_timeline_feed import mirror_sentinel_delivered_event
-                except ImportError:
-                    script_dir = str(Path(__file__).resolve().parent)
-                    if script_dir not in sys.path:
-                        sys.path.insert(0, script_dir)
-                    from runtime_timeline_feed import mirror_sentinel_delivered_event
+                from runtime_timeline_feed import mirror_sentinel_delivered_event
 
                 mirror_sentinel_delivered_event(
                     delivered_event_snapshot,
