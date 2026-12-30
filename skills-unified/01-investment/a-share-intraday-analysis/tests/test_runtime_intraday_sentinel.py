@@ -2703,22 +2703,31 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertEqual(g30_res["enqueued_count"], 0)
         self.assertEqual(g30_calls, [])
 
-        # At +46m (global 45m expired, 885343.TI 180m still active), skip cooled rank #1 and pick rank #2!
+        # At +46m with 4A soft cap=1 already used, a 2nd 4A is blocked while 4B still gets its reserved slot.
         dup_now = now + dt.timedelta(minutes=46)
         both = self._surge_payload(dup_now, [
             self._surge_row("885343.TI", "稀土永磁", rel=2.0),
             self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0, rel=1.3),
         ], snapshot_id="snap-later")
-        code_cd, res_cd, _ = self._run_surge(dup_now, both, state_dir=positive_dir)
+        code_4a_cap, res_4a_cap, _ = self._run_surge(dup_now, both, state_dir=positive_dir)
+        self.assertEqual(code_4a_cap, 1)
+        self.assertEqual(res_4a_cap["enqueued_count"], 0)
+        # Separate state where 885343.TI is cooled but 4A cap is unused: skips rank #1 and picks rank #2!
+        skip_cd_dir = self.root / "surge_skip_cooled_rank1"
+        ris._save_state_unlocked(skip_cd_dir, self.trade_date, {
+            **ris._default_sentinel_state(self.trade_date),
+            "cooldowns": {"sector_surge:885343.TI": (dup_now + dt.timedelta(hours=2)).isoformat()},
+        })
+        code_cd, res_cd, _ = self._run_surge(dup_now, both, state_dir=skip_cd_dir)
         self.assertEqual(code_cd, 0)
         self.assertEqual(res_cd["enqueued_count"], 1)
-        # Re-running while pending deduplicates AND in-flight surge blocks a 3rd distinct code (quota=1 + in_flight=1 == cap 2).
+        # Re-running while pending deduplicates AND in-flight surge blocks another surge.
         _, res_pending, pending_calls = self._run_surge(
             dup_now + dt.timedelta(minutes=1),
             self._surge_payload(dup_now + dt.timedelta(minutes=1), [
                 self._surge_row("885728.TI", "人工智能", amount=15_000_000_000.0, rel=2.5),
             ], snapshot_id="snap-inflight-3"),
-            state_dir=positive_dir,
+            state_dir=skip_cd_dir,
         )
         self.assertEqual(res_pending["enqueued_count"], 0)
         self.assertEqual(pending_calls, [])
@@ -2727,28 +2736,54 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             quota_used=1, position_used=0, in_flight_total=1, in_flight_position=0,
             sector_surge_used=1, in_flight_sector_surge=1,
         ))
-        _, ev_other = ris.claim_event(now=dup_now, state_dir=positive_dir)
+        _, ev_other = ris.claim_event(now=dup_now, state_dir=skip_cd_dir)
         assert ev_other is not None
         self.assertEqual(ev_other["payload"]["code"], "885975.TI")
-        ack2 = ris.ack_event(event_id=ev_other["event_id"], status="delivered", now=dup_now, state_dir=positive_dir)
+        self.assertIn("4A 15m概念加速", ev_other["rendered_card"])
+        # Now let 4B take slot 2 in positive_dir (extreme fallback since finagent skipped).
+        code_4b_slot2, res_4b_slot2, _ = self._run_surge(
+            dup_now,
+            self._surge_payload(dup_now, []),
+            state_dir=positive_dir,
+            industry_payload=self._industry_payload(
+                dup_now,
+                [self._industry_row("884218.TI", "机器人", daily=2.5, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)],
+                benchmark_change_pct=-2.2,
+                market_decliner_pct=75.0,
+            ),
+        )
+        self.assertEqual(code_4b_slot2, 0)
+        self.assertEqual(res_4b_slot2["enqueued_count"], 1)
+        _, ev_4b_slot2 = ris.claim_event(now=dup_now, state_dir=positive_dir)
+        assert ev_4b_slot2 is not None
+        self.assertEqual(ev_4b_slot2["payload"]["trigger_channel"], "counter_trend_alpha")
+        self.assertIn("4B 弱势抗压穿越", ev_4b_slot2["rendered_card"])
+        ack2 = ris.ack_event(event_id=ev_4b_slot2["event_id"], status="delivered", now=dup_now, state_dir=positive_dir)
         self.assertEqual(ack2[1]["sector_surge_quota_used"], 2)
+        self.assertEqual(ack2[1]["sector_surge_4a_quota_used"], 1)
+        self.assertEqual(ack2[1]["sector_surge_4b_quota_used"], 1)
 
-        # Independent daily cap SECTOR_SURGE_DAILY_CAP = 2 blocks 3rd distinct surge without touching position cap.
+        # Independent daily cap SECTOR_SURGE_DAILY_CAP = 2 short-circuits with 0 HTTP calls.
         cap_now = dt.datetime(2026, 12, 25, 13, 20, tzinfo=SH)
-        code_cap, res_cap, _ = self._run_surge(
+        code_cap, res_cap, cap_calls = self._run_surge(
             cap_now,
             self._surge_payload(cap_now, [self._surge_row("885728.TI", "人工智能", amount=15_000_000_000.0)], snapshot_id="snap-cap3"),
             state_dir=positive_dir,
         )
         self.assertEqual(code_cap, 1)
         self.assertEqual(res_cap["enqueued_count"], 0)
+        self.assertEqual(cap_calls, [])
 
-        # Cooldown expiry recovery (>180m later in a fresh cap state).
+        # Cooldown expiry recovery (>180m later, isolating cooldown from the 4A daily soft cap of 1).
         exp_dir = self.root / "surge_cd_expire"
         self._run_surge(now, self._surge_payload(now, [self._surge_row()]), state_dir=exp_dir)
         _, ev_e1 = ris.claim_event(now=now, state_dir=exp_dir)
         assert ev_e1 is not None
         ris.ack_event(event_id=ev_e1["event_id"], status="delivered", now=now, state_dir=exp_dir)
+        exp_state = ris._load_state_unlocked(exp_dir, self.trade_date)
+        exp_state["sector_surge_quota_used"] = 0
+        exp_state["sector_surge_4a_quota_used"] = 0
+        ris._save_state_unlocked(exp_dir, self.trade_date, exp_state)
         after_cd = now + dt.timedelta(minutes=195)
         rc_exp, res_exp, _ = self._run_surge(
             after_cd,
@@ -2838,12 +2873,19 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         s2_now = surge_now + dt.timedelta(minutes=46)
         s2_code, _, _ = self._run_surge(
             s2_now,
-            self._surge_payload(s2_now, [self._surge_row("885728.TI", "人工智能")], snapshot_id="snap-quota-8"),
+            self._surge_payload(s2_now, []),
             state_dir=self.state_dir,
+            industry_payload=self._industry_payload(
+                s2_now,
+                [self._industry_row("884218.TI", "机器人", daily=2.5, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)],
+                benchmark_change_pct=-2.2,
+                market_decliner_pct=75.0,
+            ),
         )
         self.assertEqual(s2_code, 0)
         _, surge_ev2 = ris.claim_event(now=s2_now, state_dir=self.state_dir)
         assert surge_ev2 is not None
+        self.assertEqual(surge_ev2["payload"]["trigger_channel"], "counter_trend_alpha")
         ack_full = ris.ack_event(event_id=surge_ev2["event_id"], status="delivered", now=s2_now, state_dir=self.state_dir)
         self.assertEqual(ack_full[1]["daily_quota_used"], 8)
         self.assertTrue(ris._regular_quota_blocked(
@@ -3108,23 +3150,39 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         self.assertTrue(pre.call_args.kwargs["skip_sector_surge"])
 
     def test_counter_trend_4b_gates_synonyms_quota_red_light_and_url(self) -> None:
-        # 1) Defensive exclusion vs protected cyclical/growth tracks.
+        # 1) Exact defensive exclusion (including newly added names) vs protected growth/cyclical tracks.
         blocked_defensive = (
             "国有大型银行", "股份制银行", "城商行", "农商行", "银行",
-            "保险", "电信运营商", "铁路运输", "高速公路", "港口", "航运", "港口航运",
-            "电力", "火电", "水电", "水务及水治理", "燃气", "煤炭开采", "油气开采",
-            "贵金属", "黄金", "种植业与林业", "粮食种植", "农业综合",
-            "养殖业", "生猪养殖", "白酒", "餐饮", "食品加工制造", "饮料乳品", "饮料制造", "乳品",
+            "保险", "通信服务", "电信运营商", "铁路运输", "高速公路", "港口", "航运", "港口航运",
+            "电力", "火电", "水电", "热力", "新能源发电", "水务及水治理", "燃气",
+            "煤炭开采", "煤炭开采加工", "油气开采", "石油加工贸易", "贵金属", "黄金",
+            "种植业与林业", "粮食种植", "农业综合", "农产品加工",
+            "养殖业", "生猪养殖", "白酒", "啤酒", "餐饮",
+            "食品加工制造", "调味发酵品", "肉制品", "饮料乳品", "饮料制造", "乳品", "白色家电",
         )
         for name in blocked_defensive:
             self.assertTrue(ris.is_counter_trend_defensive_name(name), f"should block {name}")
 
         protected_tracks = (
+            "电力设备", "电力自动化", "AI电力", "电网设备",
             "电池化学品", "电池", "锂电池", "稀土", "小金属", "能源金属", "工业金属",
-            "通信设备", "半导体", "电网设备", "光伏设备", "风电设备", "机器人", "军工装备", "化学制药",
+            "通信设备", "半导体", "光伏设备", "风电设备", "机器人", "军工装备", "化学制药",
         )
         for name in protected_tracks:
             self.assertFalse(ris.is_counter_trend_defensive_name(name), f"must protect {name}")
+
+        # Exact time-tiered amount boundaries (10:00/10:29/10:30/12:59/13:00).
+        self.assertEqual(ris._counter_trend_min_amount_yuan(dt.time(10, 0)), 3_000_000_000.0)
+        self.assertEqual(ris._counter_trend_min_amount_yuan(dt.time(10, 29)), 3_000_000_000.0)
+        self.assertEqual(ris._counter_trend_min_amount_yuan(dt.time(10, 30)), 5_000_000_000.0)
+        self.assertEqual(ris._counter_trend_min_amount_yuan(dt.time(12, 59)), 5_000_000_000.0)
+        self.assertEqual(ris._counter_trend_min_amount_yuan(dt.time(13, 0)), 8_000_000_000.0)
+
+        # Mixed ASCII/CJK word boundaries (prevent BD交易->CBD交易中心 and 医疗IT->医疗item).
+        self.assertFalse(ris._concept_term_matches("BD交易", "CBD交易中心今日开业"))
+        self.assertTrue(ris._concept_term_matches("BD交易", "创新药出海BD交易达成"))
+        self.assertFalse(ris._concept_term_matches("医疗IT", "某医疗item列表更新"))
+        self.assertTrue(ris._concept_term_matches("医疗IT", "医疗IT中标大单"))
 
         # 2) Window & avoidance gating: <10:00 never calls industry fetcher; lunch/avoidance skip.
         ind_calls: list[tuple[str, float]] = []
@@ -3134,7 +3192,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             return self._industry_payload(dt.datetime(2026, 12, 25, 10, 15, tzinfo=SH), [self._industry_row()])
 
         for label, stamp in (
-            ("before_10", dt.datetime(2026, 12, 25, 9, 55, tzinfo=SH)),
+            ("before_10", dt.datetime(2026, 12, 25, 9, 59, tzinfo=SH)),
             ("avoid_1030", dt.datetime(2026, 12, 25, 10, 30, tzinfo=SH)),
             ("avoid_1126", dt.datetime(2026, 12, 25, 11, 26, tzinfo=SH)),
             ("lunch_1130", dt.datetime(2026, 12, 25, 11, 30, tzinfo=SH)),
@@ -3169,36 +3227,91 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         )
         self.assertEqual(c_up, 1)
         self.assertEqual(r_up["enqueued_count"], 0)
-        # Benchmark alone <= -0.5 -> activates (extreme fallback >=4.0pp since finagent skipped).
+        # Benchmark alone <= -0.5 -> activates (extreme fallback requires alpha>=4.5, daily>=2.0, dec<=30).
+        ext_bm_row = self._industry_row(daily=4.0, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)
         c_bm, _, _ = self._run_surge(
             t_mid,
             self._surge_payload(t_mid, []),
             state_dir=self.root / "ct_weak_bm",
-            industry_payload=self._industry_payload(t_mid, [strong_row], benchmark_change_pct=-0.5, market_decliner_pct=55.0),
+            industry_payload=self._industry_payload(t_mid, [ext_bm_row], benchmark_change_pct=-0.5, market_decliner_pct=55.0),
         )
         self.assertEqual(c_bm, 0)
-        # Decliner alone >= 60.0 -> activates when paired with 24h catalyst (alpha=3.7 < 4.0).
+        # Decliner alone >= 60.0 -> activates when paired with strict 24h catalyst (hard verb or >=2 independent authors).
         fa_db = self.root / "ct_finagent.db"
         conn = _create_finagent_db(fa_db, wal_mode=True)
-        conn.execute("CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT)")
+        conn.execute(
+            "CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT, "
+            "normalized_text_hash TEXT, is_reply INTEGER DEFAULT 0, is_repost INTEGER DEFAULT 0)"
+        )
         ts_16h_ago = (t_mid - dt.timedelta(hours=16)).isoformat()
         ts_26h_ago = (t_mid - dt.timedelta(hours=26)).isoformat()
+        # Single hard-catalyst post (contains 发布) for 电池化学品.
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'p1', 'alice', 'A', ?, ?, ?)",
-            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "2027新能源车国补政策落地，动力电池与电解液需求超预期"})),
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "2027新能源车国补政策发布，动力电池与电解液需求超预期"})),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'p2', 'bob', 'B', ?, ?, ?)",
-            (ts_26h_ago, ts_26h_ago, json.dumps({"text": "2027新能源车国补 旧闻 电解液"})),
+            (ts_26h_ago, ts_26h_ago, json.dumps({"text": "2027新能源车国补发布 旧闻 电解液"})),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'p3', 'carol', 'C', ?, ?, ?)",
-            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "政策补贴科技设备材料新能源AI泛词测试"})),
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "政策补贴科技设备材料新能源AI组件芯片GPU泛词发布"})),
         )
-        # Keep ingestion_runs fresh so Event 3 does not emit finagent_offline noise in 4B tests.
+        # Single chatter post (no hard catalyst verb) & single negative post (暴雷/立案) MUST be rejected for 通信设备 & 半导体.
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p4', 'dave', 'D', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "光模块今天情绪挺不错的，随便聊聊"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p5', 'eve', 'E', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "晶圆代工某厂暴雷被立案调查"})),
+        )
+        # Two accounts copy-pasting identical text -> counts as 1 independent source only (must NOT pass 2-author gate).
+        dup_txt = "光伏组件排产观察"
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p6', 'copy1', 'C1', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": dup_txt})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p7', 'copy2', 'C2', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": dup_txt})),
+        )
+        # Reply / repost / RT filtered out even when containing hard verb.
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p8', 'rep1', 'R1', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "风电招标发布"})),
+        )
+        conn.execute("INSERT INTO normalized_posts(raw_event_id, canonical_text, is_reply, is_repost) VALUES (8, '风电招标发布', 1, 0)")
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p9', 'rt1', 'RT1', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "RT @someone 风电招标发布"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p10', 'inrep', 'IR', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "风电招标发布", "inReplyToStatusId": "12345"})),
+        )
+        # Two independent authors with distinct wording -> passes >=2 author gate for 稀土.
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p11', 'metal1', 'M1', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "稀土配额收紧跟踪一"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'p12', 'metal2', 'M2', ?, ?, ?)",
+            (ts_16h_ago, ts_16h_ago, json.dumps({"text": "氧化镨钕现货报价抬头"})),
+        )
         fresh_run_ts = dt.datetime(2026, 12, 25, 13, 15, tzinfo=SH).isoformat()
         conn.execute(
             "INSERT INTO ingestion_runs(source, started_at, ended_at, status) VALUES ('x', ?, ?, 'success')",
@@ -3220,17 +3333,39 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             assert ev_dec is not None
             self.assertEqual(ev_dec["payload"]["catalyst_gate"], "finagent_24h_matched")
             self.assertEqual(ev_dec["payload"]["finagent_catalyst_count"], 1)
+            self.assertIn("发布", ev_dec["payload"]["matched_hard_verbs"])
             self.assertTrue(any(k in ev_dec["payload"]["matched_keywords"] for k in ("动力电池", "电解液", "新能源车国补")))
+            self.assertIn("trigger_channel=counter_trend_alpha", ev_dec["rendered_card"])
+            self.assertIn("finagent_24h_matched", ev_dec["rendered_card"])
 
-            # Generic-only text must NOT match 电池化学品; expired >24h must NOT match.
-            self.assertEqual(ris._match_finagent_24h_posts(
-                ris._load_finagent_24h_posts(fa_db, t_mid, 1.0),
-                ris._counter_trend_search_terms("电池化学品"),
-            )[0], 1)
+            # Verify strict catalyst gates: single chatter, negative verb, copy-paste, reply/RT all blocked; 2 distinct authors pass.
+            cached_posts = ris._load_finagent_24h_posts(fa_db, t_mid, 1.0)
+            for lbl, ind_name, ind_code in (
+                ("single_chatter", "通信设备", "881129.TI"),
+                ("negative_only", "半导体", "881121.TI"),
+                ("copy_paste_dup", "光伏设备", "881279.TI"),
+                ("reply_rt_only", "风电设备", "881280.TI"),
+            ):
+                rc_g, _, _ = self._run_surge(
+                    t_mid, self._surge_payload(t_mid, []),
+                    state_dir=self.root / f"ct_catgate_{lbl}",
+                    finagent_db=fa_db, skip_finagent=False,
+                    industry_payload=self._industry_payload(
+                        t_mid,
+                        [self._industry_row(ind_code, ind_name, daily=1.5, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=15)],
+                        benchmark_change_pct=-1.5, market_decliner_pct=65.0,
+                    ),
+                )
+                self.assertEqual(rc_g, 1, lbl)
 
-            # Degraded / stale / provisional / missing benchmark never pass silently.
+            self.assertEqual(ris._match_finagent_24h_posts(cached_posts, ris._counter_trend_search_terms("电池化学品"))[0], 1)
+            self.assertEqual(ris._match_finagent_24h_posts(cached_posts, ris._counter_trend_search_terms("稀土"))[0], 2)
+
+            # Degraded / stale / freshness=expired / NaN / provisional / missing benchmark never pass silently.
             for lbl, ind_pl in (
                 ("stale", self._industry_payload(t_mid, [strong_row], stale=True)),
+                ("expired", self._industry_payload(t_mid, [strong_row], freshness="expired")),
+                ("nan_bm", self._industry_payload(t_mid, [strong_row], benchmark={"code": "883957.TI", "change_pct": float("nan"), "status": "available"})),
                 ("partial", self._industry_payload(t_mid, [strong_row], collection_state="partial")),
                 ("missing_bm", self._industry_payload(t_mid, [strong_row], benchmark=None)),
                 ("provisional", self._industry_payload(t_mid, [strong_row], window={"minutes": 15, "elapsed_minutes": 15.0, "provisional": True, "status": "confirmed"})),
@@ -3247,7 +3382,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                 self.assertEqual(b_res["enqueued_count"], 0, lbl)
                 if lbl == "provisional":
                     self.assertEqual(b_res["stats"]["degraded"], 0)
-                elif lbl in ("stale", "partial"):
+                elif lbl in ("stale", "expired", "partial"):
                     self.assertGreaterEqual(b_res["stats"]["degraded"], 1)
 
             # 4) Alpha >= 2.0 & absolute >= 0.5 boundaries (exclude benchmark -2.4%, daily -0.3%).
@@ -3274,7 +3409,6 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                 ("t1045", dt.datetime(2026, 12, 25, 10, 45, tzinfo=SH), 4_990_000_000.0, 5_000_000_000.0, 50.0),
                 ("t1320", dt.datetime(2026, 12, 25, 13, 20, tzinfo=SH), 7_990_000_000.0, 8_000_000_000.0, 80.0),
             ):
-                # Keep ts_16h_ago inside 24h for all three stamps.
                 bad_c, _, _ = self._run_surge(
                     stamp,
                     self._surge_payload(stamp, []),
@@ -3298,13 +3432,14 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                 assert ok_ev is not None
                 self.assertEqual(ok_ev["payload"]["min_amount_threshold_yi"], exp_yi, lbl)
 
-            # 6) Industry breadth & valid_quote_count strictness; concept without breadth secondary fallback.
+            # 6) Mandatory valid non-stale breadth for BOTH industry AND concept in 4B!
             for lbl, br, expected in (
                 ("ind_ok_edge", {"decliner_share_pct": 35.0, "valid_quote_count": 5, "status": "supported"}, 0),
                 ("ind_dec_3501", {"decliner_share_pct": 35.01, "valid_quote_count": 5, "status": "supported"}, 1),
                 ("ind_vq_4", {"decliner_share_pct": 10.0, "valid_quote_count": 4, "status": "supported"}, 1),
                 ("ind_vq_bool", {"decliner_share_pct": 10.0, "valid_quote_count": True, "status": "supported"}, 1),
                 ("ind_br_none", None, 1),
+                ("ind_br_stale", {"decliner_share_pct": 10.0, "valid_quote_count": 20, "stale": True}, 1),
                 ("ind_dec_none", {"decliner_share_pct": None, "valid_quote_count": 10, "status": "supported"}, 1),
             ):
                 rc_b, _, _ = self._run_surge(
@@ -3317,97 +3452,69 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                 )
                 self.assertEqual(rc_b, expected, lbl)
 
-            # Concept with valid breadth passes; without breadth needs alpha>=3.0, daily>=1.5, catalyst>0.
             con_bm_kw = {"benchmark": {"code": "883957.TI", "change_pct": -2.4, "status": "available", "missing_reason": None}}
-            con_bad_alpha = self._surge_payload(
-                t_mid,
-                [self._surge_row("886100.TI", "电池化学品", amount=8_000_000_000.0, abs_ret=0.1, rel=0.1, daily=0.59, status="weakening")],
-                **con_bm_kw,
-            )
-            self.assertEqual(self._run_surge(t_mid, con_bad_alpha, state_dir=self.root / "ct_con_ba", finagent_db=fa_db, skip_finagent=False)[0], 1)
+            for lbl, row_override, expected in (
+                ("con_no_br", {}, 1),
+                ("con_no_vq", {"breadth": {"decliner_share_pct": 15.0, "status": "supported"}}, 1),
+                ("con_stale_br", {"breadth": {"decliner_share_pct": 15.0, "valid_quote_count": 10, "stale": True}}, 1),
+                ("con_bad_br", {"breadth": {"decliner_share_pct": 40.0, "valid_quote_count": 10, "status": "supported"}}, 1),
+                ("con_good_br", {"breadth": {"decliner_share_pct": 20.0, "valid_quote_count": 10, "status": "supported"}}, 0),
+            ):
+                con_pl_test = self._surge_payload(
+                    t_mid,
+                    [{**self._surge_row("886102.TI", "电池化学品", amount=8_000_000_000.0, abs_ret=0.1, rel=0.1, daily=2.5, status="weakening"), **row_override}],
+                    **con_bm_kw,
+                )
+                self.assertEqual(
+                    self._run_surge(t_mid, con_pl_test, state_dir=self.root / f"ct_{lbl}", finagent_db=fa_db, skip_finagent=False)[0],
+                    expected,
+                    lbl,
+                )
 
-            con_no_cat = self._surge_payload(
-                t_mid,
-                [self._surge_row("886101.TI", "冷门无催化", amount=8_000_000_000.0, abs_ret=0.1, rel=0.1, daily=3.0, status="weakening")],
-                **con_bm_kw,
-            )
-            self.assertEqual(self._run_surge(t_mid, con_no_cat, state_dir=self.root / "ct_con_nc", finagent_db=fa_db, skip_finagent=False)[0], 1)
-
-            con_ok = self._surge_payload(
-                t_mid,
-                [self._surge_row("886102.TI", "电池化学品", amount=8_000_000_000.0, abs_ret=0.1, rel=0.1, daily=2.0, status="weakening")],
-                **con_bm_kw,
-            )
-            con_ok_dir = self.root / "ct_con_ok"
-            self.assertEqual(self._run_surge(t_mid, con_ok, state_dir=con_ok_dir, finagent_db=fa_db, skip_finagent=False)[0], 0)
-            _, con_ev = ris.claim_event(now=t_mid, state_dir=con_ok_dir)
-            assert con_ev is not None
-            self.assertTrue(con_ev["payload"]["breadth_unavailable"])
-            self.assertEqual(con_ev["payload"]["universe"], "concept")
-
-            # Concept WITH real breadth > 35% must be rejected even with catalyst.
-            con_bad_br = self._surge_payload(
+            # 4A poor-breadth concept (decliner=85%) MUST NOT outrank 4B true-breadth industry!
+            rank_dir = self.root / "ct_ind_over_poor_4a"
+            ind_ok = self._industry_payload(t_mid, [self._industry_row("884310.TI", "电池化学品", daily=2.5, amount=6_000_000_000.0)])
+            con_poor_4a = self._surge_payload(
                 t_mid,
                 [{
-                    **self._surge_row("886103.TI", "电池化学品", amount=8_000_000_000.0, abs_ret=0.1, rel=0.1, daily=2.5, status="weakening"),
-                    "breadth": {"decliner_share_pct": 40.0, "valid_quote_count": 10, "status": "supported"},
+                    **self._surge_row("886109.TI", "电池化学品", amount=50_000_000_000.0, abs_ret=2.5, rel=2.0, daily=5.0, status="strengthening"),
+                    "breadth": {"decliner_share_pct": 85.0, "valid_quote_count": 30, "status": "supported"},
                 }],
                 **con_bm_kw,
             )
-            self.assertEqual(self._run_surge(t_mid, con_bad_br, state_dir=self.root / "ct_con_bb", finagent_db=fa_db, skip_finagent=False)[0], 1)
-
-            # Industry with real breadth strictly outranks concept without breadth.
-            rank_dir = self.root / "ct_ind_over_con"
-            ind_ok = self._industry_payload(t_mid, [self._industry_row("884310.TI", "电池化学品", daily=2.5, amount=6_000_000_000.0)])
-            con_big = self._surge_payload(
-                t_mid,
-                [self._surge_row("886102.TI", "电池化学品", amount=50_000_000_000.0, abs_ret=0.1, rel=0.1, daily=5.0, status="weakening")],
-                **con_bm_kw,
-            )
             self.assertEqual(
-                self._run_surge(t_mid, con_big, state_dir=rank_dir, finagent_db=fa_db, skip_finagent=False, industry_payload=ind_ok)[0],
+                self._run_surge(t_mid, con_poor_4a, state_dir=rank_dir, finagent_db=fa_db, skip_finagent=False, industry_payload=ind_ok)[0],
                 0,
             )
             _, chosen_ev = ris.claim_event(now=t_mid, state_dir=rank_dir)
             assert chosen_ev is not None
+            self.assertEqual(chosen_ev["payload"]["trigger_channel"], "counter_trend_alpha")
             self.assertEqual(chosen_ev["payload"]["universe"], "industry")
-            self.assertFalse(chosen_ev["payload"]["breadth_unavailable"])
 
-            # 7) No-catalyst hard gate: <4.0pp blocked; >=4.0pp & daily>=1.5 industry fallback allowed.
-            no_cat_low = self._industry_row("884218.TI", "机器人", daily=1.55, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)
-            self.assertEqual(
-                self._run_surge(
+            # _event_priority_key ranks 4B by alpha_pct, NOT 15m relative_strength_pct.
+            ev_hi_alpha = {"event_type": "sector_mainline_surge", "is_emergency": False, "payload": {"trigger_channel": "counter_trend_alpha", "alpha_pct": 5.0, "relative_strength_pct": 0.1, "daily_change_pct": 2.5, "amount_yuan": 6e9, "code": "884310.TI"}}
+            ev_lo_alpha = {"event_type": "sector_mainline_surge", "is_emergency": False, "payload": {"trigger_channel": "counter_trend_alpha", "alpha_pct": 2.5, "relative_strength_pct": 9.9, "daily_change_pct": 2.5, "amount_yuan": 9e9, "code": "884215.TI"}}
+            self.assertLess(ris._event_priority_key(ev_hi_alpha), ris._event_priority_key(ev_lo_alpha))
+
+            # 7) Tightened extreme fallback: alpha>=4.5, daily>=2.0, decliner<=30.0.
+            for lbl, bm, dc, dec, expected in (
+                ("alpha_449", -2.49, 2.0, 20.0, 1),
+                ("daily_199", -3.0, 1.99, 20.0, 1),
+                ("dec_301", -2.5, 2.0, 30.1, 1),
+                ("exact_ext", -2.5, 2.0, 30.0, 0),
+            ):
+                ext_row = self._industry_row("884218.TI", "机器人", daily=dc, amount=8_000_000_000.0, decliner=dec, valid_quote_count=20)
+                ext_d = self.root / f"ct_ext_{lbl}"
+                rc_ext, _, _ = self._run_surge(
                     t_mid, self._surge_payload(t_mid, []),
-                    state_dir=self.root / "ct_nocat_low",
-                    finagent_db=fa_db, skip_finagent=False,
-                    industry_payload=self._industry_payload(t_mid, [no_cat_low], benchmark_change_pct=-2.43),
-                )[0],
-                1,
-            )
-            no_cat_low_daily = self._industry_row("884218.TI", "机器人", daily=1.49, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)
-            self.assertEqual(
-                self._run_surge(
-                    t_mid, self._surge_payload(t_mid, []),
-                    state_dir=self.root / "ct_nocat_ld",
-                    finagent_db=fa_db, skip_finagent=False,
-                    industry_payload=self._industry_payload(t_mid, [no_cat_low_daily], benchmark_change_pct=-3.0),
-                )[0],
-                1,
-            )
-            no_cat_ext = self._industry_row("884218.TI", "机器人", daily=2.0, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)
-            ext_dir = self.root / "ct_nocat_ext"
-            self.assertEqual(
-                self._run_surge(
-                    t_mid, self._surge_payload(t_mid, []),
-                    state_dir=ext_dir,
-                    finagent_db=fa_db, skip_finagent=False,
-                    industry_payload=self._industry_payload(t_mid, [no_cat_ext], benchmark_change_pct=-2.0),
-                )[0],
-                0,
-            )
-            _, ext_ev = ris.claim_event(now=t_mid, state_dir=ext_dir)
-            assert ext_ev is not None
-            self.assertEqual(ext_ev["payload"]["catalyst_gate"], "extreme_alpha_fallback_requires_live_x")
+                    state_dir=ext_d, finagent_db=fa_db, skip_finagent=False,
+                    industry_payload=self._industry_payload(t_mid, [ext_row], benchmark_change_pct=bm),
+                )
+                self.assertEqual(rc_ext, expected, lbl)
+                if expected == 0:
+                    _, ext_ev = ris.claim_event(now=t_mid, state_dir=ext_d)
+                    assert ext_ev is not None
+                    self.assertEqual(ext_ev["payload"]["catalyst_gate"], "extreme_alpha_fallback_requires_live_x")
 
             # skip_finagent=True never opens DB; extreme industry still falls back.
             with mock.patch.object(ris, "_load_finagent_24h_posts", side_effect=AssertionError("must not read DB")):
@@ -3416,19 +3523,21 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
                         t_mid, self._surge_payload(t_mid, []),
                         state_dir=self.root / "ct_skip_fa_ext",
                         finagent_db=fa_db, skip_finagent=True,
-                        industry_payload=self._industry_payload(t_mid, [no_cat_ext], benchmark_change_pct=-2.0),
+                        industry_payload=self._industry_payload(
+                            t_mid,
+                            [self._industry_row("884218.TI", "机器人", daily=2.5, amount=8_000_000_000.0, decliner=20.0, valid_quote_count=20)],
+                            benchmark_change_pct=-2.5,
+                        ),
                     )[0],
                     0,
                 )
 
-            # 8) 4A + 4B merge into 1 event, single concept fetch, shared quota=2 & 45m/180m cooldown.
+            # 8) 4A/4B guaranteed 1 slot each + same-chain 881/884 cooldown + full-quota short-circuit.
             share_dir = self.root / "ct_shared_pool"
             both_code, both_res, both_calls = self._run_surge(
                 t_mid,
                 self._surge_payload(t_mid, [self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0, abs_ret=2.0, rel=1.5, daily=3.0)]),
-                state_dir=share_dir,
-                finagent_db=fa_db,
-                skip_finagent=False,
+                state_dir=share_dir, finagent_db=fa_db, skip_finagent=False,
                 industry_payload=self._industry_payload(t_mid, [self._industry_row("884310.TI", "电池化学品")]),
             )
             self.assertEqual(both_code, 0)
@@ -3440,28 +3549,41 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertEqual(ev_4b["payload"]["code"], "884310.TI")
             ack_4b = ris.ack_event(event_id=ev_4b["event_id"], status="delivered", now=t_mid, state_dir=share_dir)
             self.assertEqual(ack_4b[1]["sector_surge_quota_used"], 1)
+            self.assertEqual(ack_4b[1]["sector_surge_4b_quota_used"], 1)
+            self.assertIn("sector_chain:battery_lithium", ris._load_state_unlocked(share_dir, self.trade_date)["cooldowns"])
+
+            # Same-chain 881281.TI 电池 is blocked by sector_chain:battery_lithium, unrelated 884215.TI 稀土 passes!
+            cooled_chain = ris._load_state_unlocked(share_dir, self.trade_date)["cooldowns"]
+            evs_chain_blk, _, _ = self._orig_eval_surge(
+                trade_date=self.trade_date, now=dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH),
+                deadline=time.monotonic() + 5.0, in_avoidance=False, sector_heatmap_url=None,
+                concept_rotation_fetcher=lambda _b, _t: self._surge_payload(dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH), []),
+                industry_rotation_fetcher=lambda _b, _t: self._industry_payload(
+                    dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH),
+                    [self._industry_row("881281.TI", "电池", daily=3.0, amount=15_000_000_000.0, decliner=20.0, valid_quote_count=50)],
+                ),
+                finagent_db=fa_db, cooldowns=cooled_chain,
+            )
+            self.assertEqual(evs_chain_blk, [])
 
             # +30m blocked by shared 45m global cooldown (0 network calls).
             t_30 = t_mid + dt.timedelta(minutes=30)
             c30, _, calls30 = self._run_surge(
                 t_30,
                 self._surge_payload(t_30, [self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0)]),
-                state_dir=share_dir,
-                finagent_db=fa_db,
-                skip_finagent=False,
+                state_dir=share_dir, finagent_db=fa_db, skip_finagent=False,
                 industry_payload=self._industry_payload(t_30, [self._industry_row("884215.TI", "稀土", daily=2.5, amount=6_000_000_000.0)]),
             )
             self.assertEqual(c30, 1)
             self.assertEqual(calls30, [])
 
-            # After global 45m cooldown expires (13:10), 4A consumes slot 2 -> cap 2 blocks a 3rd 4B event.
+            # After 45m cooldown (13:10): 2nd 4B is blocked by 4B cap=1, while 4A still claims its reserved slot!
             t_46 = dt.datetime(2026, 12, 25, 13, 10, tzinfo=SH)
             c46, _, _ = self._run_surge(
                 t_46,
                 self._surge_payload(t_46, [self._surge_row("885975.TI", "商业航天", amount=12_000_000_000.0)], snapshot_id="snap-4a-2"),
-                state_dir=share_dir,
-                finagent_db=fa_db,
-                skip_finagent=False,
+                state_dir=share_dir, finagent_db=fa_db, skip_finagent=False,
+                industry_payload=self._industry_payload(t_46, [self._industry_row("884215.TI", "稀土", daily=3.0, amount=10_000_000_000.0, decliner=15.0, valid_quote_count=10)]),
             )
             self.assertEqual(c46, 0)
             _, ev_4a2 = ris.claim_event(now=t_46, state_dir=share_dir)
@@ -3470,19 +3592,20 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             ack_4a2 = ris.ack_event(event_id=ev_4a2["event_id"], status="delivered", now=t_46, state_dir=share_dir)
             self.assertEqual(ack_4a2[1]["sector_surge_quota_used"], 2)
 
+            # Full quota (2/2) short-circuits with 0 HTTP, 0 SQLite, 0 degraded!
             t_95 = dt.datetime(2026, 12, 25, 14, 0, tzinfo=SH)
-            c95, r95, _ = self._run_surge(
-                t_95,
-                self._surge_payload(t_95, []),
-                state_dir=share_dir,
-                finagent_db=fa_db,
-                skip_finagent=False,
-                industry_payload=self._industry_payload(t_95, [self._industry_row("884218.TI", "机器人", daily=2.5, amount=9_000_000_000.0)], benchmark_change_pct=-2.5),
-            )
+            with mock.patch.object(ris, "_load_finagent_24h_posts", side_effect=AssertionError("must not touch SQLite when full")):
+                c95, r95, calls95 = self._run_surge(
+                    t_95, self._surge_payload(t_95, []),
+                    state_dir=share_dir, finagent_db=fa_db, skip_finagent=False,
+                    industry_payload=self._industry_payload(t_95, [self._industry_row("884218.TI", "机器人", daily=2.5, amount=9_000_000_000.0)], benchmark_change_pct=-2.5),
+                )
             self.assertEqual(c95, 1)
             self.assertEqual(r95["enqueued_count"], 0)
+            self.assertEqual(calls95, [])
+            self.assertEqual(r95["stats"]["degraded"], 0)
 
-            # 9) Red-light guard via state chain, T-1 regime_context, and yellow baseline.
+            # 9) Red-light guard: state chain, T-1 regime, first-round decliner=78%, in-flight red, and yellow baseline.
             rt_chain = self.root / "rt_red_chain"
             _seed_calendar(rt_chain, ["2026-12-23", "2026-12-24", "2026-12-25"])
             (rt_chain / f"{self.trade_date}.jsonl").write_text(
@@ -3501,6 +3624,7 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             self.assertEqual(red_ev["payload"]["market_light"], "red")
             self.assertTrue(red_ev["payload"]["red_light_guard"])
             self.assertEqual(red_ev["payload"]["guard_note"], "红灯防守期·仅作观察池锚定，禁追高开仓")
+            self.assertIn("红灯防守期·仅作观察池锚定，禁追高开仓", red_ev["rendered_card"])
 
             rt_regime = self.root / "rt_red_regime"
             _seed_calendar(rt_regime, ["2026-12-23", "2026-12-24", "2026-12-25"])
@@ -3519,12 +3643,38 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             assert reg_ev is not None
             self.assertTrue(reg_ev["payload"]["red_light_guard"])
 
-            # Yellow baseline -> red_light_guard=False, guard_note=None.
+            # First-round plunge (market_light=yellow, market_decliner=78%) MUST trigger red_light_guard=True!
+            st_first_plunge = self.root / "ct_first_plunge"
+            self._run_surge(
+                t_mid, self._surge_payload(t_mid, []),
+                state_dir=st_first_plunge, finagent_db=fa_db, skip_finagent=False,
+                industry_payload=self._industry_payload(t_mid, [self._industry_row()], market_decliner_pct=78.0),
+            )
+            _, fp_ev = ris.claim_event(now=t_mid, state_dir=st_first_plunge)
+            assert fp_ev is not None
+            self.assertEqual(fp_ev["payload"]["market_light"], "yellow")
+            self.assertTrue(fp_ev["payload"]["red_light_guard"])
+            self.assertEqual(fp_ev["payload"]["guard_note"], "红灯防守期·仅作观察池锚定，禁追高开仓")
+
+            # In-flight unacked market_light_shift(red) & same-round yellow_intraday_repair honored by _read_effective_market_light.
+            self.assertEqual(
+                ris._read_effective_market_light(
+                    self.trade_date, None, {"current_market_light": "red"},
+                    round_light_events=[{"event_type": "market_light_shift", "payload": {"to_light": "yellow_intraday_repair"}}],
+                ),
+                "yellow_intraday_repair",
+            )
+            self.assertEqual(
+                ris._read_effective_market_light(self.trade_date, None, {"current_market_light": "yellow"}, in_flight_light="red"),
+                "red",
+            )
+
+            # Yellow baseline with decliner=65% (<70%) -> red_light_guard=False, guard_note=None.
             st_yel = self.root / "ct_yellow"
             self._run_surge(
                 t_mid, self._surge_payload(t_mid, []),
                 state_dir=st_yel, finagent_db=fa_db, skip_finagent=False,
-                industry_payload=self._industry_payload(t_mid, [self._industry_row()]),
+                industry_payload=self._industry_payload(t_mid, [self._industry_row()], market_decliner_pct=65.0),
             )
             _, yel_ev = ris.claim_event(now=t_mid, state_dir=st_yel)
             assert yel_ev is not None
@@ -3534,7 +3684,41 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         finally:
             conn.close()
 
-        # 10) Industry fetcher URL & loopback enforcement.
+        # 10) SQL UTC naive 24h pushdown survives >2000 older rows (no silent truncation).
+        push_db = self.root / "ct_sql_pushdown.db"
+        pconn = _create_finagent_db(push_db, wal_mode=True)
+        pconn.execute(
+            "CREATE TABLE normalized_posts (raw_event_id INTEGER, canonical_text TEXT, "
+            "normalized_text_hash TEXT, is_reply INTEGER DEFAULT 0, is_repost INTEGER DEFAULT 0)"
+        )
+        t_ref = dt.datetime(2026, 12, 25, 11, 0, tzinfo=SH)
+        target_utc = (t_ref - dt.timedelta(hours=16)).astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        old_utc = (t_ref - dt.timedelta(hours=48)).astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        pconn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'target1', 'early_src', 'E', ?, ?, ?)",
+            (target_utc, target_utc, json.dumps({"text": "2027新能源车国补发布，电解液需求改善"})),
+        )
+        pconn.executemany(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', ?, 'spam', 'S', ?, ?, '{}')",
+            [(f"old-{i}", old_utc, old_utc) for i in range(3000)],
+        )
+        pconn.commit()
+        try:
+            pushed = ris._load_finagent_24h_posts(push_db, t_ref, 2.0)
+            assert pushed is not None
+            self.assertEqual(len(pushed), 1)
+            cnt, kws, verbs = ris._match_finagent_24h_posts(
+                pushed, ris._counter_trend_search_terms("电池化学品"), hard_verbs=ris.COUNTER_TREND_HARD_CATALYST_VERBS,
+            )
+            self.assertEqual(cnt, 1)
+            self.assertIn("发布", verbs)
+            self.assertTrue(kws)
+        finally:
+            pconn.close()
+
+        # 11) Industry fetcher URL & loopback enforcement.
         self._industry_http_guard.stop()
         try:
             with mock.patch.object(ris, "fetch_loopback_json", return_value={"ok": True}) as fetched:
@@ -3609,12 +3793,17 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'r1', 'policy_watch', 'P', ?, ?, ?)",
-            (ts_overnight, ts_overnight, json.dumps({"text": "2027新能源车国补红头文件落地，动力电池与电解液迎来景气拐点"})),
+            (ts_overnight, ts_overnight, json.dumps({"text": "2027新能源车国补红头文件发布，动力电池与电解液迎来景气拐点"})),
         )
         conn.execute(
             "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
             "VALUES ('x', 'r2', 'metal_watch', 'M', ?, ?, ?)",
-            (ts_overnight, ts_overnight, json.dumps({"text": "新一轮稀土配额收紧，氧化镨钕价格上行"})),
+            (ts_overnight, ts_overnight, json.dumps({"text": "新一轮稀土配额减产通知发布，氧化镨钕价格上行"})),
+        )
+        conn.execute(
+            "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) "
+            "VALUES ('x', 'r3', 'metal_watch_2', 'M2', ?, ?, ?)",
+            (ts_overnight, ts_overnight, json.dumps({"text": "稀土永磁下游招标升温"})),
         )
         fresh_1230 = (now_1120 - dt.timedelta(minutes=5)).isoformat()
         conn.execute(

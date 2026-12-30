@@ -26,6 +26,7 @@ from runtime_intraday_sentinel import (
     _parse_iso_dt,
     is_noise_concept_name,
 )
+from runtime_sector_counter_trend import SHARED_THEME_KEYWORDS
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ENV_INTRADAY_DIR = "MODEBOT_INTRADAY_DIR"
@@ -50,15 +51,7 @@ FILTER_NOTE = (
 )
 
 DEFAULT_THEME_KEYWORDS: dict[str, list[str]] = {
-    "商业航天": ["商业航天", "卫星互联网", "火箭"],
-    "机器人": ["机器人", "人形机器人", "减速器"],
-    "创新药": ["创新药", "CXO"],
-    "半导体": ["半导体", "芯片", "光刻"],
-    "算力": ["算力", "CPO", "光模块"],
-    "低空经济": ["低空经济", "eVTOL", "低空"],
-    "网络安全": ["网络安全", "数据安全", "网络空间安全"],
-    "信创": ["信创", "国产操作系统", "信息技术应用创新"],
-    "后量子密码": ["后量子密码", "后量子", "抗量子"],
+    name: list(words) for name, words in SHARED_THEME_KEYWORDS.items()
 }
 
 
