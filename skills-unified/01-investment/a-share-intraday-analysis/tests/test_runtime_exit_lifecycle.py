@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,9 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import runtime_intraday_sentinel as ris  # noqa: E402
+import runtime_regime_context as rrc  # noqa: E402
+import runtime_sector_counter_trend as rsct  # noqa: E402
+import runtime_timeline_feed as rtf  # noqa: E402
 import runtime_trade_lifecycle as rtl  # noqa: E402
 
 SH = ris.SHANGHAI
@@ -112,12 +116,47 @@ class ExitLifecycleSentinelTest(unittest.TestCase):
             "_fetch_industry_rotation_summary",
             side_effect=AssertionError("unexpected real :18975 industry HTTP call in exit lifecycle tests"),
         )
+        self._leaders_http_guard = mock.patch.object(
+            ris,
+            "fetch_board_top_leaders",
+            return_value=[],
+        )
+        self._rtf_leaders_guard = mock.patch.object(rtf, "fetch_board_top_leaders", return_value=[])
+        self._rtf_names_guard = mock.patch.object(rtf, "fetch_batch_quote_names", return_value={})
+        self._rrc_loopback_guard = mock.patch.object(
+            rrc, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rrc)"),
+        )
+        self._rsct_loopback_guard = mock.patch.object(
+            rsct, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rsct)"),
+        )
+        self._rtf_loopback_guard = mock.patch.object(
+            rtf, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rtf)"),
+        )
+        self._cache_dir_env = mock.patch.dict(
+            os.environ,
+            {"HEATMAP_STOCK_BOARD_CACHE_DIR": str(self.root / "empty_stock_board_cache")},
+            clear=False,
+        )
+        self._cache_dir_env.start()
+        self._rrc_loopback_guard.start()
+        self._rsct_loopback_guard.start()
+        self._rtf_loopback_guard.start()
         self._surge_http_guard.start()
         self._industry_http_guard.start()
+        self._leaders_http_guard.start()
+        self._rtf_leaders_guard.start()
+        self._rtf_names_guard.start()
 
     def tearDown(self) -> None:
+        self._rtf_names_guard.stop()
+        self._rtf_leaders_guard.stop()
+        self._leaders_http_guard.stop()
         self._industry_http_guard.stop()
         self._surge_http_guard.stop()
+        self._rtf_loopback_guard.stop()
+        self._rsct_loopback_guard.stop()
+        self._rrc_loopback_guard.stop()
+        self._cache_dir_env.stop()
         self._tmp.cleanup()
 
     def _precheck(

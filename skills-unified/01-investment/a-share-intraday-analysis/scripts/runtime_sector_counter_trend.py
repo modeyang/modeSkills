@@ -6,10 +6,49 @@ modules can import from here without cycles.
 """
 from __future__ import annotations
 
+import errno
+import json
+import math
+import os
 import re
-from typing import Any
+import stat
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable
+
+from runtime_regime_context import (
+    DEFAULT_SECTOR_HEATMAP_URL,
+    LOOPBACK_HOSTS,
+    fetch_loopback_json,
+    validate_loopback_base_url,
+)
 
 RED_LIGHT_GUARD_NOTE = "红灯防守期·仅作观察池锚定，禁追高开仓"
+
+ENV_SECTOR_HEATMAP_BASE_URL = "SECTOR_HEATMAP_BASE_URL"
+ENV_STOCK_BOARD_CACHE_DIR = "HEATMAP_STOCK_BOARD_CACHE_DIR"
+BOARD_LEADERS_MAX_TIMEOUT_SEC = 1.5
+BOARD_LEADERS_LIMIT = 3
+BOARD_LEADERS_BATCH_SIZE = 50
+BOARD_LEADERS_MAX_BATCHES = 3
+BOARD_LEADERS_PER_BATCH_TIMEOUT_SEC = 0.8
+MEMBERSHIP_INDEX_MAX_BYTES = 16 * 1024 * 1024
+_BOARD_CODE_RE = re.compile(r"^[0-9]{6}\.(?:SH|SZ|BJ|TI)$")
+_STD_ASHARE_CODE_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
+_PREFIX_ASHARE_CODE_RE = re.compile(r"^(SH|SZ|BJ)(\d{6})$")
+_BARE_ASHARE_CODE_RE = re.compile(r"^(\d{6})$")
+_PURE_CODE_NAME_RE = re.compile(r"^(?:SH|SZ|BJ)?\d{6}(?:\.(?:SH|SZ|BJ))?$", re.IGNORECASE)
+_TRAILING_CODE_PAREN_RE = re.compile(r"\s*[\(（]\s*(?:SH|SZ|BJ)?\d{6}(?:\.(?:SH|SZ|BJ))?\s*[\)）]\s*$", re.IGNORECASE)
+_ST_PT_PREFIX_RE = re.compile(r"^(?:XD|XR|DR)?(?:S?\*?ST|PT)")
+_SH_PREFIXES = ("60", "68", "90", "50", "51", "52", "56", "58")
+_SZ_PREFIXES = ("00", "12", "15", "16", "18", "20", "30")
+_BJ_PREFIXES = ("43", "83", "87", "92")
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_VALID_LEADER_STATUSES = frozenset({"valid", "ok"})
+_FALLBACK_ROTATION_STATUSES = frozenset({404, 424, 503})
 
 # Single source of truth reused by runtime_counter_trend_radar.DEFAULT_THEME_KEYWORDS
 # and refined (broad generic tokens excluded) inside COUNTER_TREND_SYNONYM_MAP.
@@ -243,7 +282,403 @@ def sector_chain_cooldown_key(name: str, code: str = "") -> str | None:
     return None
 
 
-def render_sector_surge_card(event: dict[str, Any]) -> str:
+def _resolve_loopback_origin(base_url: str | None = None) -> str | None:
+    raw = str(base_url if base_url is not None else os.environ.get(ENV_SECTOR_HEATMAP_BASE_URL) or DEFAULT_SECTOR_HEATMAP_URL).strip()
+    if not raw:
+        return None
+    try:
+        validated = validate_loopback_base_url(raw)
+        parsed = urllib.parse.urlsplit(validated)
+    except RuntimeError:
+        return None
+    if parsed.hostname not in LOOPBACK_HOSTS or not parsed.netloc:
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc}"
+
+
+def normalize_stock_code(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().upper()
+    if _STD_ASHARE_CODE_RE.fullmatch(text):
+        return text
+    if m := _PREFIX_ASHARE_CODE_RE.fullmatch(text):
+        return f"{m.group(2)}.{m.group(1)}"
+    if m := _BARE_ASHARE_CODE_RE.fullmatch(text):
+        digits = m.group(1)
+        for prefixes, suffix in ((_BJ_PREFIXES, "BJ"), (_SH_PREFIXES, "SH"), (_SZ_PREFIXES, "SZ")):
+            if digits.startswith(prefixes):
+                return f"{digits}.{suffix}"
+    return None
+
+
+def clean_stock_name(raw_name: Any, code: str = "") -> str:
+    if not isinstance(raw_name, str):
+        return ""
+    text = _WS_COLLAPSE_RE.sub(" ", raw_name).strip()
+    if not text:
+        return ""
+    while True:
+        stripped = _TRAILING_CODE_PAREN_RE.sub("", text).strip()
+        if stripped == text:
+            break
+        text = stripped
+    text = text[:32].strip()
+    if not text:
+        return ""
+    upper_text = text.upper()
+    if code:
+        upper_code = code.upper()
+        if upper_text == upper_code or upper_text == upper_code.split(".", 1)[0]:
+            return ""
+    if _PURE_CODE_NAME_RE.fullmatch(upper_text):
+        return ""
+    return text
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) else None
+    if isinstance(value, str) and value.strip():
+        try:
+            num = float(value.strip())
+        except ValueError:
+            return None
+        return num if math.isfinite(num) else None
+    return None
+
+
+def is_st_delisting_or_pt_name(name: Any) -> bool:
+    """Return True if stock name is empty, starts with ST/*ST/SST/S*ST/PT (optional XD/XR/DR), or contains 退."""
+    if not isinstance(name, str):
+        return True
+    cleaned = _WS_COLLAPSE_RE.sub("", unicodedata.normalize("NFKC", name)).upper()
+    if not cleaned:
+        return True
+    return bool(_ST_PT_PREFIX_RE.match(cleaned)) or ("退" in cleaned)
+
+
+def _row_status_ok(row: dict[str, Any], allowed_statuses: frozenset[str] | None) -> bool:
+    if allowed_statuses is not None:
+        raw_status = row.get("status")
+        return isinstance(raw_status, str) and raw_status.strip().lower() in allowed_statuses
+    if "status" in row and row.get("status") is not None:
+        raw_status = row.get("status")
+        return isinstance(raw_status, str) and raw_status.strip().lower() in _VALID_LEADER_STATUSES
+    return True
+
+
+def select_board_top_leaders(
+    rows: Any,
+    *,
+    limit: int = BOARD_LEADERS_LIMIT,
+    allowed_statuses: frozenset[str] | None = None,
+    privacy_checker: Callable[[Any], list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Filter active non-ST A-share leaders (price>0, amount>0, chg>-100%) and sort by change_pct, amount desc."""
+    if not isinstance(rows, list):
+        return []
+    cap = max(0, int(limit))
+    if cap == 0:
+        return []
+    candidates: list[tuple[tuple[float, float, str], dict[str, Any]]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not _row_status_ok(row, allowed_statuses):
+            continue
+        code = normalize_stock_code(row.get("symbol") or row.get("thscode") or row.get("code"))
+        if not code:
+            continue
+        name = clean_stock_name(row.get("name"), code)
+        if not name or is_st_delisting_or_pt_name(name):
+            continue
+        if privacy_checker is not None:
+            try:
+                if privacy_checker(name):
+                    continue
+            except Exception:
+                continue
+        chg = _finite_float(row.get("change_pct"))
+        if chg is None or chg <= -100.0:
+            continue
+        price_val = _finite_float(row.get("price"))
+        if price_val is None or price_val <= 0.0:
+            continue
+        amount_val = _finite_float(row.get("amount"))
+        if amount_val is None or amount_val <= 0.0:
+            continue
+        candidates.append((
+            (-chg, -amount_val, code),
+            {
+                "code": code,
+                "name": name,
+                "price": round(price_val, 4),
+                "change_pct": round(chg, 4),
+                "amount": amount_val,
+                "role": "sector_leader",
+            },
+        ))
+    candidates.sort(key=lambda item: item[0])
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for _, item in candidates:
+        if item["code"] in seen:
+            continue
+        seen.add(item["code"])
+        out.append(item)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def format_top_leaders_line(
+    top_leaders: Any,
+    *,
+    limit: int = BOARD_LEADERS_LIMIT,
+    privacy_checker: Callable[[Any], list[str]] | None = None,
+) -> str:
+    """Format up to limit validated leader rows as '名称1(+X.X%)、名称2(+Y.Y%)、名称3(+Z.Z%)'."""
+    if not isinstance(top_leaders, list):
+        return ""
+    cap = max(0, int(limit))
+    parts: list[str] = []
+    for item in top_leaders:
+        if not isinstance(item, dict):
+            continue
+        if not _row_status_ok(item, None):
+            continue
+        code = normalize_stock_code(item.get("code") or item.get("symbol") or item.get("thscode")) or ""
+        name = clean_stock_name(item.get("name"), code)
+        if not name or is_st_delisting_or_pt_name(name):
+            continue
+        if privacy_checker is not None:
+            try:
+                if privacy_checker(name):
+                    continue
+            except Exception:
+                continue
+        if "price" in item and item.get("price") is not None:
+            p_val = _finite_float(item.get("price"))
+            if p_val is None or p_val <= 0.0:
+                continue
+        if "amount" in item and item.get("amount") is not None:
+            a_val = _finite_float(item.get("amount"))
+            if a_val is None or a_val <= 0.0:
+                continue
+        chg = _finite_float(item.get("change_pct"))
+        if "change_pct" in item and item.get("change_pct") is not None and (chg is None or chg <= -100.0):
+            continue
+        parts.append(f"{name}({chg:+.1f}%)" if chg is not None else name)
+        if len(parts) >= cap:
+            break
+    return "、".join(parts)
+
+
+def resolve_membership_index_path(explicit_path: str | Path | None = None) -> Path:
+    if explicit_path is not None:
+        return Path(explicit_path).expanduser()
+    override = (os.environ.get(ENV_STOCK_BOARD_CACHE_DIR) or "").strip()
+    if override:
+        return Path(override).expanduser() / "membership-index.json"
+    xdg_cache = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+    base = Path(xdg_cache).expanduser() if xdg_cache else (Path.home() / ".cache")
+    return base / "investrag" / "sector-heatmap" / "stock-boards" / "membership-index.json"
+
+
+def _load_board_members_from_cache(
+    board_code: str,
+    *,
+    universe: str | None = None,
+    explicit_path: str | Path | None = None,
+) -> list[tuple[str, str]]:
+    """Read local membership-index.json safely (no symlink/FIFO, bounded size) for board members."""
+    path = resolve_membership_index_path(explicit_path)
+    if path.is_symlink():
+        return []
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return []
+        return []
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MEMBERSHIP_INDEX_MAX_BYTES:
+                return []
+            raw_bytes = fh.read(MEMBERSHIP_INDEX_MAX_BYTES + 1)
+    except OSError:
+        return []
+    if len(raw_bytes) > MEMBERSHIP_INDEX_MAX_BYTES:
+        return []
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), dict):
+        return []
+
+    target_groups = ("concept",) if universe == "concept" else (("industry",) if universe == "industry" else ("concept", "industry"))
+    matched: dict[str, str] = {}
+    for raw_sym, entry in data["rows"].items():
+        if not isinstance(entry, dict):
+            continue
+        code = normalize_stock_code(raw_sym)
+        if not code:
+            continue
+        hit = False
+        for grp in target_groups:
+            items = entry.get(grp)
+            if not isinstance(items, list):
+                continue
+            for board_item in items:
+                if isinstance(board_item, dict) and str(board_item.get("code") or "").strip().upper() == board_code:
+                    hit = True
+                    break
+            if hit:
+                break
+        if not hit:
+            continue
+        cached_name = clean_stock_name(entry.get("name"), code)
+        if cached_name and is_st_delisting_or_pt_name(cached_name):
+            continue
+        matched[code] = cached_name
+    return sorted(matched.items(), key=lambda pair: pair[0])
+
+
+def _fetch_via_cache_and_batch(
+    *,
+    origin: str,
+    board_code: str,
+    universe: str | None,
+    limit: int,
+    deadline: float,
+    fetcher: Callable[[str, float], Any],
+    membership_index_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    members = _load_board_members_from_cache(
+        board_code,
+        universe=universe,
+        explicit_path=membership_index_path,
+    )
+    if not members:
+        return []
+    max_members = BOARD_LEADERS_BATCH_SIZE * BOARD_LEADERS_MAX_BATCHES
+    sliced = members[:max_members]
+    collected_rows: list[dict[str, Any]] = []
+    for start in range(0, len(sliced), BOARD_LEADERS_BATCH_SIZE):
+        rem = deadline - time.monotonic()
+        if rem <= 0.05:
+            break
+        batch = sliced[start : start + BOARD_LEADERS_BATCH_SIZE]
+        batch_codes = [c for c, _ in batch]
+        name_map = {c: nm for c, nm in batch if nm}
+        url = f"{origin}/api/quotes/batch?codes={urllib.parse.quote(','.join(batch_codes), safe=',')}"
+        batch_timeout = min(BOARD_LEADERS_PER_BATCH_TIMEOUT_SEC, rem)
+        try:
+            payload = fetcher(url, batch_timeout)
+        except Exception:
+            break
+        if not isinstance(payload, dict):
+            break
+        http_status = payload.get("http_status")
+        if http_status is not None and (isinstance(http_status, bool) or not isinstance(http_status, int) or http_status >= 400):
+            break
+        quotes = payload.get("quotes")
+        if not isinstance(quotes, dict):
+            break
+        for c in batch_codes:
+            q_row = quotes.get(c)
+            if not isinstance(q_row, dict):
+                continue
+            merged = dict(q_row)
+            merged.setdefault("code", c)
+            if not clean_stock_name(merged.get("name"), c) and c in name_map:
+                merged["name"] = name_map[c]
+            collected_rows.append(merged)
+    return select_board_top_leaders(collected_rows, limit=limit, allowed_statuses=frozenset({"ok"}))
+
+
+def fetch_board_top_leaders(
+    board_code: str,
+    *,
+    universe: str | None = None,
+    limit: int = BOARD_LEADERS_LIMIT,
+    base_url: str | None = None,
+    timeout: float = BOARD_LEADERS_MAX_TIMEOUT_SEC,
+    http_fetcher: Callable[[str, float], Any] | None = None,
+    membership_index_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch top non-ST leaders via /api/rotation/boards (industry) or membership-index.json + /api/quotes/batch (<=1.5s, fail-open)."""
+    code = str(board_code or "").strip().upper()
+    if not _BOARD_CODE_RE.fullmatch(code):
+        return []
+    cap = int(limit)
+    if cap < 1:
+        return []
+    t_val = _finite_float(timeout)
+    if t_val is None or t_val <= 0.0:
+        return []
+    eff_timeout = min(t_val, BOARD_LEADERS_MAX_TIMEOUT_SEC)
+    origin = _resolve_loopback_origin(base_url)
+    if origin is None:
+        return []
+
+    fetcher: Callable[[str, float], Any] = http_fetcher or (lambda u, t: fetch_loopback_json(u, timeout=t))
+    quoted_code = urllib.parse.quote(code, safe=".")
+    deadline = time.monotonic() + eff_timeout
+
+    if universe == "industry":
+        rot_url = f"{origin}/api/rotation/boards/{quoted_code}?window=15&universe=industry&sort=relative_strength&limit=100"
+        should_fallback = False
+        try:
+            payload = fetcher(rot_url, min(eff_timeout, max(0.05, deadline - time.monotonic())))
+            if isinstance(payload, dict):
+                status = payload.get("http_status")
+                if status is None or (not isinstance(status, bool) and isinstance(status, int) and status < 400):
+                    leaders = select_board_top_leaders(
+                        payload.get("rows"),
+                        limit=cap,
+                        allowed_statuses=frozenset({"valid"}),
+                    )
+                    if leaders:
+                        return leaders
+                    should_fallback = True
+                elif status in _FALLBACK_ROTATION_STATUSES:
+                    should_fallback = True
+            else:
+                return []
+        except urllib.error.HTTPError as exc:
+            if exc.code in _FALLBACK_ROTATION_STATUSES:
+                should_fallback = True
+            else:
+                return []
+        except Exception:
+            return []
+        if not should_fallback or (deadline - time.monotonic()) < 0.15:
+            return []
+
+    return _fetch_via_cache_and_batch(
+        origin=origin,
+        board_code=code,
+        universe=universe,
+        limit=cap,
+        deadline=deadline,
+        fetcher=fetcher,
+        membership_index_path=membership_index_path,
+    )
+
+
+def render_sector_surge_card(
+    event: dict[str, Any],
+    *,
+    privacy_checker: Callable[[Any], list[str]] | None = None,
+) -> str:
     """Render concise local-chat summary card for Event 4A/4B sector alerts."""
     pl = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     channel = str(pl.get("trigger_channel") or "15m_concept_surge")
@@ -291,5 +726,19 @@ def render_sector_surge_card(event: dict[str, Any]) -> str:
     if verbs:
         cat_txt += f" | 动词={','.join(str(v) for v in verbs[:5])}"
     lines.append(cat_txt)
+    checker = privacy_checker
+    if checker is None:
+        try:
+            from runtime_timeline_feed import scan_timeline_privacy as _scan_privacy
+            checker = _scan_privacy
+        except Exception:
+            checker = None
+    leaders_line = format_top_leaders_line(
+        pl.get("top_leaders"),
+        limit=BOARD_LEADERS_LIMIT,
+        privacy_checker=checker,
+    )
+    if leaders_line:
+        lines.append(f"核心领涨：{leaders_line}")
     lines.append(f"灯色：{market_light} | red_light_guard={str(red_guard).lower()} | 仅作观察锚定，不构成投资建议")
     return "\n".join(lines)

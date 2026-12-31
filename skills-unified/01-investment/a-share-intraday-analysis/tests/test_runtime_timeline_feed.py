@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import http.server
 import json
 import os
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,6 +26,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import runtime_intraday_sentinel as ris  # noqa: E402
+import runtime_regime_context as rrc  # noqa: E402
+import runtime_sector_counter_trend as rsct  # noqa: E402
 import runtime_state_chain as rsc  # noqa: E402
 import runtime_timeline_feed as rtf  # noqa: E402
 
@@ -143,10 +149,44 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
         self.timeline_dir = self.root / "env_timeline"
         self.state_dir = self.root / "state"
         self.sentinel_dir = self.state_dir / "sentinel"
-        self._env_patch = patch.dict(os.environ, {"MODEBOT_TIMELINE_DIR": str(self.timeline_dir)}, clear=False)
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "MODEBOT_TIMELINE_DIR": str(self.timeline_dir),
+                "HEATMAP_STOCK_BOARD_CACHE_DIR": str(self.root / "empty_stock_board_cache"),
+            },
+            clear=False,
+        )
         self._env_patch.start()
+        self._guard_rrc_http = patch.object(
+            rrc, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rrc)"),
+        )
+        self._guard_rsct_http = patch.object(
+            rsct, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rsct)"),
+        )
+        self._guard_rtf_http = patch.object(
+            rtf, "fetch_loopback_json", side_effect=AssertionError("unexpected real loopback HTTP call (rtf)"),
+        )
+        self._guard_leaders = patch.object(rsct, "fetch_board_top_leaders", return_value=[])
+        self._guard_tl_leaders = patch.object(rtf, "fetch_board_top_leaders", return_value=[])
+        self._guard_tl_names = patch.object(rtf, "fetch_batch_quote_names", return_value={})
+        self._guard_ris_leaders = patch.object(ris, "fetch_board_top_leaders", return_value=[])
+        self._guard_rrc_http.start()
+        self._guard_rsct_http.start()
+        self._guard_rtf_http.start()
+        self._guard_leaders.start()
+        self._guard_tl_leaders.start()
+        self._guard_tl_names.start()
+        self._guard_ris_leaders.start()
 
     def tearDown(self) -> None:
+        self._guard_ris_leaders.stop()
+        self._guard_tl_names.stop()
+        self._guard_tl_leaders.stop()
+        self._guard_leaders.stop()
+        self._guard_rtf_http.stop()
+        self._guard_rsct_http.stop()
+        self._guard_rrc_http.stop()
         self._env_patch.stop()
         self._tmp.cleanup()
 
@@ -1250,6 +1290,593 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
                     cmd.extend([k, v])
             cp_m = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(cp_m.returncode, 1, f"expected exit 1 when missing {missing}")
+
+    # ------------------------------------------------------------------ Item 361 Part 3: Top leaders, catalyst names, P2 shorthand regex
+
+    def _start_stub_server(self, handler_fn: Any) -> tuple[http.server.ThreadingHTTPServer, str]:
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                status, body = handler_fn(self.path)
+                if status is None:
+                    return
+                raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        host, port = srv.server_address
+        return srv, f"http://{host}:{port}"
+
+    def _closed_loopback_url(self) -> str:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return f"http://127.0.0.1:{port}"
+
+    def _write_membership_cache(self, rows: dict[str, Any]) -> Path:
+        cache_dir = self.root / "stock_board_cache"
+        cache_path = cache_dir / "membership-index.json"
+        _write_json(cache_path, {
+            "version": 1,
+            "source": "hithink-finance",
+            "synced_at": "2026-12-30T09:00:00+08:00",
+            "partial": False,
+            "warnings": [],
+            "rows": rows,
+        })
+        return cache_path
+
+    def test_select_board_top_leaders_filters_and_sorts(self) -> None:
+        rows = [
+            {"symbol": "300001.SZ", "name": "ST样本股", "price": 10.0, "change_pct": 19.9, "amount": 9e8, "status": "ok"},
+            {"symbol": "300002.SZ", "name": "*ST样本股", "price": 5.0, "change_pct": 18.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300003.SZ", "name": "SST样本", "price": 6.0, "change_pct": 17.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300004.SZ", "name": "ＳＴ全角", "price": 7.0, "change_pct": 16.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300005.SZ", "name": "样本退", "price": 1.0, "change_pct": 15.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300006.SZ", "name": "PT样本", "price": 2.0, "change_pct": 14.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "884310.TI", "name": "板块代码误混", "price": 100.0, "change_pct": 13.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "999999", "name": "无效代码", "price": 10.0, "change_pct": 12.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300007.SZ", "name": "缺涨幅", "price": 10.0, "change_pct": None, "amount": 9e8, "status": "ok"},
+            {"symbol": "300008.SZ", "name": "布尔涨幅", "price": 10.0, "change_pct": True, "amount": 9e8, "status": "ok"},
+            {"symbol": "300009.SZ", "name": "NaN涨幅", "price": 10.0, "change_pct": float("nan"), "amount": 9e8, "status": "ok"},
+            {"symbol": "300010.SZ", "name": "300010", "price": 10.0, "change_pct": 11.0, "amount": 9e8, "status": "ok"},
+            {"symbol": "300011.SZ", "name": "停牌零成交", "price": 10.0, "change_pct": 10.5, "amount": 0.0, "status": "ok"},
+            {"symbol": "300012.SZ", "name": "停牌零价", "price": 0.0, "change_pct": 10.4, "amount": 5e8, "status": "ok"},
+            {"symbol": "300013.SZ", "name": "异常跌百", "price": 1.0, "change_pct": -100.0, "amount": 5e8, "status": "ok"},
+            {"symbol": "300014.SZ", "name": "状态异常", "price": 10.0, "change_pct": 10.2, "amount": 5e8, "status": "unavailable"},
+            {"symbol": "300015.SZ", "name": "BEST科技", "price": 22.0, "change_pct": 9.1, "amount": 4e9, "status": "ok"},
+            {"symbol": "300750.SZ", "name": "宁德时代", "price": 210.5, "change_pct": 6.2, "amount": 8e9, "status": "ok"},
+            {"symbol": "002460.SZ", "name": "赣锋锂业", "price": 45.2, "change_pct": 6.2, "amount": 5e9, "status": "ok"},
+            {"symbol": "603799.SH", "name": "华友钴业", "price": 38.0, "change_pct": 8.45, "amount": 3e9, "status": "ok"},
+            {"symbol": "603799.SH", "name": "华友钴业", "price": 38.0, "change_pct": 8.45, "amount": 1e9, "status": "ok"},
+            {"symbol": "002466.SZ", "name": "天齐锂业", "price": 40.0, "change_pct": 4.1, "amount": 2e9, "status": "ok"},
+        ]
+        self.assertFalse(rsct.is_st_delisting_or_pt_name("BEST科技"))
+        self.assertFalse(rsct.is_st_delisting_or_pt_name("APT电子"))
+        self.assertTrue(rsct.is_st_delisting_or_pt_name("XD*ST华信"))
+        self.assertTrue(rsct.is_st_delisting_or_pt_name("PT水仙"))
+        self.assertTrue(rsct.is_st_delisting_or_pt_name("SST前锋"))
+        self.assertTrue(rsct.is_st_delisting_or_pt_name("退市海润"))
+        leaders = rsct.select_board_top_leaders(rows, limit=3, allowed_statuses=frozenset({"ok"}))
+        self.assertEqual([r["code"] for r in leaders], ["300015.SZ", "603799.SH", "300750.SZ"])
+        self.assertEqual([r["name"] for r in leaders], ["BEST科技", "华友钴业", "宁德时代"])
+        self.assertTrue(all(r["role"] == "sector_leader" for r in leaders))
+        self.assertEqual(rsct.format_top_leaders_line(leaders), "BEST科技(+9.1%)、华友钴业(+8.4%)、宁德时代(+6.2%)")
+        self.assertEqual(rsct.format_top_leaders_line([]), "")
+
+    def test_fetch_board_top_leaders_cache_batch_fallback_and_ssrf_guards(self) -> None:
+        # Build local membership-index.json with concept 885459.TI (120 valid non-ST + 2 ST) and industry 884999.TI.
+        cache_rows: dict[str, Any] = {
+            "300001.SZ": {"name": "ST过滤股", "industry": [{"code": "884999.TI", "name": "回退行业"}], "concept": [{"code": "885459.TI", "name": "网络安全"}]},
+            "300002.SZ": {"name": "退市样本", "industry": [], "concept": [{"code": "885459.TI", "name": "网络安全"}]},
+            "300015.SZ": {"name": "BEST科技", "industry": [{"code": "884999.TI", "name": "回退行业"}], "concept": [{"code": "885459.TI", "name": "网络安全"}]},
+        }
+        for i in range(119):
+            c = f"00{i:04d}.SZ"
+            cache_rows[c] = {"name": f"样本{i:03d}", "industry": [], "concept": [{"code": "885459.TI", "name": "网络安全"}]}
+        cache_path = self._write_membership_cache(cache_rows)
+        sym_cache = self.root / "sym_membership.json"
+        sym_cache.symlink_to(cache_path)
+
+        seen_paths: list[str] = []
+
+        def _handler(path: str) -> tuple[int, Any]:
+            seen_paths.append(path)
+            if path.startswith("/api/rotation/boards/884310.TI"):
+                return 200, {"rows": [{"symbol": "300750.SZ", "name": "宁德时代", "price": 210.0, "change_pct": 7.3, "amount": 9e9, "status": "valid"}]}
+            if path.startswith("/api/rotation/boards/884999.TI"):
+                return 424, {"error": "member_detail_not_retained"}
+            if path.startswith("/api/rotation/boards/884998.TI"):
+                return 503, {"error": "warming"}
+            if path.startswith("/api/rotation/boards/884997.TI"):
+                return 404, {"error": "missing"}
+            if path.startswith("/api/quotes/batch?codes="):
+                raw_codes = path.split("codes=", 1)[1].split(",")
+                quotes: dict[str, Any] = {}
+                for idx, code in enumerate(raw_codes):
+                    if code == "300015.SZ":
+                        quotes[code] = {"code": code, "name": "BEST科技", "price": 22.0, "change_pct": 9.8, "amount": 5e9, "status": "ok"}
+                    elif code == "000118.SZ":
+                        quotes[code] = {"code": code, "name": "样本118", "price": 15.0, "change_pct": 8.2, "amount": 4e9, "status": "ok"}
+                    elif code == "000005.SZ":
+                        quotes[code] = {"code": code, "name": "停牌零额", "price": 10.0, "change_pct": 9.9, "amount": 0.0, "status": "ok"}
+                    elif code == "000006.SZ":
+                        quotes[code] = {"code": code, "name": "无效状态", "price": 10.0, "change_pct": 9.7, "amount": 1e9, "status": "unavailable"}
+                    else:
+                        quotes[code] = {"code": code, "name": None, "price": 10.0, "change_pct": round((idx % 5) + 0.1, 2), "amount": 1e8, "status": "ok"}
+                return 200, {"schema_version": 1, "quotes": quotes}
+            return 404, {"error": "not found"}
+
+        srv, base_url = self._start_stub_server(_handler)
+        try:
+            self._guard_leaders.stop()
+            self._guard_rsct_http.stop()
+            try:
+                # 1) industry prefers /api/rotation/boards/{code} (status == 'valid').
+                ind_ok = rsct.fetch_board_top_leaders("884310.TI", universe="industry", base_url=base_url, timeout=1.0, membership_index_path=cache_path)
+                self.assertEqual([r["code"] for r in ind_ok], ["300750.SZ"])
+
+                # 2) industry 424 falls back to membership-index.json + /api/quotes/batch (never /api/stocks!).
+                ind_fb = rsct.fetch_board_top_leaders("884999.TI", universe="industry", base_url=base_url, timeout=1.0, membership_index_path=cache_path)
+                self.assertEqual([r["code"] for r in ind_fb], ["300015.SZ"])
+
+                # 3) industry 503/404 with missing cache fails open cleanly to [].
+                self.assertEqual(rsct.fetch_board_top_leaders("884998.TI", universe="industry", base_url=base_url, timeout=0.5), [])
+                self.assertEqual(rsct.fetch_board_top_leaders("884997.TI", universe="industry", base_url=base_url, timeout=0.5), [])
+
+                # 4) concept reads 120 non-ST members in 3 batches (50+50+20) via /api/quotes/batch and ranks top 3.
+                con_ok = rsct.fetch_board_top_leaders("885459.TI", universe="concept", base_url=base_url, timeout=1.5, membership_index_path=cache_path)
+                self.assertEqual([r["code"] for r in con_ok[:2]], ["300015.SZ", "000118.SZ"])
+                self.assertEqual(len(con_ok), 3)
+                # Ensure ST/suspended/unavailable excluded and 0 calls to /api/stocks.
+                self.assertFalse(any(p.startswith("/api/stocks") for p in seen_paths))
+
+                # 5) symlink cache refused, closed port / non-loopback / userinfo fail-open silently.
+                self.assertEqual(rsct.fetch_board_top_leaders("885459.TI", universe="concept", base_url=base_url, timeout=0.5, membership_index_path=sym_cache), [])
+                self.assertEqual(rsct.fetch_board_top_leaders("885459.TI", universe="concept", base_url=self._closed_loopback_url(), timeout=0.5, membership_index_path=cache_path), [])
+                self.assertEqual(rsct.fetch_board_top_leaders("885459.TI", universe="concept", base_url="https://example.com", timeout=0.5, membership_index_path=cache_path), [])
+                self.assertEqual(rsct.fetch_board_top_leaders("885459.TI", universe="concept", base_url="http://user:pass@127.0.0.1:18975", timeout=0.5, membership_index_path=cache_path), [])
+
+                # 6) Budget exhaustion stops multi-batch fetching cleanly.
+                batch_calls = 0
+
+                def _slow_batch(_url: str, _t: float) -> dict[str, Any]:
+                    nonlocal batch_calls
+                    batch_calls += 1
+                    time.sleep(0.35)
+                    return {"quotes": {}}
+
+                rsct.fetch_board_top_leaders(
+                    "885459.TI", universe="concept", base_url=base_url, timeout=0.4,
+                    http_fetcher=_slow_batch, membership_index_path=cache_path,
+                )
+                self.assertEqual(batch_calls, 1)
+            finally:
+                self._guard_rsct_http.start()
+                self._guard_leaders.start()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        self.assertEqual(sum(1 for p in seen_paths if p.startswith("/api/quotes/batch?codes=") and "000118.SZ" in p), 1)
+        self.assertFalse(any("/api/stocks" in p for p in seen_paths))
+
+    def test_loopback_http_blocks_redirect_userinfo_oversize_and_ignores_proxy(self) -> None:
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/redir":
+                    self.send_response(302)
+                    self.send_header("Location", "http://127.0.0.1:9/evil")
+                    self.end_headers()
+                    return
+                if self.path == "/big":
+                    raw = b'{"data":"' + b"x" * 2048 + b'"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                raw = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        host, port = srv.server_address
+        base_url = f"http://{host}:{port}"
+        try:
+            with self.assertRaises(RuntimeError):
+                rrc.validate_loopback_base_url("http://u:p@127.0.0.1:18975")
+            with self.assertRaises(RuntimeError):
+                rrc.validate_loopback_base_url("https://example.com")
+            self._guard_rrc_http.stop()
+            try:
+                with self.assertRaises(RuntimeError):
+                    rrc.fetch_loopback_json(f"{base_url}/redir", timeout=1.0)
+                with self.assertRaises(RuntimeError):
+                    rrc.fetch_loopback_json(f"{base_url}/big", timeout=1.0, max_bytes=256)
+                with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1"}, clear=False):
+                    self.assertEqual(rrc.fetch_loopback_json(f"{base_url}/ok", timeout=1.0), {"ok": True})
+            finally:
+                self._guard_rrc_http.start()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_mainline_leaders_card_timeline_and_unlocked_fetch(self) -> None:
+        rt = self.root / "leaders_rt"
+        sn = rt / "sentinel"
+        day = "2026-12-30"
+        now = dt.datetime(2026, 12, 30, 10, 45, tzinfo=SHANGHAI)
+        _write_json(rt / "calendar_2026.json", {
+            "schema_version": 2, "year": 2026, "fetched_at": "2026-12-29T08:00:00+08:00",
+            "source": "synthetic", "rolling_dates_iso": ["2026-12-28", "2026-12-29", day],
+            "rolling_dates_compact": ["20261228", "20261229", "20261230"], "rolling_count": 3,
+            "dates_iso": ["2026-12-28", "2026-12-29", day], "dates_compact": ["20261228", "20261229", "20261230"], "count": 3,
+        })
+        fa_db = self.root / "leaders_fa.db"
+        conn = sqlite3.connect(fa_db)
+        conn.executescript("""
+            CREATE TABLE raw_events (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, source_post_id TEXT, author_username TEXT, author_name TEXT, created_at TEXT, fetched_at TEXT, raw_json TEXT);
+        """)
+        utc_now = now.astimezone(dt.timezone.utc)
+        for idx, author in enumerate(("a1", "a2")):
+            conn.execute(
+                "INSERT INTO raw_events(source, source_post_id, author_username, author_name, created_at, fetched_at, raw_json) VALUES ('x', ?, ?, ?, ?, ?, ?)",
+                (f"p{idx}", author, author, (utc_now - dt.timedelta(minutes=5)).isoformat(), (utc_now - dt.timedelta(minutes=5)).isoformat(), json.dumps({"text": f"电池化学品 涨价催化 #{idx}"})),
+            )
+        conn.commit()
+        conn.close()
+
+        con_fn = lambda _u, _t: {"schema_version": 1, "snapshot_id": "cs1", "snapshot_time": (now - dt.timedelta(seconds=20)).isoformat(), "stale": False, "collection_error": None, "collection_state": "ready", "universe": "ths_concept", "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"}, "summary": {"strengthening": []}}
+        ind_fn = lambda _u, _t: {
+            "schema_version": 1, "snapshot_id": "is1", "snapshot_time": (now - dt.timedelta(seconds=20)).isoformat(),
+            "stale": False, "collection_error": None, "collection_state": "ready", "universe": "ths_industry",
+            "window": {"minutes": 15, "elapsed_minutes": 15.0, "provisional": False, "status": "confirmed"},
+            "benchmark": {"code": "883957.TI", "name": "同花顺全A", "change_pct": -2.44, "status": "available", "missing_reason": None},
+            "market_breadth": {"decliner_share_pct": 82.0, "coverage_pct": 99.8, "status": "supported", "missing_reason": None},
+            "rows": [{"code": "884310.TI", "name": "电池化学品", "status": "strengthening", "amount": 15_630_000_000.0, "absolute_return_pct": 0.4, "relative_strength_pct": 0.9, "daily_change_pct": 3.2, "elapsed_minutes": 15.0, "missing_reason": None, "relative_strength_missing_reason": None, "breadth": {"decliner_share_pct": 20.9, "valid_quote_count": 43, "status": "supported", "missing_reason": None}}],
+        }
+        sentinel_lock_free: list[bool] = []
+        leaders_fixture = [
+            {"code": "603799.SH", "name": "华友钴业", "price": 38.0, "change_pct": 8.5, "amount": 3e9, "role": "sector_leader"},
+            {"code": "300750.SZ", "name": "宁德时代", "price": 210.5, "change_pct": 6.2, "amount": 8e9, "role": "sector_leader"},
+            {"code": "002460.SZ", "name": "赣锋锂业", "price": 45.2, "change_pct": 4.1, "amount": 5e9, "role": "sector_leader"},
+        ]
+
+        def _leaders_spy(code: str, universe: str | None, timeout: float) -> list[dict[str, Any]]:
+            self.assertEqual((code, universe), ("884310.TI", "industry"))
+            self.assertLessEqual(timeout, rsct.BOARD_LEADERS_MAX_TIMEOUT_SEC)
+            fd = os.open(sn / ".sentinel.lock", os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                sentinel_lock_free.append(True)
+            finally:
+                os.close(fd)
+            return leaders_fixture
+
+        rc, summary = ris.run_precheck(
+            now=now, trade_date=day, state_dir=sn, runtime_dir=rt, finagent_db=fa_db,
+            skip_positions=True, skip_market_light=True, skip_finagent=True,
+            concept_rotation_fetcher=con_fn, industry_rotation_fetcher=ind_fn,
+            board_leaders_fetcher=_leaders_spy,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(sentinel_lock_free, [True])
+        self.assertEqual(summary["stats"]["degraded"], 0)
+
+        crc, ev = ris.claim_event(now=now, state_dir=sn, runtime_dir=rt)
+        self.assertEqual(crc, 0)
+        assert ev is not None
+        self.assertIn("核心领涨：华友钴业(+8.5%)、宁德时代(+6.2%)、赣锋锂业(+4.1%)", ev["rendered_card"])
+        arc, ack = ris.ack_event(event_id=ev["event_id"], status="delivered", lease_token=ev["lease_token"], now=now, state_dir=sn, runtime_dir=rt)
+        self.assertEqual((arc, ack["status"]), (0, "delivered"))
+
+        rows = _read_jsonl(rt / "timeline" / f"{day}.jsonl")
+        ml = rows[0]
+        self.assertEqual(ml["category"], "sentinel_mainline")
+        self.assertEqual([t["code"] for t in ml["tickers"]], ["603799.SH", "300750.SZ", "002460.SZ"])
+        self.assertTrue(all(t["role"] == "sector_leader" and t["ma10"] is None for t in ml["tickers"]))
+        self.assertIn("；核心领涨：华友钴业(+8.5%)、宁德时代(+6.2%)、赣锋锂业(+4.1%)", ml["summary"])
+        self.assertIn("；红灯只观察不追高", ml["summary"])
+        self.assertLessEqual(len(ml["summary"]), rtf.SUMMARY_MAX_LEN)
+
+        # Empty leaders must NOT append trailing semicolon or card line.
+        empty_ev = {
+            "event_id": "ml_empty", "trade_date": day, "event_type": "sector_mainline_surge",
+            "created_at": f"{day}T11:00:00+08:00",
+            "payload": {"trigger_channel": "15m_concept_surge", "code": "885459.TI", "name": "网络安全", "daily_change_pct": 2.5, "relative_strength_pct": 1.3, "amount_yi": 68.0, "top_leaders": []},
+        }
+        built_empty = rtf.build_event_from_sentinel_event(empty_ev)
+        assert built_empty is not None
+        self.assertEqual(built_empty["tickers"], [])
+        self.assertNotIn("核心领涨", built_empty["summary"])
+        self.assertFalse(built_empty["summary"].endswith("；"))
+        self.assertNotIn("核心领涨", rsct.render_sector_surge_card(empty_ev))
+
+        # mirror_sentinel_delivered_event fetches leaders unlocked when payload lacks top_leaders.
+        tl_dir = self.root / "ml_mirror_tl"
+        rtf.ensure_private_dir(tl_dir)
+        tl_lock_free: list[bool] = []
+        raw_legacy_ml = {
+            "event_id": "ml_legacy_fetch", "trade_date": day, "event_type": "sector_mainline_surge",
+            "status": "delivered", "created_at": f"{day}T11:05:00+08:00",
+            "payload": {"trigger_channel": "15m_concept_surge", "universe": "concept", "code": "885459.TI", "name": "网络安全", "daily_change_pct": 2.8, "relative_strength_pct": 1.4, "amount_yi": 75.0},
+        }
+
+        def _tl_leader_spy(code: str, universe: str | None, timeout: float) -> list[dict[str, Any]]:
+            self.assertEqual((code, universe), ("885459.TI", "concept"))
+            self.assertLessEqual(timeout, rsct.BOARD_LEADERS_MAX_TIMEOUT_SEC)
+            lock_path = tl_dir / ".timeline.lock"
+            if lock_path.exists():
+                fd = os.open(lock_path, os.O_RDONLY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    tl_lock_free.append(True)
+                finally:
+                    os.close(fd)
+            else:
+                tl_lock_free.append(True)
+            return leaders_fixture
+
+        res_ml = rtf.mirror_sentinel_delivered_event(raw_legacy_ml, timeline_dir=tl_dir, board_leaders_fetcher=_tl_leader_spy)
+        self.assertTrue(res_ml["written"])
+        self.assertEqual(tl_lock_free, [True])
+        self.assertEqual([t["role"] for t in _read_jsonl(tl_dir / f"{day}.jsonl")[0]["tickers"]], ["sector_leader", "sector_leader", "sector_leader"])
+
+    def test_catalyst_name_enrichment_unlocked_priority_and_fallback(self) -> None:
+        tl_dir = self.root / "cat_enrich_tl"
+        day = "2026-12-30"
+
+        # 1) Event already has name (with redundant code parens) -> 0 calls to fetcher, no double parens, title uses 6-digit code.
+        called = 0
+
+        def _should_not_call(codes: list[str], timeout: float) -> dict[str, str]:
+            nonlocal called
+            called += 1
+            return {}
+
+        ev_named = {
+            "event_id": "cat_named", "trade_date": day, "event_type": "catalyst_alert", "status": "delivered",
+            "created_at": f"{day}T10:10:00+08:00",
+            "payload": {
+                "match_kind": "symbol_or_alias",
+                "matched_symbols": [{"code6": "000688", "name": "国城矿业(000688.SZ)", "is_held": True}],
+                "excerpt": "公开催化摘要",
+            },
+        }
+        r1 = rtf.mirror_sentinel_delivered_event(ev_named, timeline_dir=tl_dir, quote_name_fetcher=_should_not_call)
+        self.assertTrue(r1["written"])
+        self.assertEqual(called, 0)
+
+        # 2) Multi-stock (1 invalid skipped, 1 named with parens, 1 missing) queries ONLY missing code and never misbinds top-level bare name.
+        batch_paths: list[str] = []
+
+        def _batch_handler(path: str) -> tuple[int, Any]:
+            batch_paths.append(path)
+            if path == "/api/quotes/batch?codes=300750.SZ":
+                return 200, {"schema_version": 1, "quotes": {"300750.SZ": {"code": "300750.SZ", "name": "宁德时代", "status": "unavailable"}}}
+            if path == "/api/quotes/batch?codes=000688.SZ":
+                return 200, {"schema_version": 1, "quotes": {"000688.SZ": {"code": "000688.SZ", "name": "国城矿业", "status": "unavailable"}}}
+            return 404, {"error": "not found"}
+
+        srv, base_url = self._start_stub_server(_batch_handler)
+        try:
+            self._guard_tl_names.stop()
+            self._guard_rtf_http.stop()
+            try:
+                ev_multi = {
+                    "event_id": "cat_multi", "trade_date": day, "event_type": "catalyst_alert", "status": "delivered",
+                    "created_at": f"{day}T10:12:00+08:00",
+                    "payload": {
+                        "name": "错误顶层裸名不应错绑",
+                        "match_kind": "symbol_or_alias",
+                        "matched_symbols": [
+                            {"code6": "999999", "name": "无效代码"},
+                            {"code6": "000688", "name": "国城矿业(000688)"},
+                            {"code6": "300750", "name": "300750.SZ"},
+                        ],
+                        "excerpt": "多股简称补全测试",
+                    },
+                }
+                r_multi = rtf.mirror_sentinel_delivered_event(ev_multi, timeline_dir=tl_dir, sector_heatmap_url=base_url)
+                self.assertTrue(r_multi["written"])
+
+                # 3) ack_event forwards sector_heatmap_url through to mirror_sentinel_delivered_event.
+                sn = self.root / "ack_rt" / "sentinel"
+                _stage_in_flight_event(
+                    sn, event_id="cat_ack_url", event_type="catalyst_alert",
+                    payload={"match_kind": "symbol_or_alias", "matched_symbols": [{"code6": "000688"}], "excerpt": "ack 透传"},
+                    cooldown_key="catalyst:sym:000688",
+                )
+                arc, ack = ris.ack_event(
+                    event_id="cat_ack_url", status="delivered", lease_token="tok_test_1",
+                    state_dir=sn, runtime_dir=self.root / "ack_rt", sector_heatmap_url=base_url,
+                )
+                self.assertEqual((arc, ack["status"]), (0, "delivered"))
+            finally:
+                self._guard_rtf_http.start()
+                self._guard_tl_names.start()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 4) Unreachable batch quotes -> safe fallback to 盘中催化：000688.SZ (still unlocked).
+        lock_free: list[bool] = []
+
+        def _failing_names(codes: list[str], timeout: float) -> dict[str, str]:
+            self.assertEqual(codes, ["000688.SZ"])
+            self.assertLessEqual(timeout, rtf.BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC)
+            fd = os.open(tl_dir / ".timeline.lock", os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                lock_free.append(True)
+            finally:
+                os.close(fd)
+            raise TimeoutError("simulated timeout")
+
+        ev_fallback = {
+            "event_id": "cat_fallback", "trade_date": day, "event_type": "catalyst_alert", "status": "delivered",
+            "created_at": f"{day}T10:20:00+08:00",
+            "payload": {"match_kind": "symbol_or_alias", "matched_symbols": [{"code6": "000688"}], "excerpt": "超时回退测试"},
+        }
+        r3 = rtf.mirror_sentinel_delivered_event(ev_fallback, timeline_dir=tl_dir, quote_name_fetcher=_failing_names)
+        self.assertTrue(r3["written"])
+        self.assertEqual(lock_free, [True])
+
+        self.assertIn("/api/quotes/batch?codes=300750.SZ", batch_paths)
+        self.assertIn("/api/quotes/batch?codes=000688.SZ", batch_paths)
+        rows = {r["dedupe_key"]: r for r in _read_jsonl(tl_dir / f"{day}.jsonl")}
+        self.assertEqual(rows["sentinel:cat_named"]["title"], "盘中催化：国城矿业(000688)")
+        self.assertEqual(rows["sentinel:cat_named"]["tickers"][0]["name"], "国城矿业")
+        self.assertEqual(rows["sentinel:cat_multi"]["title"], "盘中催化：国城矿业(000688)")
+        self.assertEqual([t["name"] for t in rows["sentinel:cat_multi"]["tickers"]], ["国城矿业", "宁德时代"])
+        self.assertEqual(rows["sentinel:cat_fallback"]["title"], "盘中催化：000688.SZ")
+        self.assertEqual(rows["sentinel:cat_fallback"]["tickers"][0]["name"], "")
+        ack_rows = _read_jsonl(self.root / "ack_rt" / "timeline" / f"{day}.jsonl")
+        self.assertEqual(ack_rows[0]["title"], "盘中催化：国城矿业(000688)")
+
+    def test_mainline_secondary_clean_tiered_truncation_and_backfill_zero_http(self) -> None:
+        day = "2026-12-30"
+        # Secondary cleaning strips ST / private-dirty name without dropping entire mainline event.
+        dirty_ev = {
+            "event_id": "ml_dirty", "trade_date": day, "event_type": "sector_mainline_surge",
+            "created_at": f"{day}T10:30:00+08:00",
+            "payload": {
+                "trigger_channel": "15m_concept_surge", "code": "885459.TI", "name": "网络安全",
+                "daily_change_pct": 2.9, "relative_strength_pct": 1.6, "amount_yi": 88.0,
+                "top_leaders": [
+                    {"code": "300001.SZ", "name": "ST风险股", "price": 10.0, "change_pct": 9.9, "amount": 5e8},
+                    {"code": "300002.SZ", "name": "成本85元", "price": 10.0, "change_pct": 8.0, "amount": 5e8},
+                    {"code": "300003.SZ", "name": "盈利5万元", "price": 10.0, "change_pct": 7.8, "amount": 5e8},
+                    {"code": "002268.SZ", "name": "电科网安", "price": 31.1, "change_pct": 7.2, "amount": 2e9},
+                ],
+            },
+        }
+        built_dirty = rtf.build_event_from_sentinel_event(dirty_ev)
+        assert built_dirty is not None
+        self.assertEqual([t["code"] for t in built_dirty["tickers"]], ["002268.SZ"])
+        self.assertIn("核心领涨：电科网安(+7.2%)", built_dirty["summary"])
+        card = rsct.render_sector_surge_card(dirty_ev)
+        self.assertNotIn("ST风险股", card)
+        self.assertNotIn("成本85元", card)
+        self.assertNotIn("盈利5万元", card)
+        self.assertIn("核心领涨：电科网安(+7.2%)", card)
+        self.assertEqual(rtf.append_timeline_event(built_dirty, timeline_dir=self.timeline_dir)["written"], True)
+
+        # Tiered 3 -> 2 -> 1 -> 0 leader degradation under SUMMARY_MAX_LEN=240 (zero mid-token truncation).
+        leaders3 = [
+            {"code": "603799.SH", "name": "华友钴业股份", "price": 38.0, "change_pct": 8.5, "amount": 3e9},
+            {"code": "300750.SZ", "name": "宁德时代新能", "price": 210.5, "change_pct": 6.2, "amount": 8e9},
+            {"code": "002460.SZ", "name": "赣锋锂业集团", "price": 45.2, "change_pct": 4.1, "amount": 5e9},
+        ]
+        # Craft board name lengths so 2 leaders fit, 1 leader fits, and 0 leaders fit cleanly.
+        seen_counts: set[int] = set()
+        for name_len in range(130, 215, 2):
+            ev_long = {
+                "event_id": f"ml_len_{name_len}", "trade_date": day, "event_type": "sector_mainline_surge",
+                "created_at": f"{day}T10:35:00+08:00",
+                "payload": {
+                    "trigger_channel": "counter_trend_alpha", "code": "884310.TI", "name": "锂" * name_len,
+                    "daily_change_pct": 3.2, "alpha_pct": 5.64, "amount_yi": 156.3,
+                    "market_light": "red", "red_light_guard": True, "top_leaders": leaders3,
+                },
+            }
+            rec = rtf.build_event_from_sentinel_event(ev_long)
+            assert rec is not None
+            s = rec["summary"]
+            self.assertLessEqual(len(s), rtf.SUMMARY_MAX_LEN)
+            self.assertTrue(s.endswith("；红灯只观察不追高"))
+            if "；核心领涨：" in s:
+                body_part = s.split("；红灯只观察不追高", 1)[0].split("；核心领涨：", 1)[1]
+                items = body_part.split("、")
+                self.assertTrue(all(it.endswith("%)") for it in items), s)
+                seen_counts.add(len(items))
+            else:
+                self.assertNotIn("核心领涨", s)
+                seen_counts.add(0)
+        self.assertTrue({0, 1, 2, 3}.issubset(seen_counts), seen_counts)
+
+        # Backfill executes ZERO loopback HTTP calls (all fail-loud loopback guards remain active).
+        bf_sc = self.root / "bf_sc"
+        bf_sn = self.root / "bf_sn"
+        bf_tl = self.root / "bf_tl"
+        bf_sc.mkdir(parents=True)
+        _write_json(bf_sn / "archive" / "cat1.json", {
+            "event_id": "bf_cat_1", "trade_date": day, "event_type": "catalyst_alert", "status": "delivered",
+            "created_at": f"{day}T10:15:00+08:00",
+            "payload": {"match_kind": "symbol_or_alias", "matched_symbols": [{"code6": "000688"}]},
+        })
+        _write_json(bf_sn / "archive" / "ml1.json", {
+            "event_id": "bf_ml_1", "trade_date": day, "event_type": "sector_mainline_surge", "status": "delivered",
+            "created_at": f"{day}T10:40:00+08:00",
+            "payload": {"trigger_channel": "15m_concept_surge", "code": "885459.TI", "name": "网络安全", "daily_change_pct": 2.5},
+        })
+        bf_res = rtf.backfill_trade_date(day, state_chain_dir=bf_sc, sentinel_dir=bf_sn, timeline_dir=bf_tl)
+        self.assertEqual(bf_res["written"], 2)
+
+    def test_pr237_p2_thousands_separator_no_false_positive(self) -> None:
+        public_texts = (
+            "碳酸锂成本85,000元/吨",
+            "碳酸锂成本1,234,567.89元/吨",
+            "硅料成本42,000元/吨",
+            "公司预计2026年盈利5亿元",
+            "归母净利润盈利8,000万元",
+        )
+        for text in public_texts:
+            with self.subTest(public=text):
+                self.assertEqual(rtf.scan_timeline_privacy(text), [])
+                res = rtf.append_timeline_event(
+                    _make_base_record(summary=text, dedupe_key=f"p2pub:{text}"),
+                    timeline_dir=self.timeline_dir,
+                )
+                self.assertTrue(res["written"], res)
+
+        private_texts = (
+            "盈利85,000元",
+            "亏损12,500元",
+            "收益5万元",
+            "盈利5万元",
+            "持仓成本85,000元",
+            "成本85,000元",
+            "成本12.5,300",
+            "总资产120万元",
+            "浮盈5万元",
+            "实盘盈利5万元",
+            "公司业绩好但我的实盘盈利5万元",
+            "公司预计盈利5亿元，我亏损12,500元",
+            "公司预计盈利5亿元，盈利85,000元",
+            "买入成本12,345.67元",
+        )
+        for text in private_texts:
+            with self.subTest(private=text):
+                hits = rtf.scan_timeline_privacy(text)
+                self.assertTrue(hits, f"expected privacy block for {text!r}")
+                res = rtf.append_timeline_event(
+                    _make_base_record(summary=text, dedupe_key=f"p2priv:{text}"),
+                    timeline_dir=self.timeline_dir,
+                )
+                self.assertFalse(res["written"])
+                self.assertTrue(res["blocked"])
 
 
 if __name__ == "__main__":
