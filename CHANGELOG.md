@@ -1,5 +1,26 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): `runtime_timeline_feed.py` 新增 `emit` CLI（07:30/09:26 接入时间轴）与 PR #236 P2 收口
+
+- **需求**：将 `07:30` 每日早盘财经汇总与 `09:26` 集合竞价首报接入 M1 脱敏交易时间轴 JSONL（item 360），并收口 PR #236 终审遗留的 2 个极小 P2。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_timeline_feed.py`：
+    - 新增 `emit` 子命令与 `emit_timeline_event()`（纯 stdlib，零新增重导入）：支持简洁单行 flags（`--trade-date`、`--slot`、`--title`、`--summary`、`--timestamp`、`--category`、`--source`、`--market-light`、`--artifact-url`、`--ticker`、`--board`、`--tag`、`--dedupe-key`、`--no-replace`、`--timeline-dir`、`--dry-run`）与拒收 symlink（`O_NOFOLLOW` + 常规文件/大小校验）的 `--payload-file` 合并输入；扩展 `ALLOWED_SOURCES` 纳入 `scheduled_cli` / `pre_market_brief` / `auction_brief` 并提供 `normalize_a_stock_code` 别名。
+    - 规范槽位归一化（如 `07:30` -> `slot_0730`、`09:26` -> `slot_0926`），默认 `dedupe_key=scheduled:{trade_date}:{slot}` 与 `replace_on_dedupe=True`（`--no-replace` 跳过并返回 `exit 0`）；`--market-light none` 置 `None` 避免污染灯色链；复用既有双层 `scan_timeline_privacy()` / `scan_privacy()` fail-closed 隐私闸门与锁/原子写管道，命中私域硬拦截（`exit 2`、不落盘、不回显原值）。
+    - **PR #236 P2-1**：`_YUAN_QTY_RE` 与 `_SHARE_QTY_RE` 支持小数及可选中文量级单位 `(?:[千万])?`，在私域锚词上下文窗口内精准拦截 `5.2万元` / `1.2万股` 等表述，同时保持公开行情/催化（`85,000元/吨`、`每10股派3元`、`50,000手`、`公募重仓AI`）100% 放行。
+    - **PR #236 P2-2**：`resolve_timeline_dir()` 改为惰性与动态基线 `resolve_runtime_dir(None)` 比较并对 `MODEBOT_TIMELINE_DIR` 执行 `.strip()`，消除同时设置 `MODEBOT_INTRADAY_DIR` 与 `MODEBOT_TIMELINE_DIR` 时 hook 与 CLI 落盘分叉。
+  - `tests/test_runtime_timeline_feed.py`：新增 `07:30`/`09:26` 接入、幂等覆盖/`--no-replace`/`--dry-run`、中文量级隐私硬拦截与公开放行、`--payload-file`（含 symlink 拒绝）/路径防穿越/无效 URL 清洗及双环境变量一致性回归单测。
+  - **PR #237 第 1 轮双路 EGM 盲审拔刺收口（4 P1 + 3 P2）**：
+    - `resolve_timeline_dir()` 显式空串/纯空白 `timeline_dir` 或 `runtime_dir` fail-closed 抛 `ValueError`（杜绝回退生产目录）；仅 `env_timeline` 非空时才对比 `resolve_runtime_dir(None)` 并捕获 `ValueError`，防止脏 `MODEBOT_INTRADAY_DIR` 破坏显式隔离 `runtime_dir`。
+    - `emit` 加载 `payload` 后第一时间（早于字段格式校验）全量扫描 `payload` 与原始 CLI 输入（`artifact_url` 原样透传至 `_prepare_candidate`，使含隐私参数 URL 硬拦截 `exit 2`，纯格式非法 URL 仍洗为 `None` 并 `exit 0`）；覆盖字符串 ticker spec 非法 `role` 并移除 `role: ""` 洗白死分支；全部 `ValueError` 与 `main()` 异常兜底改为静态错误消息，严禁向 `stderr` 回显未脱敏原文。
+    - 合并 `dry_run` 分支至 `append_timeline_event(..., dry_run=False)`，隐私拦截在 `--dry-run` 下统一含 `"would_write": False`；`dedupe_key` 先经 `_ws()` 归一化消除连续空白误报 `truncated_by_cap`；统一 CLI 退出码使 `--dry-run` 超限/截断返回 `exit 1`。
+    - 收窄公开财经误杀半径：`_YUAN_QTY_RE` 与 `_PRIVATE_CN_SHORTHAND_RE` 成本分支补充商品单价负向前瞻（放行 `碳酸锂成本降至5.2万元/吨`、`硅料现金成本4.2万元/吨`、`电池单瓦成本0.45元/W`），`_ctx_match()` 对紧邻/白名单动词修饰的公开市场主体（`大股东/控股股东/外资/北向/公募/机构/基金/险资/ETF` + `持股|持仓`）等长脱锚豁免且不削弱私域锚词拦截。
+    - `_load_emit_payload_file()` 增加 `O_NONBLOCK` 防 FIFO 阻塞并采用二进制限长读取 `MAX_DAILY_BYTES + 1` 后 UTF-8 解码；`_pnum()` 先 `round(n, 4)` 再判 `> 0.0`；`_EMIT_SLOT_TIME_RE` 加 `re.ASCII` 并对齐 `"close" -> "15:00"`；统一 `_normalize_ticker_item`/`_normalize_board_item` 公共单元素 helper；`README.md` 注明含 `:` 名称走 `--payload-file`；补齐全部 6 组 P2-3 回归单测。
+  - 更新 `README.md` 与控制面 `control-plane/{registry.json,skills.lock.json}`；保持 `SKILL.md` 零改动。
+- **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测、隔离 `HOME` 下 `tests/skill_harness` 与 `deploy_skills.py` dry-run、`registry validate`、`lock check`、`profile resolve project/modeskills` 与 GitHub Actions 5/5 见本 PR。
+- **限制**：`SKILL.md` 零改动；纯 stdlib，不触碰主仓、宿主 `~/.agents/skills/` 或生产 `~/.local/share/modebot-intraday/`；不自动合并 PR。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_timeline_feed.py,tests/test_runtime_timeline_feed.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 新增脱敏交易时间轴 JSONL 生产端（M1）
 
 - **需求**：为独立只读消费端（`modebot-timeline`）提供确定性、纯 stdlib、强制过隐私闸门的每日脱敏交易时间序列 JSONL 生产端，自动镜像定时分析节点与盘中哨兵已交付事件，且保持 `SKILL.md` 零膨胀。

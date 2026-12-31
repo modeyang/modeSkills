@@ -642,6 +642,615 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
         ins = json.loads(cp_in.stdout)
         self.assertEqual((cp_in.returncode, ins["record_count"], ins["privacy_ok"], ins["light_chain"]), (0, 1, True, ["red"]))
 
+    # ------------------------------------------------------------------ emit CLI & PR #236 P2 fixes
+
+    def test_emit_cli_0730_and_0926_schema_perms_order_and_light_preservation(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "emit_tl"
+
+        # Write 09:26 first (out-of-order) with market_light=none, multiple tickers/boards, invalid code/prices skipped.
+        cp_0926 = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "09:26",
+            "--timestamp", "2026-12-30T09:26:00+08:00",
+            "--source", "auction_brief", "--market-light", "none",
+            "--title", "09:26 集合竞价首报",
+            "--summary", "竞价阶段强弱观察，无全市场宽度不写灯色",
+            "--ticker", "002268:电科网安:31.13:27.82",
+            "--ticker", "sh600519:贵州茅台:1500.5:1480.2:sector_leader",
+            "--ticker", "300750:宁德时代:-10:0",
+            "--ticker", "399001:深成指:10000:9900",
+            "--board", "885459.TI:网络安全:+1.25%",
+            "--board", "881281.TI:电池:2.4",
+            "--tag", "auction_watch",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_0926.returncode, 0, cp_0926.stderr + cp_0926.stdout)
+        self.assertEqual(len(cp_0926.stdout.strip().splitlines()), 1)
+        out_0926 = json.loads(cp_0926.stdout)
+        self.assertTrue(out_0926["written"])
+        self.assertEqual(out_0926["dedupe_key"], "scheduled:2026-12-30:09:26")
+        self.assertTrue(out_0926["event_id"].startswith("tl_"))
+        self.assertEqual(out_0926["record_count"], 1)
+
+        # Write 07:30 second with red market_light and valid https artifact_url.
+        cp_0730 = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--timestamp", "2026-12-30T07:30:00+08:00",
+            "--source", "pre_market_brief", "--market-light", "red",
+            "--artifact-url", "https://share.orca.dev/a/pre0730",
+            "--title", "07:30 早盘财经汇总",
+            "--summary", "隔夜宏观与产业催化汇总，延续防守观察",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_0730.returncode, 0, cp_0730.stderr + cp_0730.stdout)
+        out_0730 = json.loads(cp_0730.stdout)
+        self.assertTrue(out_0730["written"])
+        self.assertEqual(out_0730["dedupe_key"], "scheduled:2026-12-30:07:30")
+        self.assertEqual(out_0730["record_count"], 2)
+
+        day_path = tl_dir / "2026-12-30.jsonl"
+        self.assertEqual(stat.S_IMODE(tl_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(day_path.stat().st_mode), 0o600)
+        rows = _read_jsonl(day_path)
+        self.assertEqual([r["dedupe_key"] for r in rows], ["scheduled:2026-12-30:07:30", "scheduled:2026-12-30:09:26"])
+        for row in rows:
+            self.assertEqual(set(row.keys()), set(rtf.SCHEMA_KEYS))
+            self.assertEqual(row["schema_version"], 1)
+            self.assertEqual(row["category"], "scheduled_brief")
+
+        r0, r1 = rows
+        self.assertEqual((r0["source"], r0["market_light"], r0["artifact_url"]), ("pre_market_brief", "red", "https://share.orca.dev/a/pre0730"))
+        self.assertIn("slot_0730", r0["tags"])
+        self.assertEqual((r1["source"], r1["market_light"]), ("auction_brief", None))
+        self.assertIn("slot_0926", r1["tags"])
+        self.assertIn("auction_watch", r1["tags"])
+        self.assertEqual(r1["tickers"], [
+            {"code": "002268.SZ", "name": "电科网安", "trigger_price": 31.13, "ma10": 27.82, "role": "watch"},
+            {"code": "600519.SH", "name": "贵州茅台", "trigger_price": 1500.5, "ma10": 1480.2, "role": "sector_leader"},
+            {"code": "300750.SZ", "name": "宁德时代", "trigger_price": None, "ma10": None, "role": "watch"},
+        ])
+        self.assertEqual(r1["boards"], [
+            {"code": "885459.TI", "name": "网络安全", "trigger_chg_pct": 1.25},
+            {"code": "881281.TI", "name": "电池", "trigger_chg_pct": 2.4},
+        ])
+
+        ins = rtf.inspect_trade_date("2026-12-30", timeline_dir=tl_dir)
+        self.assertTrue(ins["privacy_ok"])
+        self.assertEqual(ins["light_chain"], ["red"])  # 09:26 None must NOT overwrite 07:30 red
+
+    def test_emit_cli_idempotent_replace_no_replace_and_dry_run(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "emit_idem"
+
+        # --dry-run does not create directory or write file.
+        cp_dry = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "pre_market",
+            "--title", "早盘预演", "--summary", "只校验不落盘",
+            "--timeline-dir", str(tl_dir), "--dry-run",
+        ], capture_output=True, text=True)
+        dry_res = json.loads(cp_dry.stdout)
+        self.assertEqual((cp_dry.returncode, dry_res["written"], dry_res["dry_run"], dry_res["would_write"]), (0, False, True, True))
+        self.assertFalse(tl_dir.exists())
+
+        # Default replace_on_dedupe=True updates summary & artifact_url idempotently.
+        cp_1 = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--timestamp", "2026-12-29T23:30:00Z",
+            "--title", "07:30 首版", "--summary", "首版摘要",
+            "--artifact-url", "https://share.orca.dev/a/v1",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_1.returncode, 0)
+        cp_2 = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--timestamp", "2026-12-30T07:30:00+08:00",
+            "--title", "07:30 修订版", "--summary", "修订摘要" + "字" * 260,
+            "--artifact-url", "https://share.orca.dev/a/v2",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual((cp_2.returncode, json.loads(cp_2.stdout)["written"], json.loads(cp_2.stdout)["record_count"]), (0, True, 1))
+        rows = _read_jsonl(tl_dir / "2026-12-30.jsonl")
+        self.assertEqual((len(rows), rows[0]["title"], rows[0]["artifact_url"]), (1, "07:30 修订版", "https://share.orca.dev/a/v2"))
+        self.assertEqual(len(rows[0]["summary"]), rtf.SUMMARY_MAX_LEN)
+        self.assertEqual(rows[0]["timestamp"], "2026-12-30T07:30:00+08:00")
+
+        # --no-replace skips existing dedupe_key with exit 0.
+        cp_skip = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--title", "07:30 不覆盖", "--summary", "不应写入",
+            "--no-replace", "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        skip_res = json.loads(cp_skip.stdout)
+        self.assertEqual((cp_skip.returncode, skip_res["written"], skip_res["reason"]), (0, False, "duplicate_dedupe_key"))
+        self.assertEqual(_read_jsonl(tl_dir / "2026-12-30.jsonl")[0]["title"], "07:30 修订版")
+
+        # Custom --dedupe-key and default +08:00 timestamp when omitted.
+        cp_custom = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "auction",
+            "--dedupe-key", "custom:2026-12-30:auction_v2",
+            "--title", "竞价自定义键", "--summary", "默认当前东八区时间戳",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_custom.returncode, 0)
+        custom_row = [r for r in _read_jsonl(tl_dir / "2026-12-30.jsonl") if r["dedupe_key"] == "custom:2026-12-30:auction_v2"][0]
+        self.assertTrue(custom_row["timestamp"].endswith("+08:00"))
+        self.assertIn("slot_auction", custom_row["tags"])
+
+        # Invalid --timestamp exits non-zero.
+        cp_bad_ts = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "09:26",
+            "--timestamp", "bad-ts", "--title", "坏时间", "--summary", "测试",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertNotEqual(cp_bad_ts.returncode, 0)
+
+    def test_emit_cli_privacy_hard_block_chinese_units_and_public_allow(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "emit_priv"
+
+        blocked_summaries = [
+            ("实盘持仓 5.2万元", "5.2万元"),
+            ("可卖 1.2万股", "1.2万股"),
+            ("持股 3.5千手", "3.5千手"),
+            ("我的本金 80千元", "80千元"),
+        ]
+        for idx, (text, secret) in enumerate(blocked_summaries):
+            with self.subTest(blocked=text):
+                cp = subprocess.run([
+                    sys.executable, script, "emit",
+                    "--trade-date", "2026-12-30", "--slot", "07:30",
+                    "--dedupe-key", f"priv:{idx}",
+                    "--title", "私域拦截测试", "--summary", text,
+                    "--timeline-dir", str(tl_dir),
+                ], capture_output=True, text=True)
+                res = json.loads(cp.stdout)
+                self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+                self.assertEqual((res["written"], res["blocked"], res["reason"]), (False, True, "privacy_blocked"))
+                self.assertNotIn(secret, cp.stdout)
+                self.assertNotIn(secret, cp.stderr)
+
+        # Disallowed role blocked without echoing raw value.
+        cp_role = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "09:26",
+            "--title", "角色拦截测试", "--summary", "正常公开摘要",
+            "--ticker", "002268:电科网安:31.1:28.0:holding",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        role_res = json.loads(cp_role.stdout)
+        self.assertEqual(cp_role.returncode, 2)
+        self.assertIn("timeline-private-role:disallowed", role_res["privacy_hits"])
+        self.assertNotIn("holding", cp_role.stdout)
+
+        # --payload-file containing private keys blocked (even with --dry-run).
+        bad_payload = self.root / "bad_payload.json"
+        _write_json(bad_payload, {
+            "trade_date": "2026-12-30", "slot": "07:30", "title": "测试", "summary": "公开摘要",
+            "cost_price": 98.765, "shares": 4321,
+        })
+        cp_pl = subprocess.run([
+            sys.executable, script, "emit",
+            "--payload-file", str(bad_payload), "--dry-run", "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        pl_res = json.loads(cp_pl.stdout)
+        self.assertEqual((cp_pl.returncode, pl_res["blocked"], pl_res["dry_run"]), (2, True, True))
+        self.assertNotIn("98.765", cp_pl.stdout)
+        self.assertNotIn("4321", cp_pl.stdout)
+        self.assertFalse((tl_dir / "2026-12-30.jsonl").exists())
+
+        # Public catalyst prose must be 100% allowed.
+        for idx, text in enumerate(("碳酸锂报价 85,000元/吨", "每10股派3元", "涨停封单 50,000手", "公募重仓AI")):
+            with self.subTest(public=text):
+                cp_pub = subprocess.run([
+                    sys.executable, script, "emit",
+                    "--trade-date", "2026-12-30", "--slot", "07:30",
+                    "--dedupe-key", f"pub:{idx}",
+                    "--title", "公开催化", "--summary", text,
+                    "--timeline-dir", str(tl_dir),
+                ], capture_output=True, text=True)
+                self.assertEqual((cp_pub.returncode, json.loads(cp_pub.stdout)["written"]), (0, True), cp_pub.stdout + cp_pub.stderr)
+
+    def test_emit_payload_file_symlink_traversal_and_invalid_artifact_url(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "emit_payload"
+
+        # Valid payload file merged with explicit CLI override; unknown benign key dropped.
+        payload_path = self.root / "emit_ok.json"
+        _write_json(payload_path, {
+            "trade_date": "2026-12-30", "slot": "07:30", "source": "pre_market_brief",
+            "title": "文件标题", "summary": "文件摘要", "extra_benign": "ignored",
+            "tickers": [{"code": "002268", "name": "电科网安", "trigger_price": 30.0}],
+            "boards": [{"code": "885459.TI", "name": "网络安全", "trigger_chg_pct": 1.1}],
+        })
+        cp_ok = subprocess.run([
+            sys.executable, script, "emit",
+            "--payload-file", str(payload_path),
+            "--title", "CLI 覆盖标题",
+            "--artifact-url", "https://u:p@host/report",
+            "--ticker", "002268:电科网安:31.5:28.1:watch",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_ok.returncode, 0, cp_ok.stderr + cp_ok.stdout)
+        row = _read_jsonl(tl_dir / "2026-12-30.jsonl")[0]
+        self.assertEqual((row["title"], row["summary"], row["artifact_url"]), ("CLI 覆盖标题", "文件摘要", None))
+        self.assertEqual(row["tickers"][0]["trigger_price"], 31.5)
+        self.assertNotIn("extra_benign", row)
+
+        # Other invalid artifact URLs sanitized to None.
+        for idx, bad_url in enumerate(("http://share.orca.dev/a", "https://share.orca.dev/a b")):
+            cp_u = subprocess.run([
+                sys.executable, script, "emit",
+                "--trade-date", "2026-12-30", "--slot", "09:26",
+                "--dedupe-key", f"url:{idx}", "--title", "URL 清洗", "--summary", "公开观察",
+                "--artifact-url", bad_url, "--timeline-dir", str(tl_dir),
+            ], capture_output=True, text=True)
+            self.assertEqual(cp_u.returncode, 0)
+        url_rows = [r for r in _read_jsonl(tl_dir / "2026-12-30.jsonl") if str(r["dedupe_key"]).startswith("url:")]
+        self.assertTrue(all(r["artifact_url"] is None for r in url_rows))
+
+        # Symlink payload file refused.
+        sym_payload = self.root / "sym_payload.json"
+        sym_payload.symlink_to(payload_path)
+        cp_sym = subprocess.run([
+            sys.executable, script, "emit",
+            "--payload-file", str(sym_payload), "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertNotEqual(cp_sym.returncode, 0)
+
+        # Invalid trade_date (traversal / calendar) and invalid slot refused.
+        for bad_args in (
+            ["--trade-date", "../evil", "--slot", "07:30"],
+            ["--trade-date", "2026-02-30", "--slot", "07:30"],
+            ["--trade-date", "2026-12-30", "--slot", "25:99"],
+        ):
+            cp_bad = subprocess.run([
+                sys.executable, script, "emit", *bad_args,
+                "--title", "非法参数", "--summary", "应拒绝",
+                "--timeline-dir", str(tl_dir),
+            ], capture_output=True, text=True)
+            self.assertNotEqual(cp_bad.returncode, 0, bad_args)
+
+    def test_dual_env_intraday_and_timeline_dir_consistency(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        env_rt = self.root / "dual_rt"
+        env_tl = self.root / "dual_tl"
+        other_rt = self.root / "other_rt"
+        env_override = {
+            **os.environ,
+            "MODEBOT_INTRADAY_DIR": str(env_rt),
+            "MODEBOT_TIMELINE_DIR": f"  {env_tl}  ",
+        }
+        env_override.pop("MODEBOT_SENTINEL_DIR", None)
+
+        with patch.dict(os.environ, env_override, clear=True):
+            self.assertEqual(rtf.resolve_timeline_dir(), env_tl.resolve())
+            self.assertEqual(rtf.resolve_timeline_dir(runtime_dir=env_rt), env_tl.resolve())
+
+            # state_chain hook (default runtime_dir -> env_rt)
+            rsc.append_observation(_make_state_obs(slot="10:30"))
+            # sentinel hook (default state_dir/runtime_dir -> env_rt/sentinel)
+            _stage_in_flight_event(
+                env_rt / "sentinel", event_id="dual_ack", event_type="market_light_shift",
+                payload={"from_light": "yellow", "to_light": "red", "trigger_reason": "p90_ice_point"},
+                cooldown_key="light:dual",
+            )
+            rc, _ = ris.ack_event(event_id="dual_ack", status="delivered", lease_token="tok_test_1")
+            self.assertEqual(rc, 0)
+            # emit CLI (inherits dual env)
+            cp = subprocess.run([
+                sys.executable, script, "emit",
+                "--trade-date", "2026-12-30", "--slot", "07:30",
+                "--timestamp", "2026-12-30T07:30:00+08:00",
+                "--source", "pre_market_brief", "--title", "07:30 双环境变量",
+                "--summary", "与 hook 写入同一时间轴目录",
+            ], capture_output=True, text=True, env=env_override)
+            self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
+
+            # Custom runtime_dir distinct from MODEBOT_INTRADAY_DIR still isolates to other_rt/timeline.
+            self.assertEqual(rtf.resolve_timeline_dir(runtime_dir=other_rt), (other_rt / "timeline").resolve())
+
+        self.assertFalse((env_rt / "timeline").exists())
+        rows = _read_jsonl(env_tl / "2026-12-30.jsonl")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(
+            [r["dedupe_key"] for r in rows],
+            ["scheduled:2026-12-30:07:30", "sentinel:dual_ack", "state_chain:2026-12-30:10:30"],
+        )
+
+        # Whitespace-only MODEBOT_TIMELINE_DIR falls back to MODEBOT_INTRADAY_DIR/timeline.
+        with patch.dict(os.environ, {"MODEBOT_INTRADAY_DIR": str(env_rt), "MODEBOT_TIMELINE_DIR": "   "}, clear=False):
+            self.assertEqual(rtf.resolve_timeline_dir(), (env_rt / "timeline").resolve())
+
+    # ------------------------------------------------------------------ PR #237 EGM Round-1 Regressions
+
+    def test_egm_r1_public_magnitude_prose_allow_and_private_no_bypass(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "egm_r1_prose"
+
+        public_cases = (
+            "碳酸锂成本降至5.2万元/吨",
+            "硅料现金成本4.2万元/吨",
+            "电池单瓦成本0.45元/W",
+            "大股东减持持股500万股",
+            "北向持股增加120万股",
+            "拟回购1.2万股",
+            "封单3.5千手",
+        )
+        for idx, text in enumerate(public_cases):
+            with self.subTest(public=text):
+                cp = subprocess.run([
+                    sys.executable, script, "emit",
+                    "--trade-date", "2026-12-30", "--slot", "07:30",
+                    "--dedupe-key", f"r1pub:{idx}",
+                    "--title", "早盘公开催化", "--summary", text,
+                    "--timeline-dir", str(tl_dir),
+                ], capture_output=True, text=True)
+                self.assertEqual((cp.returncode, json.loads(cp.stdout)["written"]), (0, True), cp.stdout + cp.stderr)
+
+        private_cases = (
+            "实盘持仓 5.2万元",
+            "可卖 1.2万股",
+            "我的持仓 5000股",
+            "成本 26.54",
+            "公募看好我的持仓5000股",
+            "大股东减持我的持仓5000股",
+        )
+        for idx, text in enumerate(private_cases):
+            with self.subTest(private=text):
+                cp = subprocess.run([
+                    sys.executable, script, "emit",
+                    "--trade-date", "2026-12-30", "--slot", "07:30",
+                    "--dedupe-key", f"r1priv:{idx}",
+                    "--title", "私域拦截回归", "--summary", text,
+                    "--timeline-dir", str(tl_dir),
+                ], capture_output=True, text=True)
+                res = json.loads(cp.stdout)
+                self.assertEqual((cp.returncode, res["written"], res["blocked"], res["reason"]), (2, False, True, "privacy_blocked"), cp.stdout + cp.stderr)
+                self.assertNotIn(text, cp.stdout)
+                self.assertNotIn(text, cp.stderr)
+
+    def test_egm_r1_artifact_url_parity_no_echo_and_ticker_roles(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "egm_r1_sec"
+
+        # CLI artifact_url carrying private query param must hard-block exit 2 (no echo, not written).
+        cp_url_priv = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--title", "链接隐私测试", "--summary", "公开摘要",
+            "--artifact-url", "https://share.orca.dev/r?account_id=ACC1",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        res_url_priv = json.loads(cp_url_priv.stdout)
+        self.assertEqual((cp_url_priv.returncode, res_url_priv["blocked"], res_url_priv["reason"]), (2, True, "privacy_blocked"))
+        self.assertNotIn("ACC1", cp_url_priv.stdout + cp_url_priv.stderr)
+        self.assertFalse((tl_dir / "2026-12-30.jsonl").exists())
+
+        # Purely malformed schemes/creds sanitize to None with exit 0.
+        for idx, bad_url in enumerate(("javascript:alert(1)", "https://u:p@host/report")):
+            cp_u = subprocess.run([
+                sys.executable, script, "emit",
+                "--trade-date", "2026-12-30", "--slot", "09:26",
+                "--dedupe-key", f"r1url:{idx}",
+                "--title", "链接格式清洗", "--summary", "公开观察",
+                "--artifact-url", bad_url, "--timeline-dir", str(tl_dir),
+            ], capture_output=True, text=True)
+            self.assertEqual(cp_u.returncode, 0, cp_u.stdout + cp_u.stderr)
+        rows = _read_jsonl(tl_dir / "2026-12-30.jsonl")
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["artifact_url"] is None for r in rows))
+
+        # Invalid slot with private text: privacy gate fires FIRST (exit 2, no raw echo).
+        cp_slot_priv = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "25:99 实盘持仓 5.2万元",
+            "--title", "槽位隐私", "--summary", "公开摘要",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        res_slot_priv = json.loads(cp_slot_priv.stdout)
+        self.assertEqual((cp_slot_priv.returncode, res_slot_priv["blocked"]), (2, True))
+        self.assertNotIn("5.2万元", cp_slot_priv.stdout + cp_slot_priv.stderr)
+
+        # Invalid slot with sentinel string: format failure exit 1, stderr must NOT echo raw input.
+        cp_slot_raw = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "25:99_RAW_SECRET_9988",
+            "--title", "槽位格式", "--summary", "公开摘要",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_slot_raw.returncode, 1)
+        self.assertNotIn("25:99_RAW_SECRET_9988", cp_slot_raw.stdout + cp_slot_raw.stderr)
+
+        # String ticker spec with invalid code + disallowed role blocked exit 2 without echoing role.
+        cp_str_role = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "09:26",
+            "--title", "字符串角色拦截", "--summary", "公开摘要",
+            "--ticker", "999999:测试:1:2:holding",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        res_str_role = json.loads(cp_str_role.stdout)
+        self.assertEqual((cp_str_role.returncode, res_str_role["blocked"]), (2, True))
+        self.assertIn("timeline-private-role:disallowed", res_str_role["privacy_hits"])
+        self.assertNotIn("holding", cp_str_role.stdout + cp_str_role.stderr)
+
+        # Payload dict ticker with empty role="" must NOT be silently laundered to "watch".
+        empty_role_pl = self.root / "empty_role.json"
+        _write_json(empty_role_pl, {
+            "trade_date": "2026-12-30", "slot": "09:26",
+            "title": "空角色测试", "summary": "公开摘要",
+            "tickers": [{"code": "002268", "name": "电科网安", "role": ""}],
+        })
+        cp_er = subprocess.run([
+            sys.executable, script, "emit",
+            "--payload-file", str(empty_role_pl), "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        res_er = json.loads(cp_er.stdout)
+        self.assertEqual((cp_er.returncode, res_er["blocked"]), (2, True))
+        self.assertIn("timeline-private-role:disallowed", res_er["privacy_hits"])
+
+    def test_egm_r1_resolve_timeline_dir_fail_closed_and_dirty_env(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        isolated_rt = self.root / "valid_iso_rt"
+        env_tl = self.root / "dirty_env_tl"
+
+        # Empty/whitespace explicit timeline_dir or runtime_dir must fail-closed.
+        with self.assertRaises(ValueError):
+            rtf.resolve_timeline_dir("")
+        with self.assertRaises(ValueError):
+            rtf.resolve_timeline_dir("   ")
+        with self.assertRaises(ValueError):
+            rtf.resolve_timeline_dir(runtime_dir="")
+        with self.assertRaises(ValueError):
+            rtf.resolve_timeline_dir(runtime_dir="   ")
+
+        cp_empty = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--title", "空路径拦截", "--summary", "不应回退生产目录",
+            "--timeline-dir", "",
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_empty.returncode, 1)
+
+        # Dirty MODEBOT_INTRADAY_DIR (inside git repo) must NOT break explicit valid isolated runtime_dir.
+        for tl_env_val in (str(env_tl), ""):
+            with self.subTest(env_timeline=tl_env_val):
+                with patch.dict(os.environ, {"MODEBOT_INTRADAY_DIR": str(SKILL_DIR), "MODEBOT_TIMELINE_DIR": tl_env_val}, clear=False):
+                    self.assertEqual(rtf.resolve_timeline_dir(runtime_dir=isolated_rt), (isolated_rt / "timeline").resolve())
+                    res = rtf.append_timeline_event(
+                        _make_base_record(dedupe_key=f"dirty:{bool(tl_env_val)}"),
+                        runtime_dir=isolated_rt,
+                    )
+                    self.assertTrue(res["written"])
+        self.assertFalse(env_tl.exists())
+
+    def test_egm_r1_dry_run_dedupe_ws_and_exit_codes(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "egm_r1_dry"
+
+        # Multi-space dedupe_key must normalize consistently and NOT trigger truncated_by_cap.
+        cp_ws = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--dedupe-key", "a  b",
+            "--title", "空白归一化", "--summary", "验证连续空白键",
+            "--timeline-dir", str(tl_dir), "--dry-run",
+        ], capture_output=True, text=True)
+        ws_res = json.loads(cp_ws.stdout)
+        self.assertEqual((cp_ws.returncode, ws_res["written"], ws_res["dry_run"], ws_res["would_write"], ws_res["dedupe_key"]), (0, False, True, True, "a b"))
+        self.assertIsNone(ws_res["reason"])
+
+        # Write then --dry-run --no-replace returns exit 0, would_write=False, duplicate_dedupe_key.
+        cp_w = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--dedupe-key", "a  b",
+            "--title", "空白归一化", "--summary", "实际写入",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual((cp_w.returncode, json.loads(cp_w.stdout)["written"]), (0, True))
+        cp_dup = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--dedupe-key", "a  b",
+            "--title", "空白归一化", "--summary", "重复预演",
+            "--no-replace", "--timeline-dir", str(tl_dir), "--dry-run",
+        ], capture_output=True, text=True)
+        dup_res = json.loads(cp_dup.stdout)
+        self.assertEqual((cp_dup.returncode, dup_res["would_write"], dup_res["reason"]), (0, False, "duplicate_dedupe_key"))
+
+        # --dry-run hitting privacy returns would_write=False, dry_run=True, blocked=True, exit 2.
+        cp_priv = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "07:30",
+            "--title", "隐私预演", "--summary", "实盘持仓 5.2万元",
+            "--timeline-dir", str(tl_dir), "--dry-run",
+        ], capture_output=True, text=True)
+        priv_res = json.loads(cp_priv.stdout)
+        self.assertEqual((cp_priv.returncode, priv_res["dry_run"], priv_res["would_write"], priv_res["blocked"]), (2, True, False, True))
+
+        # --dry-run hitting record_too_large returns exit 1.
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with patch.object(rtf, "MAX_DAILY_BYTES", 50), redirect_stdout(buf):
+            rc = rtf.main([
+                "emit", "--trade-date", "2026-12-30", "--slot", "07:30",
+                "--title", "超大记录", "--summary", "超过上限的摘要内容",
+                "--timeline-dir", str(tl_dir), "--dry-run",
+            ])
+        big_res = json.loads(buf.getvalue())
+        self.assertEqual((rc, big_res["dry_run"], big_res["would_write"], big_res["reason"]), (1, True, False, "record_too_large"))
+
+    def test_egm_r1_payload_boundaries_ticker_nums_missing_args_and_slots(self) -> None:
+        script = str(SCRIPTS_DIR / "runtime_timeline_feed.py")
+        tl_dir = self.root / "egm_r1_edge"
+
+        # Invalid JSON (with sentinel literal not echoed), non-dict array, oversized payload file.
+        bad_json = self.root / "bad.json"
+        bad_json.write_text("{BAD_SENTINEL_XYZ_777", encoding="utf-8")
+        cp_bj = subprocess.run([sys.executable, script, "emit", "--payload-file", str(bad_json), "--timeline-dir", str(tl_dir)], capture_output=True, text=True)
+        self.assertEqual(cp_bj.returncode, 1)
+        self.assertNotIn("BAD_SENTINEL_XYZ_777", cp_bj.stdout + cp_bj.stderr)
+
+        arr_json = self.root / "arr.json"
+        arr_json.write_text("[]", encoding="utf-8")
+        cp_arr = subprocess.run([sys.executable, script, "emit", "--payload-file", str(arr_json), "--timeline-dir", str(tl_dir)], capture_output=True, text=True)
+        self.assertEqual(cp_arr.returncode, 1)
+
+        big_json = self.root / "big.json"
+        big_json.write_text(json.dumps({"trade_date": "2026-12-30", "slot": "07:30", "title": "大", "summary": "x" * 200}), encoding="utf-8")
+        import io
+        from contextlib import redirect_stderr
+        err_buf = io.StringIO()
+        with patch.object(rtf, "MAX_DAILY_BYTES", 128), redirect_stderr(err_buf):
+            rc_big = rtf.main(["emit", "--payload-file", str(big_json), "--timeline-dir", str(tl_dir)])
+        self.assertEqual(rc_big, 1)
+
+        # Ticker NaN / inf / sub-epsilon (0.00001, 0.00004) sanitize cleanly to None.
+        cp_num = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "close",
+            "--title", "收盘观察", "--summary", "数值边界清洗",
+            "--ticker", "002268:电科网安:NaN:inf",
+            "--ticker", "300750:宁德时代:0.00001:0.00004",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_num.returncode, 0, cp_num.stdout + cp_num.stderr)
+        row = _read_jsonl(tl_dir / "2026-12-30.jsonl")[0]
+        self.assertEqual(row["dedupe_key"], "scheduled:2026-12-30:15:00")
+        self.assertIn("slot_1500", row["tags"])
+        for tk in row["tickers"]:
+            self.assertIsNone(tk["trigger_price"])
+            self.assertIsNone(tk["ma10"])
+
+        # Full-width digits rejected (re.ASCII).
+        cp_fw = subprocess.run([
+            sys.executable, script, "emit",
+            "--trade-date", "2026-12-30", "--slot", "０７:３０",
+            "--title", "全角槽位", "--summary", "应拒绝",
+            "--timeline-dir", str(tl_dir),
+        ], capture_output=True, text=True)
+        self.assertEqual(cp_fw.returncode, 1)
+
+        # Missing required fields exit 1.
+        base_args = {"--trade-date": "2026-12-30", "--slot": "07:30", "--title": "标题", "--summary": "摘要"}
+        for missing in base_args:
+            cmd = [sys.executable, script, "emit", "--timeline-dir", str(tl_dir)]
+            for k, v in base_args.items():
+                if k != missing:
+                    cmd.extend([k, v])
+            cp_m = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(cp_m.returncode, 1, f"expected exit 1 when missing {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()
