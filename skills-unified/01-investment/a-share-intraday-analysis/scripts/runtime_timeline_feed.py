@@ -124,11 +124,11 @@ _PNL_AMOUNT_RE = re.compile(
     r"(?!器件|宇宙|素|旦|宵|朝|代|年|\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))",
     re.IGNORECASE,
 )
-_CLAUSE_SPLIT_RE = re.compile(r"[。！？；;\n]")
+_CLAUSE_SPLIT_RE = re.compile(r"[。！？；;，,、\n]")
 _PUBLIC_EARNINGS_SUBJECT_RE = re.compile(
     r"(?:公司|预计|预增|预亏|预告|快报|年报|中报|季报|一季报|三季报|归母|净利润|扣非|业绩|板块|行业|同比|环比|营收|上市公司|龙头|单车|单机|单吨)"
 )
-_STRONG_PRIVATE_OWNER_RE = re.compile(r"(?:我的|个人|实盘|账户|账号|持仓|持股|本金|仓位)")
+_STRONG_PRIVATE_OWNER_RE = re.compile(r"(?:我的|(?<![自你他她])我|个人|实盘|账户|账号|持仓|持股|本金|仓位)")
 _PRIVATE_CTX_ANCHOR_RE = re.compile(r"(?:持仓|持股|成本|浮盈|浮亏|账户|账号|总资产|可用资金|本金|可卖|实盘|我的)")
 _PUBLIC_HOLDER_ANCHOR_RE = re.compile(
     r"(?P<prefix>(?:大股东|控股股东|外资|北向|公募|机构|基金|险资|ETF)"

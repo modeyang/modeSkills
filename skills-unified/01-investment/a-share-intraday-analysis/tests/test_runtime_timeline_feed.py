@@ -1767,6 +1767,7 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
                 "top_leaders": [
                     {"code": "300001.SZ", "name": "ST风险股", "price": 10.0, "change_pct": 9.9, "amount": 5e8},
                     {"code": "300002.SZ", "name": "成本85元", "price": 10.0, "change_pct": 8.0, "amount": 5e8},
+                    {"code": "300003.SZ", "name": "盈利5万元", "price": 10.0, "change_pct": 7.8, "amount": 5e8},
                     {"code": "002268.SZ", "name": "电科网安", "price": 31.1, "change_pct": 7.2, "amount": 2e9},
                 ],
             },
@@ -1775,7 +1776,11 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
         assert built_dirty is not None
         self.assertEqual([t["code"] for t in built_dirty["tickers"]], ["002268.SZ"])
         self.assertIn("核心领涨：电科网安(+7.2%)", built_dirty["summary"])
-        self.assertNotIn("ST风险股", rsct.render_sector_surge_card(dirty_ev))
+        card = rsct.render_sector_surge_card(dirty_ev)
+        self.assertNotIn("ST风险股", card)
+        self.assertNotIn("成本85元", card)
+        self.assertNotIn("盈利5万元", card)
+        self.assertIn("核心领涨：电科网安(+7.2%)", card)
         self.assertEqual(rtf.append_timeline_event(built_dirty, timeline_dir=self.timeline_dir)["written"], True)
 
         # Tiered 3 -> 2 -> 1 -> 0 leader degradation under SUMMARY_MAX_LEN=240 (zero mid-token truncation).
@@ -1858,6 +1863,8 @@ class RuntimeTimelineFeedTest(unittest.TestCase):
             "浮盈5万元",
             "实盘盈利5万元",
             "公司业绩好但我的实盘盈利5万元",
+            "公司预计盈利5亿元，我亏损12,500元",
+            "公司预计盈利5亿元，盈利85,000元",
             "买入成本12,345.67元",
         )
         for text in private_texts:

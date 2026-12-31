@@ -674,7 +674,11 @@ def fetch_board_top_leaders(
     )
 
 
-def render_sector_surge_card(event: dict[str, Any]) -> str:
+def render_sector_surge_card(
+    event: dict[str, Any],
+    *,
+    privacy_checker: Callable[[Any], list[str]] | None = None,
+) -> str:
     """Render concise local-chat summary card for Event 4A/4B sector alerts."""
     pl = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     channel = str(pl.get("trigger_channel") or "15m_concept_surge")
@@ -722,7 +726,18 @@ def render_sector_surge_card(event: dict[str, Any]) -> str:
     if verbs:
         cat_txt += f" | 动词={','.join(str(v) for v in verbs[:5])}"
     lines.append(cat_txt)
-    leaders_line = format_top_leaders_line(pl.get("top_leaders"), limit=BOARD_LEADERS_LIMIT)
+    checker = privacy_checker
+    if checker is None:
+        try:
+            from runtime_timeline_feed import scan_timeline_privacy as _scan_privacy
+            checker = _scan_privacy
+        except Exception:
+            checker = None
+    leaders_line = format_top_leaders_line(
+        pl.get("top_leaders"),
+        limit=BOARD_LEADERS_LIMIT,
+        privacy_checker=checker,
+    )
     if leaders_line:
         lines.append(f"核心领涨：{leaders_line}")
     lines.append(f"灯色：{market_light} | red_light_guard={str(red_guard).lower()} | 仅作观察锚定，不构成投资建议")
