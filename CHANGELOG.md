@@ -2,23 +2,25 @@
 
 ### feat(a-share-intraday-analysis): 主线突破（4A/4B）附带前 3 领涨股、催化简称兜底与 PR #237 P2 收口
 
-- **需求**：主线突破（4A/4B `sector_mainline_surge`）自动提取前 3 领涨非 ST 核心个股并写入卡片与时间轴；`catalyst_alert` 写入时间轴时兜底补全中文简称（消除 `盘中催化：000688.SZ`）；收口 PR #237 第 2 轮残留的 `_PRIVATE_CN_SHORTHAND_RE` 千分位回溯 P2（item 361 Part 3）。
-- **实现**：
-  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_sector_counter_trend.py`（纯 stdlib，零内部依赖）：
-    - 核实本机 `sector-heatmap` 只读路由（`/api/rotation/boards/{code}`、`/api/stocks?code=...`、`/api/quotes/batch?codes=...`），新增 `is_st_delisting_or_pt_name`、`select_board_top_leaders`、`format_top_leaders_line`、`fetch_board_top_leaders`（仅允许 loopback、硬超时 `<=1.5s`、fail-open 静默返 `[]`；`industry` 优先内存路由并在 404/424/空结果时按剩余预算回退 `/api/stocks`，`concept` 直查 `/api/stocks`）、`fetch_batch_quote_names`（仅允许 loopback、硬超时 `<=1.0s`、fail-open 静默返 `{}`）。
-    - `render_sector_surge_card()` 在 `payload.top_leaders` 非空时于催化门禁行后追加「核心领涨：名称1(+X.X%)、...」一行。
+- **需求**：主线突破（4A/4B `sector_mainline_surge`）自动提取前 3 领涨非 ST 核心个股并同步展示在卡片与时间轴；`catalyst_alert` 写入时间轴时兜底补全中文简称（消除 `盘中催化：000688.SZ`）；收口 PR #237 第 2 轮残留的 `_PRIVATE_CN_SHORTHAND_RE` 千分位回溯 P2（item 361 Part 3）。
+- **实现（含 PR #238 第 1 轮双路 EGM 盲审拔刺：1 P0 + 6 P1 + 2 P2）**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_regime_context.py`：加固共享 loopback HTTP（`validate_loopback_base_url` 拒 userinfo/非 loopback/非法端口；`fetch_loopback_json` 启用 `ProxyHandler({})` + `_NoRedirectHandler` 禁代理/禁 3xx 重定向 SSRF 并限体长 `max_bytes=2 MiB`）。
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_sector_counter_trend.py`：
+    - 彻底移除 5s+ 无缓存且留孤儿 CLI 子进程的 `/api/stocks` 调用；`industry` 优先走内存路由 `/api/rotation/boards/{code}`（要求 `status=="valid"`），404/424/503 或空有效结果回退走本地只读 `membership-index.json`（防 symlink/FIFO/超大文件）+ `/api/quotes/batch`；`concept` 直走 `membership-index.json` + `/api/quotes/batch`（最多 3 批×50 股，单批超时 `min(0.8, remaining)`，总预算 `<=1.5s`，fail-open 返 `[]`）。
+    - 复用 `runtime_regime_context` 共享 loopback HTTP，删除重复 HTTP 客户端与重复 A 股号段表；公开 `normalize_stock_code` 与 `clean_stock_name`（剥离尾部括号代码防双括号）；`fetch_batch_quote_names` 归位至 `runtime_timeline_feed.py`。
+    - `is_st_delisting_or_pt_name` 收紧为前缀正则 `^(?:XD|XR|DR)?(?:S?\*?ST|PT)` + 含 `"退"`（不误杀 `BEST科技`）；`select_board_top_leaders` 与 `format_top_leaders_line` 剔除停牌零价/零成交、`change_pct<=-100%`、异常 `status` 与单条命中隐私的脏名（不拖累整条主线）。
+    - `render_sector_surge_card()` 在有效 `top_leaders` 非空时于催化门禁行后追加「核心领涨：名称1(+X.X%)、...」一行。
   - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_intraday_sentinel.py`：
-    - `_evaluate_sector_surge_events()` 与 `run_precheck()` 支持可选 `board_leaders_fetcher`，选出唯一胜出板块后严格锁外 fail-open 采集前 3 领涨股写入 `payload.top_leaders`（不增加 `degraded` 或 `errors`）。
-    - `_evaluate_position_events()`、`_load_watchlist()` 与 `_evaluate_finagent_events()` 透传已有中文简称至 `catalyst_alert.payload.matched_symbols[].name`。
+    - `_evaluate_sector_surge_events()` 与 `run_precheck()` 支持可选 `board_leaders_fetcher`，选出唯一胜出板块后严格锁外 fail-open 采集前 3 领涨股写入 `payload.top_leaders`（不增加 `degraded` 或 `errors`）；Event 1/watchlist 透传中文简称至 `matched_symbols[].name`；`ack_event()` 与 CLI 支持透传 `--sector-heatmap-url` 至 `mirror_sentinel_delivered_event`。
   - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_timeline_feed.py`：
-    - **PR #237 P2**：`_PRIVATE_CN_SHORTHAND_RE` 将 `(?![\d.])` 收紧为 `(?![\d.]|,\d{3})`，放行 `碳酸锂成本85,000元/吨` 等千分位商品单价，同时保持 `持仓成本85,000元`/`总资产120万元`/`浮盈5万元` 等真实私域金额 100% 拦截。
-    - `_b_mainline()` 透传 `top_leaders` 至 `tickers[]`（`role="sector_leader"`，`ma10=None`）并在 `summary` 末尾拼装 `；核心领涨：名称1(+X.X%)、...`（无领涨时不拼多余分号，严格遵守长度上限与红灯后缀保留）。
-    - `_b_catalyst()` 优先取事件自身简称，标题格式为 `盘中催化：<简称>(<代码>)`，缺简称时回退 `盘中催化：<代码>`；`mirror_sentinel_delivered_event()` 在进入 `_timeline_lock` 前锁外 fail-open 调 `/api/quotes/batch` 补全简称（并对旧版无 `top_leaders` 的 `sector_mainline_surge` 补拉前 3 领涨股）；`build_event_from_sentinel_event()` 保持纯函数零隐式网络 IO。
-  - 补齐离线单测（`test_runtime_timeline_feed.py`、`test_runtime_intraday_sentinel.py`、`test_runtime_exit_lifecycle.py`），新增本地 stub HTTP server 实测超时/连接拒绝/非 200/脏 JSON/非 loopback 拒绝、`.sentinel.lock`/`.timeline.lock` 锁外校验、领涨过滤排序、催化简称补全与回退及 P2 千分位正则回归，并对旧测试加全量离线守卫。
+    - **PR #237 P2 & EGM 拔刺**：`_PRIVATE_CN_SHORTHAND_RE` 整数千分位精确约束为 `(?:\d{1,3}(?:,\d{3})+|\d+)(?!,\d{3})(?:\.\d+)?(?![\d.])`（修复小数 `,300` Nit，放行 `碳酸锂成本85,000元/吨`）；新增 `_has_private_pnl_amount()` 拦截无前缀私域 `盈利85,000元`/`亏损12,500元`/`收益5万元`（仅公域财报主语子句豁免，强私域所有词仍硬拦）。
+    - `_b_mainline()` 执行 `top_leaders` 二次清洗并按 **3→2→1→0 整只领涨股阶梯降级** 放入 `SUMMARY_MAX_LEN=240`（禁止拦腰截断、保留红灯后缀）。
+    - `_extract_catalyst_entries()` 收敛为仅认 `matched_symbols` 与 `tickers`（删除顶层裸 `name`/`code` 错绑兜底，修复跳过无效项索引错位）；`_b_catalyst()` 标题对齐 `_b_defense` 为 `盘中催化：<简称>(<6位码>)`（缺简称回退 `盘中催化：<code>`）；`mirror_sentinel_delivered_event()` 锁外 fail-open 调 `/api/quotes/batch` 补全简称，`build_event_from_sentinel_event()` 保持纯函数零隐式网络 IO。
+  - **P0 测试隔离与 P2 边界回归**：`test_runtime_intraday_sentinel.py`、`test_runtime_exit_lifecycle.py`、`test_runtime_timeline_feed.py` 统一挂 fail-loud `fetch_loopback_json` 守卫与临时空 `HEATMAP_STOCK_BOARD_CACHE_DIR`（消除真实 `:18975` HTTP 逃逸）；补齐缓存+batch、404/424/503 回退、302/userinfo/proxy/限体长、ST/停牌/`BEST科技`、多股防双括号、阶梯降级、`ack_event` URL 透传、`backfill_trade_date` 零 HTTP 及私域盈亏正则回归单测。
   - 更新 `README.md` 与控制面 `control-plane/{registry.json,skills.lock.json}`；保持 `SKILL.md` 零改动。
-- **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测、隔离 `HOME` 下 `tests/skill_harness` 与 `deploy_skills.py` dry-run、`registry validate`、`lock check`、`profile resolve project/modeskills`、隐私扫描与 GitHub Actions 5/5 见本 PR。
-- **限制**：`SKILL.md` 零改动；纯 stdlib，不触碰主仓、宿主目录或自动合并 PR；本机 `:18975` 不可达时静默降级，不阻塞哨兵或时间轴落盘。
-- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_sector_counter_trend.py,runtime_intraday_sentinel.py,runtime_timeline_feed.py},tests/{test_runtime_timeline_feed.py,test_runtime_intraday_sentinel.py,test_runtime_exit_lifecycle.py},README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+- **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测（含全局 `urlopen`/`OpenerDirector.open` spy 确认 0 次真实外发逃逸）、隔离 `HOME` 下 `tests/skill_harness` 与 `deploy_skills.py` dry-run、`registry validate`、`lock check`、`profile resolve project/modeskills`、隐私扫描与 GitHub Actions 5/5 见 PR #238。
+- **限制**：`SKILL.md` 零改动；纯 stdlib，不触碰主仓、宿主目录或自动合并 PR；本机 `:18975` 或 `membership-index.json` 不可达/缺失时静默降级，不阻塞哨兵或时间轴落盘。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/{runtime_regime_context.py,runtime_sector_counter_trend.py,runtime_intraday_sentinel.py,runtime_timeline_feed.py},tests/{test_runtime_timeline_feed.py,test_runtime_intraday_sentinel.py,test_runtime_exit_lifecycle.py},README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
 
 ### feat(a-share-intraday-analysis): `runtime_timeline_feed.py` 新增 `emit` CLI（07:30/09:26 接入时间轴）与 PR #236 P2 收口
 

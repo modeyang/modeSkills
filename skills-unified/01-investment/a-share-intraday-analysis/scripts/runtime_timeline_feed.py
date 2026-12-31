@@ -28,15 +28,26 @@ from runtime_calendar import (
     atomic_write_text, ensure_private_dir, resolve_runtime_dir,
 )
 from runtime_feishu_deliver import scan_privacy
+from runtime_regime_context import (
+    DEFAULT_SECTOR_HEATMAP_URL,
+    LOOPBACK_HOSTS,
+    fetch_loopback_json,
+    validate_loopback_base_url,
+)
 from runtime_sector_counter_trend import (
-    BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC,
     BOARD_LEADERS_LIMIT,
     BOARD_LEADERS_MAX_TIMEOUT_SEC,
-    _clean_stock_name,
-    fetch_batch_quote_names,
+    ENV_SECTOR_HEATMAP_BASE_URL,
+    clean_stock_name,
     fetch_board_top_leaders,
     format_top_leaders_line,
+    is_st_delisting_or_pt_name,
+    normalize_stock_code,
 )
+
+BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC = 1.0
+BATCH_QUOTE_NAMES_MAX_CODES = 50
+normalize_a_stock_code = normalize_stock_code
 
 SCHEMA_VERSION = 1
 ENV_TIMELINE_DIR = "MODEBOT_TIMELINE_DIR"
@@ -74,12 +85,6 @@ _EMIT_SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$", re.ASCII)
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|z|[+-]\d{2}:\d{2})?$")
 _CANONICAL_CST_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
 _SAFE_ASCII_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-_STD_CODE_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
-_PREFIX_CODE_RE = re.compile(r"^(SH|SZ|BJ)(\d{6})$")
-_BARE_CODE_RE = re.compile(r"^(\d{6})$")
-_SH_PREFIXES = ("60", "68", "90", "50", "51", "52", "56", "58")
-_SZ_PREFIXES = ("00", "12", "15", "16", "18", "20", "30")
-_BJ_PREFIXES = ("43", "83", "87", "92")
 _WS_RE = re.compile(r"\s+")
 _CTRL_OR_WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 
@@ -107,13 +112,23 @@ _PRIVATE_KV_RE = re.compile(
 )
 _UNIT_PRICE_NEG_LA = r"(?!\s*(?:[千万亿])?(?:元|RMB|CNY)?\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))"
 _PRIVATE_CN_SHORTHAND_RE = re.compile(
-    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.]|,\d{3})"
+    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?!,\d{3})(?:\.\d+)?(?![\d.])"
     + _UNIT_PRICE_NEG_LA
     + r"|硬?止损(?:位|价)?\s*[:：]?\s*\d"
     r"|(?:浮盈|浮亏)\s*[:：]?\s*[+-]?\d"
     r"|(?:仓位|持仓占比|实盘仓位)\s*[:：]?\s*\d+(?:\.\d+)?\s*%?)",
     re.IGNORECASE,
 )
+_PNL_AMOUNT_RE = re.compile(
+    r"(?:盈利|亏损|收益)\s*[:：]?\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?!,\d{3})(?:\.\d+)?(?![\d.])\s*(?:[千万亿])?(?:元|RMB|CNY)"
+    r"(?!器件|宇宙|素|旦|宵|朝|代|年|\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[。！？；;\n]")
+_PUBLIC_EARNINGS_SUBJECT_RE = re.compile(
+    r"(?:公司|预计|预增|预亏|预告|快报|年报|中报|季报|一季报|三季报|归母|净利润|扣非|业绩|板块|行业|同比|环比|营收|上市公司|龙头|单车|单机|单吨)"
+)
+_STRONG_PRIVATE_OWNER_RE = re.compile(r"(?:我的|个人|实盘|账户|账号|持仓|持股|本金|仓位)")
 _PRIVATE_CTX_ANCHOR_RE = re.compile(r"(?:持仓|持股|成本|浮盈|浮亏|账户|账号|总资产|可用资金|本金|可卖|实盘|我的)")
 _PUBLIC_HOLDER_ANCHOR_RE = re.compile(
     r"(?P<prefix>(?:大股东|控股股东|外资|北向|公募|机构|基金|险资|ETF)"
@@ -275,6 +290,18 @@ def _ctx_match(text: str, rx: re.Pattern[str]) -> bool:
     return any(_PRIVATE_CTX_ANCHOR_RE.search(masked[max(0, m.start() - _CTX_WINDOW):min(len(masked), m.end() + _CTX_WINDOW)]) for m in rx.finditer(text))
 
 
+def _has_private_pnl_amount(text: str) -> bool:
+    for m in _PNL_AMOUNT_RE.finditer(text):
+        prefix = text[max(0, m.start() - _CTX_WINDOW):m.start()]
+        clause = _CLAUSE_SPLIT_RE.split(prefix)[-1]
+        if _STRONG_PRIVATE_OWNER_RE.search(clause):
+            return True
+        if _PUBLIC_EARNINGS_SUBJECT_RE.search(clause):
+            continue
+        return True
+    return False
+
+
 def scan_timeline_privacy(payload: Any) -> list[str]:
     """Fail-closed dual-layer privacy scanner (never echoes raw private values)."""
     hits = set(scan_privacy(payload))
@@ -295,6 +322,7 @@ def scan_timeline_privacy(payload: Any) -> list[str]:
         for label, matched in (
             ("account_id", bool(_ACCOUNT_ID_RE.search(text))), ("private_kv", bool(_PRIVATE_KV_RE.search(text))),
             ("private_cn_shorthand", bool(_PRIVATE_CN_SHORTHAND_RE.search(text))),
+            ("private_pnl_amount", _has_private_pnl_amount(text)),
             ("private_yuan", _ctx_match(text, _YUAN_QTY_RE)), ("share_qty", _ctx_match(text, _SHARE_QTY_RE)),
         ):
             if matched: hits.add(f"timeline-regex:{label}")
@@ -305,19 +333,77 @@ def normalize_market_light(value: Any) -> str | None:
     return (_MARKET_LIGHT_MAP.get(value.strip().lower()) or _MARKET_LIGHT_MAP.get(value.strip())) if isinstance(value, str) else None
 
 
-def normalize_stock_code(raw_code: Any) -> str | None:
-    if not isinstance(raw_code, str): return None
-    text = raw_code.strip().upper()
-    if _STD_CODE_RE.fullmatch(text): return text
-    if m := _PREFIX_CODE_RE.fullmatch(text): return f"{m.group(2)}.{m.group(1)}"
-    if m := _BARE_CODE_RE.fullmatch(text):
-        d = m.group(1)
-        for pfx, sfx in ((_BJ_PREFIXES, "BJ"), (_SH_PREFIXES, "SH"), (_SZ_PREFIXES, "SZ")):
-            if d.startswith(pfx): return f"{d}.{sfx}"
-    return None
+def fetch_batch_quote_names(
+    codes: list[str] | tuple[str, ...],
+    *,
+    base_url: str | None = None,
+    timeout: float = BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC,
+    http_fetcher: Callable[[str, float], Any] | None = None,
+) -> dict[str, str]:
+    """Resolve Chinese stock short names via loopback /api/quotes/batch (strict <=1.0s, fail-open)."""
+    if not isinstance(codes, (list, tuple)):
+        return {}
+    norm_codes: list[str] = []
+    seen: set[str] = set()
+    for raw in codes:
+        norm = normalize_stock_code(raw)
+        if norm and norm not in seen:
+            seen.add(norm)
+            norm_codes.append(norm)
+            if len(norm_codes) >= BATCH_QUOTE_NAMES_MAX_CODES:
+                break
+    if not norm_codes:
+        return {}
+    t_val = _fnum(timeout)
+    if t_val is None or t_val <= 0.0:
+        return {}
+    eff_timeout = min(t_val, BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC)
+    raw_base = str(base_url if base_url is not None else os.environ.get(ENV_SECTOR_HEATMAP_BASE_URL) or DEFAULT_SECTOR_HEATMAP_URL).strip()
+    if not raw_base:
+        return {}
+    try:
+        validated = validate_loopback_base_url(raw_base)
+        parsed = urllib.parse.urlsplit(validated)
+    except RuntimeError:
+        return {}
+    if parsed.hostname not in LOOPBACK_HOSTS or not parsed.netloc:
+        return {}
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc}"
 
+    fetcher: Callable[[str, float], Any] = http_fetcher or (lambda u, t: fetch_loopback_json(u, timeout=t))
+    url = f"{origin}/api/quotes/batch?codes={urllib.parse.quote(','.join(norm_codes), safe=',')}"
+    try:
+        payload = fetcher(url, eff_timeout)
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    http_status = payload.get("http_status")
+    if http_status is not None and (isinstance(http_status, bool) or not isinstance(http_status, int) or http_status >= 400):
+        return {}
 
-normalize_a_stock_code = normalize_stock_code
+    target_set = set(norm_codes)
+    resolved: dict[str, str] = {}
+    quotes = payload.get("quotes")
+    if isinstance(quotes, dict):
+        for raw_key, row in quotes.items():
+            norm_key = normalize_stock_code(raw_key)
+            if not norm_key or norm_key not in target_set or not isinstance(row, dict):
+                continue
+            name = clean_stock_name(row.get("name"), norm_key)
+            if name and not scan_timeline_privacy(name):
+                resolved[norm_key] = name
+    elif isinstance(payload.get("rows"), list):
+        for row in payload["rows"]:
+            if not isinstance(row, dict):
+                continue
+            norm_key = normalize_stock_code(row.get("code") or row.get("symbol") or row.get("thscode"))
+            if not norm_key or norm_key not in target_set:
+                continue
+            name = clean_stock_name(row.get("name"), norm_key)
+            if name and not scan_timeline_privacy(name):
+                resolved[norm_key] = name
+    return resolved
 
 
 def sanitize_artifact_url(url: Any) -> str | None:
@@ -685,42 +771,39 @@ def _extract_catalyst_entries(
             continue
         norm_c = normalize_stock_code(it.get("thscode") or it.get("code") or it.get("code6"))
         if norm_c:
-            cname = _clean_stock_name(it.get("name") or it.get("stock_name"), norm_c)
+            cname = clean_stock_name(it.get("name") or it.get("stock_name"), norm_c)
             if cname and norm_c not in tickers_name_map:
                 tickers_name_map[norm_c] = cname
 
-    top_name_raw = p.get("stock_name") or p.get("name")
     matched_raw = p.get("matched_symbols") if isinstance(p.get("matched_symbols"), list) and p.get("matched_symbols") else []
     if matched_raw:
         source_items: list[dict[str, Any]] = [it for it in matched_raw if isinstance(it, dict)]
     elif raw_tickers_list:
         source_items = [it for it in raw_tickers_list if isinstance(it, dict)]
-    elif p.get("thscode") or p.get("code") or p.get("code6"):
-        source_items = [{
-            "thscode": p.get("thscode"),
-            "code": p.get("code"),
-            "code6": p.get("code6"),
-            "name": top_name_raw,
-            "trigger_price": p.get("trigger_price") or p.get("price"),
-            "ma10": p.get("ma10"),
-        }]
     else:
         source_items = []
 
-    raw_t: list[dict[str, Any]] = []
-    for idx, it in enumerate(source_items):
+    valid_items: list[tuple[str, dict[str, Any]]] = []
+    seen_codes: set[str] = set()
+    for it in source_items:
         code = normalize_stock_code(it.get("thscode") or it.get("code") or it.get("code6"))
-        if not code:
+        if not code or code in seen_codes:
             continue
+        seen_codes.add(code)
+        valid_items.append((code, it))
+
+    single_stock_name = p.get("stock_name") if len(valid_items) == 1 else None
+    raw_t: list[dict[str, Any]] = []
+    for code, it in valid_items:
         name = ""
         for cand in (
             it.get("name"),
             it.get("stock_name"),
             tickers_name_map.get(code),
-            top_name_raw if idx == 0 else None,
+            single_stock_name,
             (resolved_names or {}).get(code),
         ):
-            cleaned = _clean_stock_name(cand, code)
+            cleaned = clean_stock_name(cand, code)
             if cleaned:
                 name = cleaned
                 break
@@ -748,13 +831,57 @@ def _b_catalyst(
         title = f"盘中催化：{theme}"
     elif tickers:
         first_name = tickers[0].get("name") or ""
-        title = f"盘中催化：{first_name}({tickers[0]['code']})" if first_name else f"盘中催化：{tickers[0]['code']}"
+        title = f"盘中催化：{first_name}({tickers[0]['code'][:6]})" if first_name else f"盘中催化：{tickers[0]['code']}"
     else:
         title = "盘中突发催化"
     parts = ([f"主题{theme}"] if theme else []) + ([f"30m独立作者{int(p['distinct_authors_30m'])}位"] if _is_num(p.get("distinct_authors_30m")) else [])
     if isinstance(p.get("hard_catalyst_verbs"), list) and p["hard_catalyst_verbs"]: parts.append("动词:" + "/".join(_ws(str(v)) for v in p["hard_catalyst_verbs"][:4] if v))
     if ex := _ws(p.get("excerpt")): parts.append(ex)
     return {**base, "category": "sentinel_catalyst", "market_light": normalize_market_light(p.get("market_light")), "tags": _dedupe_tags(tags), "title": _truncate_text(title, TITLE_MAX_LEN), "summary": _truncate_text("，".join(parts) or title, SUMMARY_MAX_LEN), "tickers": tickers, "boards": []}
+
+
+def _clean_mainline_leader_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        raw_status = it.get("status")
+        if raw_status is not None and (not isinstance(raw_status, str) or raw_status.strip().lower() not in ("valid", "ok")):
+            continue
+        norm_code = normalize_stock_code(it.get("code") or it.get("symbol") or it.get("thscode") or it.get("code6"))
+        if not norm_code or norm_code in seen:
+            continue
+        name = clean_stock_name(it.get("name"), norm_code)
+        if not name or is_st_delisting_or_pt_name(name) or scan_timeline_privacy(name):
+            continue
+        raw_price = it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price")
+        if raw_price is not None:
+            pv = _fnum(raw_price)
+            if pv is None or pv <= 0.0:
+                continue
+            price_val: float | None = round(pv, 4)
+        else:
+            price_val = None
+        if "amount" in it and it.get("amount") is not None:
+            av = _fnum(it.get("amount"))
+            if av is None or av <= 0.0:
+                continue
+        chg = _fnum(it.get("change_pct"))
+        if "change_pct" in it and it.get("change_pct") is not None and (chg is None or chg <= -100.0):
+            continue
+        seen.add(norm_code)
+        cleaned.append({
+            "code": norm_code,
+            "name": name,
+            "trigger_price": price_val,
+            "change_pct": round(chg, 4) if chg is not None else None,
+            "ma10": None,
+            "role": "sector_leader",
+        })
+        if len(cleaned) >= BOARD_LEADERS_LIMIT:
+            break
+    return cleaned
 
 
 def _b_mainline(
@@ -771,42 +898,25 @@ def _b_mainline(
     boards = _sanitize_boards([{"code": bcode, "name": bname, "trigger_chg_pct": tchg}]) if bcode and bname else []
     payload_leaders = p.get("top_leaders") if isinstance(p.get("top_leaders"), list) and p.get("top_leaders") else None
     leader_source = (
-        [it for it in top_leaders if isinstance(it, dict)][:BOARD_LEADERS_LIMIT]
+        [it for it in top_leaders if isinstance(it, dict)]
         if top_leaders
-        else ([it for it in payload_leaders if isinstance(it, dict)][:BOARD_LEADERS_LIMIT] if payload_leaders else None)
+        else ([it for it in payload_leaders if isinstance(it, dict)] if payload_leaders else None)
     )
     if leader_source is not None:
-        raw_t = []
-        for it in leader_source:
-            norm_code = normalize_stock_code(it.get("code") or it.get("symbol") or it.get("thscode") or it.get("code6"))
-            if not norm_code:
-                continue
-            price_val = it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price")
-            raw_t.append({
-                "code": norm_code,
-                "name": _clean_stock_name(it.get("name"), norm_code),
-                "trigger_price": price_val,
-                "ma10": None,
-                "role": "sector_leader",
-            })
-        leaders_text = format_top_leaders_line(leader_source, limit=BOARD_LEADERS_LIMIT)
+        cleaned_leaders = _clean_mainline_leader_items(leader_source)
+        raw_t = [
+            {"code": it["code"], "name": it["name"], "trigger_price": it["trigger_price"], "ma10": None, "role": "sector_leader"}
+            for it in cleaned_leaders
+        ]
+        leaders_for_summary = cleaned_leaders
     else:
         raw_tickers = [it for it in (p.get("tickers") if isinstance(p.get("tickers"), list) else []) if isinstance(it, dict)]
+        cleaned_tickers = _clean_mainline_leader_items(raw_tickers)
         raw_t = [
-            {
-                "code": it.get("thscode") or it.get("code") or it.get("code6"),
-                "name": it.get("name") or "",
-                "trigger_price": it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price"),
-                "ma10": it.get("ma10"),
-                "role": "sector_leader",
-            }
-            for it in raw_tickers
+            {"code": it["code"], "name": it["name"], "trigger_price": it["trigger_price"], "ma10": None, "role": "sector_leader"}
+            for it in cleaned_tickers
         ]
-        leaders_text = (
-            format_top_leaders_line(raw_tickers, limit=BOARD_LEADERS_LIMIT)
-            if any(_fnum(it.get("change_pct")) is not None for it in raw_tickers)
-            else ""
-        )
+        leaders_for_summary = [it for it in cleaned_tickers if it.get("change_pct") is not None]
     pfx, label = ("逆势主线" if is_4b else "主线加速"), (f"{bname}({bcode})" if bcode else (bname or "板块"))
     parts = [f"{pfx} {label}"] + ([f"当日 {tchg:+.2f}%"] if tchg is not None else [])
     alpha, rel = _fnum(p.get("alpha_pct")), _fnum(p.get("relative_strength_pct"))
@@ -814,11 +924,23 @@ def _b_mainline(
     elif rel is not None: parts.append(f"相对强度 {rel:+.2f}pp")
     if (yi := _fnum(p.get("amount_yi"))) is not None: parts.append(f"成交 {yi:.1f}亿")
     if _is_num(p.get("finagent_catalyst_count")): parts.append(f"24h催化作者 {int(p['finagent_catalyst_count'])}")
-    base_summary = "，".join(parts) + (f"；核心领涨：{leaders_text}" if leaders_text else "")
+    core_text = _ws("，".join(parts))
+    guard_suffix = "；红灯只观察不追高" if guard else ""
+    avail = SUMMARY_MAX_LEN - len(guard_suffix)
+    summary_body = core_text
+    if leaders_for_summary and len(core_text) < avail:
+        for k in range(min(BOARD_LEADERS_LIMIT, len(leaders_for_summary)), 0, -1):
+            line_k = format_top_leaders_line(leaders_for_summary, limit=k, privacy_checker=scan_timeline_privacy)
+            if not line_k:
+                continue
+            cand_body = f"{core_text}；核心领涨：{line_k}"
+            if len(cand_body) <= avail:
+                summary_body = cand_body
+                break
     return {
         **base, "category": "sentinel_mainline", "market_light": normalize_market_light(p.get("market_light")),
         "tags": _dedupe_tags(tags), "title": _truncate_text(f"{pfx}：{label}", TITLE_MAX_LEN),
-        "summary": _truncate_text(base_summary, SUMMARY_MAX_LEN, preserve_suffix="；红灯只观察不追高" if guard else ""),
+        "summary": _truncate_text(summary_body, SUMMARY_MAX_LEN, preserve_suffix=guard_suffix),
         "tickers": _sanitize_tickers(raw_t, default_role="sector_leader"), "boards": boards,
     }
 
@@ -899,7 +1021,7 @@ def mirror_sentinel_delivered_event(
                         norm_code = normalize_stock_code(raw_code)
                         if not norm_code:
                             continue
-                        cleaned = _clean_stock_name(raw_name, norm_code)
+                        cleaned = clean_stock_name(raw_name, norm_code)
                         if cleaned and not scan_timeline_privacy(cleaned):
                             safe_names[norm_code] = cleaned
                     if safe_names:

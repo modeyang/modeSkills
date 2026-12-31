@@ -268,28 +268,59 @@ def index_cache_dir_path(runtime_dir: str | Path | None = None) -> Path:
     return resolve_runtime_dir(runtime_dir) / INDEX_HISTORY_CACHE_DIRNAME
 
 
+DEFAULT_LOOPBACK_MAX_BYTES = 2 * 1024 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect refused ({code})", headers, fp)
+
+
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+
+
 def validate_loopback_base_url(base_url: str) -> str:
-    cleaned = base_url.rstrip("/")
-    parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
+    if not isinstance(base_url, str) or not base_url.strip():
         raise RuntimeError(f"sector-heatmap base_url must be loopback: {base_url}")
+    cleaned = base_url.strip().rstrip("/")
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise RuntimeError(f"sector-heatmap base_url has invalid port: {base_url}") from exc
+    if parsed.scheme.lower() not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
+        raise RuntimeError(f"sector-heatmap base_url must be loopback: {base_url}")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise RuntimeError("sector-heatmap base_url must not contain credentials")
     return cleaned
 
 
-def fetch_loopback_json(url: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    """Read-only loopback JSON fetch preserving structured HTTP error envelopes."""
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
-        raise RuntimeError(f"loopback URL required: {url}")
+def fetch_loopback_json(
+    url: str,
+    *,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+    max_bytes: int = DEFAULT_LOOPBACK_MAX_BYTES,
+) -> dict[str, Any]:
+    """Read-only loopback JSON fetch (no proxy, no redirects, bounded body)."""
+    validate_loopback_base_url(url)
+    limit = max(1, int(max_bytes))
     req = urllib.request.Request(url, headers=UA_HEADERS, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw)
+        with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if isinstance(status, int) and 300 <= status < 400:
+                raise RuntimeError(f"loopback redirect refused: HTTP {status}")
+            raw_bytes = resp.read(limit + 1)
+            if len(raw_bytes) > limit:
+                raise RuntimeError("loopback response exceeds max_bytes")
+            return json.loads(raw_bytes.decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            raise RuntimeError(f"loopback redirect refused: HTTP {exc.code}") from exc
         body = ""
         try:
-            body = exc.read().decode("utf-8", errors="replace")
+            body_bytes = exc.read(min(limit, 65536))
+            body = body_bytes.decode("utf-8", errors="replace")
             parsed_err = json.loads(body)
             if isinstance(parsed_err, dict):
                 parsed_err.setdefault("http_status", exc.code)

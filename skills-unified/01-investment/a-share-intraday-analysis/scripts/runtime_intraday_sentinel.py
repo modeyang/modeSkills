@@ -91,7 +91,7 @@ from runtime_sector_counter_trend import (
     COUNTER_TREND_SYNONYM_MAP,
     OVERBROAD_SHARED_TOKENS,
     RED_LIGHT_GUARD_NOTE,
-    _clean_stock_name,
+    clean_stock_name,
     fetch_board_top_leaders,
     is_counter_trend_defensive_name,
     render_sector_surge_card,
@@ -1966,7 +1966,7 @@ def _evaluate_position_events(
         if len(c6) == 6 and c6.isdigit():
             held_codes6.add(c6)
             if held_names_sink is not None:
-                cleaned_name = _clean_stock_name(pos.get("name"), tc or c6)
+                cleaned_name = clean_stock_name(pos.get("name"), tc or c6)
                 if cleaned_name:
                     held_names_sink[c6] = cleaned_name
 
@@ -3129,7 +3129,7 @@ def _load_watchlist(watchlist_path: Path | None) -> tuple[dict[str, dict[str, An
                 text = str(alias or "").strip()
                 if len(text) >= 2 and not _is_generic_sector_term(text):
                     clean_aliases.append(text)
-            clean_name = _clean_stock_name(item.get("name") or item.get("stock_name"), thscode or code6)
+            clean_name = clean_stock_name(item.get("name") or item.get("stock_name"), thscode or code6)
             symbols[code6] = {
                 "code6": code6,
                 "thscode": thscode if "." in thscode else code6,
@@ -3370,7 +3370,7 @@ def _evaluate_finagent_events(
                 if alias.lower() in lower_text:
                     matched_by.append(f"alias:{alias}")
             if matched_by:
-                item_name = _clean_stock_name((known_names or {}).get(code6), code6) or _clean_stock_name(
+                item_name = clean_stock_name((known_names or {}).get(code6), code6) or clean_stock_name(
                     (watchlist_symbols.get(code6) or {}).get("name"), code6,
                 )
                 sym_entry: dict[str, Any] = {
@@ -5026,6 +5026,7 @@ def ack_event(
     now: dt.datetime | None = None,
     state_dir: str | Path | None = None,
     runtime_dir: str | Path | None = None,
+    sector_heatmap_url: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Acknowledge claimed in_flight event as 'delivered' or 'failed'."""
     norm_status = str(status or "").strip().lower()
@@ -5162,6 +5163,7 @@ def ack_event(
                 mirror_sentinel_delivered_event(
                     delivered_event_snapshot,
                     runtime_dir=aux_dir_for_timeline,
+                    sector_heatmap_url=sector_heatmap_url,
                 )
             except Exception:
                 pass
@@ -5213,6 +5215,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ack.add_argument("--now", default=None)
     p_ack.add_argument("--state-dir", default=None)
     p_ack.add_argument("--runtime-dir", default=None)
+    p_ack.add_argument("--sector-heatmap-url", default=None)
 
     p_hb = sub.add_parser("heartbeat", help="Print privacy-free integer heartbeat counters")
     p_hb.add_argument("--trade-date", default=None)
@@ -5283,6 +5286,7 @@ def main(argv: list[str] | None = None) -> int:
                 now=now_dt,
                 state_dir=args.state_dir,
                 runtime_dir=args.runtime_dir,
+                sector_heatmap_url=args.sector_heatmap_url,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return code
