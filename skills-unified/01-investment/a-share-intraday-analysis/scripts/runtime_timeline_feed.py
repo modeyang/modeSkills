@@ -61,7 +61,7 @@ SCHEMA_KEYS = (
 
 TRADE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})")
-_EMIT_SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+_EMIT_SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$", re.ASCII)
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|z|[+-]\d{2}:\d{2})?$")
 _CANONICAL_CST_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
 _SAFE_ASCII_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -96,13 +96,24 @@ _PRIVATE_KV_RE = re.compile(
     r"position_pct|weight_pct|account_id)\s*[:=\s]\s*[+-]?\d",
     re.IGNORECASE,
 )
+_UNIT_PRICE_NEG_LA = r"(?!\s*(?:[千万亿])?(?:元|RMB|CNY)?\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))"
 _PRIVATE_CN_SHORTHAND_RE = re.compile(
-    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*\d|硬?止损(?:位|价)?\s*[:：]?\s*\d"
-    r"|(?:浮盈|浮亏)\s*[:：]?\s*[+-]?\d|(?:仓位|持仓占比|实盘仓位)\s*[:：]?\s*\d+(?:\.\d+)?\s*%?)"
+    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.])"
+    + _UNIT_PRICE_NEG_LA
+    + r"|硬?止损(?:位|价)?\s*[:：]?\s*\d"
+    r"|(?:浮盈|浮亏)\s*[:：]?\s*[+-]?\d"
+    r"|(?:仓位|持仓占比|实盘仓位)\s*[:：]?\s*\d+(?:\.\d+)?\s*%?)",
+    re.IGNORECASE,
 )
 _PRIVATE_CTX_ANCHOR_RE = re.compile(r"(?:持仓|持股|成本|浮盈|浮亏|账户|账号|总资产|可用资金|本金|可卖|实盘|我的)")
+_PUBLIC_HOLDER_ANCHOR_RE = re.compile(
+    r"(?P<prefix>(?:大股东|控股股东|外资|北向|公募|机构|基金|险资|ETF)"
+    r"(?:拟增持|拟减持|增持|减持|新进|合计|累计|最新|披露|加仓|减仓|调整)?)(?P<anchor>持股|持仓)",
+    re.IGNORECASE,
+)
 _YUAN_QTY_RE = re.compile(
-    r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:[千万])?(?:元|RMB|CNY)(?!器件|宇宙|素|旦|宵|朝|代|年)",
+    r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:[千万])?(?:元|RMB|CNY)"
+    r"(?!器件|宇宙|素|旦|宵|朝|代|年|\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))",
     re.IGNORECASE,
 )
 _SHARE_QTY_RE = re.compile(
@@ -140,7 +151,10 @@ def _fnum(v: Any) -> float | None:
 
 
 def _pnum(v: Any) -> float | None:
-    return round(n, 4) if (n := _fnum(v)) is not None and n > 0.0 else None
+    if (n := _fnum(v)) is None:
+        return None
+    r = round(n, 4)
+    return r if r > 0.0 else None
 
 
 def _fmt_yi(yuan: Any) -> str | None:
@@ -173,22 +187,33 @@ def _dedupe_tags(raw: Any) -> list[str]:
 
 def validate_trade_date(trade_date: Any) -> str:
     if not isinstance(trade_date, str) or not TRADE_DATE_RE.fullmatch(trade_date):
-        raise ValueError(f"invalid trade_date (expected YYYY-MM-DD): {trade_date!r}")
-    dt.date.fromisoformat(trade_date)
+        raise ValueError("invalid trade_date (expected YYYY-MM-DD)")
+    try:
+        dt.date.fromisoformat(trade_date)
+    except ValueError as exc:
+        raise ValueError("invalid trade_date calendar value") from exc
     return trade_date
 
 
 def resolve_timeline_dir(timeline_dir: str | Path | None = None, *, runtime_dir: str | Path | None = None) -> Path:
     """Priority: explicit timeline_dir > custom runtime_dir > MODEBOT_TIMELINE_DIR > default."""
     env_timeline = (os.environ.get(ENV_TIMELINE_DIR) or "").strip()
-    if timeline_dir is not None and str(timeline_dir).strip():
-        target = Path(str(timeline_dir).strip()).expanduser().resolve()
-    elif runtime_dir is not None and str(runtime_dir).strip():
-        rt_resolved = Path(str(runtime_dir).strip()).expanduser().resolve()
-        if rt_resolved != resolve_runtime_dir(None):
-            target = rt_resolved / "timeline"
-        elif env_timeline:
-            target = Path(env_timeline).expanduser().resolve()
+    if timeline_dir is not None:
+        tl_str = str(timeline_dir).strip()
+        if not tl_str:
+            raise ValueError("timeline_dir must be a non-empty path")
+        target = Path(tl_str).expanduser().resolve()
+    elif runtime_dir is not None:
+        rt_str = str(runtime_dir).strip()
+        if not rt_str:
+            raise ValueError("runtime_dir must be a non-empty path")
+        rt_resolved = Path(rt_str).expanduser().resolve()
+        if env_timeline:
+            try:
+                default_rt: Path | None = resolve_runtime_dir(None)
+            except ValueError:
+                default_rt = None
+            target = Path(env_timeline).expanduser().resolve() if (default_rt is not None and rt_resolved == default_rt) else (rt_resolved / "timeline")
         else:
             target = rt_resolved / "timeline"
     elif env_timeline:
@@ -196,16 +221,16 @@ def resolve_timeline_dir(timeline_dir: str | Path | None = None, *, runtime_dir:
     else:
         target = resolve_runtime_dir(None) / "timeline"
     if _is_inside_git_repo(target):
-        raise ValueError(f"timeline directory must be outside any git repository: {target}")
+        raise ValueError("timeline directory must be outside any git repository")
     return target
 
 
 def timeline_file_path(trade_date: str, timeline_dir: Path) -> Path:
     base, cand = timeline_dir.expanduser().resolve(), timeline_dir.expanduser().resolve() / f"{validate_trade_date(trade_date)}.jsonl"
-    if cand.is_symlink(): raise ValueError(f"refusing symlink timeline file: {cand}")
+    if cand.is_symlink(): raise ValueError("refusing symlink timeline file")
     resolved = cand.resolve()
     if resolved.parent != base or not resolved.is_relative_to(base):
-        raise ValueError(f"timeline path escapes timeline directory: {resolved}")
+        raise ValueError("timeline path escapes timeline directory")
     return resolved
 
 
@@ -237,15 +262,21 @@ def _iter_kv(node: Any) -> Iterator[tuple[str, str]]:
 
 
 def _ctx_match(text: str, rx: re.Pattern[str]) -> bool:
-    return any(_PRIVATE_CTX_ANCHOR_RE.search(text[max(0, m.start() - _CTX_WINDOW):min(len(text), m.end() + _CTX_WINDOW)]) for m in rx.finditer(text))
+    masked = _PUBLIC_HOLDER_ANCHOR_RE.sub(lambda m: m.group("prefix") + " " * len(m.group("anchor")), text)
+    return any(_PRIVATE_CTX_ANCHOR_RE.search(masked[max(0, m.start() - _CTX_WINDOW):min(len(masked), m.end() + _CTX_WINDOW)]) for m in rx.finditer(text))
 
 
 def scan_timeline_privacy(payload: Any) -> list[str]:
     """Fail-closed dual-layer privacy scanner (never echoes raw private values)."""
     hits = set(scan_privacy(payload))
     if isinstance(payload, dict) and isinstance(payload.get("tickers"), list):
-        if any(isinstance(t, dict) and "role" in t and t.get("role") is not None and str(t["role"]).strip() not in ALLOWED_TICKER_ROLES for t in payload["tickers"]):
-            hits.add("timeline-private-role:disallowed")
+        for t in payload["tickers"]:
+            if isinstance(t, dict) and "role" in t and t.get("role") is not None and str(t["role"]).strip() not in ALLOWED_TICKER_ROLES:
+                hits.add("timeline-private-role:disallowed")
+            elif isinstance(t, str):
+                parts = t.split(":", 4)
+                if len(parts) >= 5 and parts[4].strip() and parts[4].strip() not in ALLOWED_TICKER_ROLES:
+                    hits.add("timeline-private-role:disallowed")
     for kind, text in _iter_kv(payload):
         if kind == "key":
             if (low := text.lower()) in TIMELINE_EXTRA_PRIVATE_KEYS: hits.add(f"timeline-private-key:{low}")
@@ -306,14 +337,17 @@ def parse_cst_timestamp(raw_ts: Any) -> str:
     elif isinstance(raw_ts, str):
         text = raw_ts.strip()
         if not text or not _ISO_DATETIME_RE.fullmatch(text):
-            raise ValueError(f"invalid timestamp (expected ISO datetime): {raw_ts!r}")
-        parsed = dt.datetime.fromisoformat(f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text)
+            raise ValueError("invalid timestamp (expected ISO datetime)")
+        try:
+            parsed = dt.datetime.fromisoformat(f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text)
+        except ValueError as exc:
+            raise ValueError("invalid timestamp (expected ISO datetime)") from exc
         if parsed.tzinfo is None: parsed = parsed.replace(tzinfo=SHANGHAI)
     else:
-        raise ValueError(f"invalid timestamp (expected ISO datetime): {raw_ts!r}")
+        raise ValueError("invalid timestamp (expected ISO datetime)")
     out = parsed.astimezone(SHANGHAI).isoformat(timespec="seconds")
     if not _CANONICAL_CST_TS_RE.fullmatch(out):
-        raise ValueError(f"invalid timestamp (expected +08:00 ISO datetime): {raw_ts!r}")
+        raise ValueError("invalid timestamp (expected +08:00 ISO datetime)")
     return out
 
 
@@ -337,16 +371,71 @@ def _make_event_id(trade_date: str, ts: str, dedupe_key: str) -> str:
     return f"tl_{trade_date.replace('-', '')}_{t if len(t) == 6 and t.isdigit() else '000000'}_{hashlib.sha256(dedupe_key.encode()).hexdigest()[:6]}"
 
 
+def _normalize_ticker_item(
+    item: Any,
+    *,
+    default_role: str = "watch",
+    allow_spec: bool = False,
+    enforce_role: bool = False,
+) -> dict[str, Any] | None:
+    if allow_spec and isinstance(item, str):
+        parsed = parse_ticker_spec(item)
+        if parsed is None:
+            return None
+        if enforce_role and parsed["role"] not in ALLOWED_TICKER_ROLES:
+            return None
+        return parsed
+    if not isinstance(item, dict):
+        return None
+    code = normalize_stock_code(item.get("code") or item.get("thscode") or item.get("code6"))
+    if not code:
+        return None
+    raw_role = item.get("role")
+    role = default_role if raw_role is None else str(raw_role).strip()
+    if enforce_role and role not in ALLOWED_TICKER_ROLES:
+        return None
+    return {
+        "code": code,
+        "name": _ws(item.get("name"))[:32],
+        "trigger_price": _pnum(item.get("trigger_price")),
+        "ma10": _pnum(item.get("ma10")),
+        "role": role,
+    }
+
+
+def _normalize_board_item(
+    item: Any,
+    *,
+    allow_spec: bool = False,
+    fallback_name_to_code: bool = False,
+) -> dict[str, Any] | None:
+    if allow_spec and isinstance(item, str):
+        return parse_board_spec(item)
+    if not isinstance(item, dict):
+        return None
+    code = _ws(item.get("code"))[:24]
+    name = _ws(item.get("name"))[:32] or (code[:32] if fallback_name_to_code else "")
+    if not code or not name:
+        return None
+    raw_chg = item.get("trigger_chg_pct")
+    if isinstance(raw_chg, str) and raw_chg.strip().endswith("%"):
+        raw_chg = raw_chg.strip()[:-1].strip()
+    chg = _fnum(raw_chg)
+    return {
+        "code": code,
+        "name": name,
+        "trigger_chg_pct": round(chg, 4) if chg is not None else None,
+    }
+
+
 def _sanitize_tickers(raw: Any, *, default_role: str = "watch") -> list[dict[str, Any]]:
     if not isinstance(raw, list): return []
     out, seen = [], set()
     for it in raw:
-        if not isinstance(it, dict): continue
-        code = normalize_stock_code(it.get("code") or it.get("thscode") or it.get("code6"))
-        role = default_role if it.get("role") is None else str(it["role"]).strip()
-        if not code or code in seen or role not in ALLOWED_TICKER_ROLES: continue
-        seen.add(code)
-        out.append({"code": code, "name": _ws(it.get("name"))[:32], "trigger_price": _pnum(it.get("trigger_price")), "ma10": _pnum(it.get("ma10")), "role": role})
+        norm = _normalize_ticker_item(it, default_role=default_role, allow_spec=False, enforce_role=True)
+        if norm is None or norm["code"] in seen: continue
+        seen.add(norm["code"])
+        out.append(norm)
         if len(out) >= MAX_TICKERS: break
     return out
 
@@ -355,12 +444,10 @@ def _sanitize_boards(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list): return []
     out, seen = [], set()
     for it in raw:
-        if not isinstance(it, dict): continue
-        code, name = _ws(it.get("code"))[:24], _ws(it.get("name"))[:32]
-        if not code or not name or (code, name) in seen: continue
-        seen.add((code, name))
-        chg = _fnum(it.get("trigger_chg_pct"))
-        out.append({"code": code, "name": name, "trigger_chg_pct": round(chg, 4) if chg is not None else None})
+        norm = _normalize_board_item(it, allow_spec=False, fallback_name_to_code=False)
+        if norm is None or (norm["code"], norm["name"]) in seen: continue
+        seen.add((norm["code"], norm["name"]))
+        out.append(norm)
         if len(out) >= MAX_BOARDS: break
     return out
 
@@ -368,8 +455,8 @@ def _sanitize_boards(raw: Any) -> list[dict[str, Any]]:
 def _sanitize_record(rec: dict[str, Any]) -> dict[str, Any]:
     td = validate_trade_date(rec.get("trade_date"))
     cat, src = str(rec.get("category") or "").strip(), str(rec.get("source") or "").strip()
-    if cat not in ALLOWED_CATEGORIES: raise ValueError(f"unsupported timeline category: {cat!r}")
-    if src not in ALLOWED_SOURCES: raise ValueError(f"unsupported timeline source: {src!r}")
+    if cat not in ALLOWED_CATEGORIES: raise ValueError("unsupported timeline category")
+    if src not in ALLOWED_SOURCES: raise ValueError("unsupported timeline source")
     dk, title = _ws(rec.get("dedupe_key")), _truncate_text(str(rec.get("title") or ""), TITLE_MAX_LEN)
     if not dk: raise ValueError("timeline record dedupe_key is required")
     if not title: raise ValueError("timeline record title is required")
@@ -453,6 +540,7 @@ def _plan_merge(
 def append_timeline_event(
     record: dict[str, Any], timeline_dir: Path | str | None = None, *,
     replace_on_dedupe: bool = False, runtime_dir: Path | str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(record, dict): raise ValueError("timeline record must be a JSON object")
     td = validate_trade_date(record.get("trade_date"))
@@ -460,8 +548,21 @@ def append_timeline_event(
     day_path = timeline_file_path(td, tdir)
     clean, err = _prepare_candidate(record)
     if err is not None or clean is None:
-        return {"written": False, "skipped": True, "path": str(day_path), **(err or {"blocked": False, "reason": "invalid"})}
+        out: dict[str, Any] = {"written": False, "skipped": True, "path": str(day_path), **(err or {"blocked": False, "reason": "invalid"})}
+        if dry_run:
+            out["dry_run"] = True
+            out["would_write"] = False
+        return out
     dk = clean["dedupe_key"]
+    if dry_run:
+        existing, _ = _read_existing_records(day_path)
+        merged, applied, _dups, truncated = _plan_merge(existing, [clean], replace_on_dedupe=replace_on_dedupe, protected_keys={dk})
+        if applied == 0:
+            eid = next((r.get("event_id") for r in existing if r.get("dedupe_key") == dk), None)
+            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "duplicate_dedupe_key", "dedupe_key": dk, "event_id": eid, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
+        if not any(r.get("dedupe_key") == dk for r in merged):
+            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "truncated_by_cap", "dedupe_key": dk, "event_id": clean["event_id"], "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
+        return {"written": False, "dry_run": True, "would_write": True, "skipped": False, "blocked": False, "reason": None, "dedupe_key": dk, "event_id": clean["event_id"], "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
     with _timeline_lock(tdir):
         day_path = timeline_file_path(td, tdir)
         existing, _ = _read_existing_records(day_path)
@@ -745,29 +846,31 @@ def inspect_trade_date(trade_date: str, *, timeline_dir: Path | str | None = Non
 
 def _normalize_emit_slot(raw_slot: Any) -> tuple[str, str]:
     if not isinstance(raw_slot, str) or not raw_slot.strip():
-        raise ValueError(f"slot is required: {raw_slot!r}")
+        raise ValueError("slot is required")
     text = raw_slot.strip().lower()
+    if text == "close":
+        return "15:00", "slot_1500"
     if m := _EMIT_SLOT_TIME_RE.fullmatch(text):
         hh, mm = int(m.group(1)), int(m.group(2))
         if 0 <= hh <= 23 and 0 <= mm <= 59:
             return f"{hh:02d}:{mm:02d}", f"slot_{hh:02d}{mm:02d}"
-        raise ValueError(f"invalid emit slot time: {raw_slot!r}")
+        raise ValueError("invalid emit slot time")
     if text in ALLOWED_NAMED_SLOTS:
         return text, f"slot_{text}"
-    raise ValueError(f"unsupported emit slot: {raw_slot!r}")
+    raise ValueError("unsupported emit slot")
 
 
 def _parse_emit_market_light(value: Any) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"invalid market_light: {value!r}")
+        raise ValueError("invalid market_light")
     low = value.strip().lower()
     if low == "none":
         return None
     if low in ALLOWED_MARKET_LIGHTS:
         return low
-    raise ValueError(f"unsupported market_light: {value!r}")
+    raise ValueError("unsupported market_light")
 
 
 def parse_ticker_spec(spec: str) -> dict[str, Any] | None:
@@ -809,63 +912,30 @@ def parse_board_spec(spec: str) -> dict[str, Any] | None:
     }
 
 
-def _coerce_emit_ticker(item: Any) -> dict[str, Any] | None:
-    if isinstance(item, str):
-        return parse_ticker_spec(item)
-    if not isinstance(item, dict):
-        return None
-    code = normalize_a_stock_code(item.get("code") or item.get("thscode") or item.get("code6"))
-    if not code:
-        return None
-    raw_role = item.get("role")
-    role = "watch" if raw_role is None or (isinstance(raw_role, str) and not raw_role.strip()) else str(raw_role).strip()
-    return {
-        "code": code,
-        "name": _ws(item.get("name"))[:32],
-        "trigger_price": _pnum(item.get("trigger_price")),
-        "ma10": _pnum(item.get("ma10")),
-        "role": role,
-    }
-
-
-def _coerce_emit_board(item: Any) -> dict[str, Any] | None:
-    if isinstance(item, str):
-        return parse_board_spec(item)
-    if not isinstance(item, dict):
-        return None
-    code = _ws(item.get("code"))[:24]
-    if not code:
-        return None
-    name = _ws(item.get("name"))[:32] or code[:32]
-    raw_chg = item.get("trigger_chg_pct")
-    if isinstance(raw_chg, str) and raw_chg.strip().endswith("%"):
-        raw_chg = raw_chg.strip()[:-1].strip()
-    chg = _fnum(raw_chg)
-    return {
-        "code": code,
-        "name": name,
-        "trigger_chg_pct": round(chg, 4) if chg is not None else None,
-    }
-
-
 def _load_emit_payload_file(path: str | Path) -> dict[str, Any]:
     p = Path(path).expanduser()
     if p.is_symlink():
-        raise ValueError(f"refusing symlink payload file: {p}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        raise ValueError("refusing symlink payload file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(p, flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"refusing symlink payload file: {p}") from exc
-        raise ValueError(f"unable to open payload file {p}: {exc}") from exc
-    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            raise ValueError("refusing symlink payload file") from exc
+        raise ValueError("unable to open payload file") from exc
+    with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"payload file must be a regular file: {p}")
+            raise ValueError("payload file must be a regular file")
         if st.st_size > MAX_DAILY_BYTES:
-            raise ValueError(f"payload file exceeds maximum size ({MAX_DAILY_BYTES} bytes): {p}")
-        data = json.loads(fh.read())
+            raise ValueError(f"payload file exceeds maximum size ({MAX_DAILY_BYTES} bytes)")
+        raw_bytes = fh.read(MAX_DAILY_BYTES + 1)
+    if len(raw_bytes) > MAX_DAILY_BYTES:
+        raise ValueError(f"payload file exceeds maximum size ({MAX_DAILY_BYTES} bytes)")
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("payload file must contain valid UTF-8 JSON") from exc
     if not isinstance(data, dict):
         raise ValueError("payload file must contain a JSON object")
     return data
@@ -899,9 +969,38 @@ def emit_timeline_event(
     def _pick(cli_val: Any, key: str, default: Any = None) -> Any:
         return cli_val if cli_val is not None else payload.get(key, default)
 
+    raw_inputs: dict[str, Any] = {
+        "trade_date": trade_date,
+        "slot": slot,
+        "title": title,
+        "summary": summary,
+        "timestamp": timestamp,
+        "category": category,
+        "source": source,
+        "market_light": market_light,
+        "artifact_url": artifact_url,
+        "tickers": tickers,
+        "boards": boards,
+        "tags": tags,
+        "dedupe_key": dedupe_key,
+    }
+    pre_hits = sorted(set(scan_timeline_privacy(payload)) | set(scan_timeline_privacy(raw_inputs)))
+    if pre_hits:
+        try:
+            safe_td = validate_trade_date(_pick(trade_date, "trade_date"))
+            safe_tdir = resolve_timeline_dir(timeline_dir, runtime_dir=runtime_dir)
+            safe_path: str | None = str(timeline_file_path(safe_td, safe_tdir))
+        except ValueError:
+            safe_path = None
+        out: dict[str, Any] = {"written": False, "skipped": True, "blocked": True, "reason": "privacy_blocked", "privacy_hits": pre_hits, "path": safe_path}
+        if dry_run:
+            out["dry_run"] = True
+            out["would_write"] = False
+        return out
+
     td = validate_trade_date(_pick(trade_date, "trade_date"))
     tdir = resolve_timeline_dir(timeline_dir, runtime_dir=runtime_dir)
-    day_path = timeline_file_path(td, tdir)
+    timeline_file_path(td, tdir)
     norm_slot, slot_tag = _normalize_emit_slot(_pick(slot, "slot"))
 
     raw_title = _pick(title, "title")
@@ -914,12 +1013,12 @@ def emit_timeline_event(
     raw_cat = _pick(category, "category", "scheduled_brief")
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     if cat not in ALLOWED_CATEGORIES:
-        raise ValueError(f"unsupported timeline category: {raw_cat!r}")
+        raise ValueError("unsupported timeline category")
 
     raw_src = _pick(source, "source", "scheduled_cli")
     src = raw_src.strip() if isinstance(raw_src, str) else ""
     if src not in ALLOWED_SOURCES:
-        raise ValueError(f"unsupported timeline source: {raw_src!r}")
+        raise ValueError("unsupported timeline source")
 
     light = _parse_emit_market_light(_pick(market_light, "market_light", "none"))
 
@@ -929,10 +1028,13 @@ def emit_timeline_event(
     raw_dk = _pick(dedupe_key, "dedupe_key")
     if raw_dk is None:
         dk = f"scheduled:{td}:{norm_slot}"
-    elif isinstance(raw_dk, str) and raw_dk.strip() and len(raw_dk.strip()) <= 128:
-        dk = raw_dk.strip()
+    elif isinstance(raw_dk, str):
+        norm_dk = _ws(raw_dk)
+        if not norm_dk or len(norm_dk) > 128:
+            raise ValueError("invalid dedupe_key")
+        dk = norm_dk
     else:
-        raise ValueError(f"invalid dedupe_key: {raw_dk!r}")
+        raise ValueError("invalid dedupe_key")
 
     if replace_on_dedupe is not None:
         rep = bool(replace_on_dedupe)
@@ -943,27 +1045,21 @@ def emit_timeline_event(
     else:
         rep = True
 
-    if payload and (hits := scan_timeline_privacy(payload)):
-        out = {"written": False, "skipped": True, "blocked": True, "reason": "privacy_blocked", "privacy_hits": hits, "path": str(day_path)}
-        if dry_run:
-            out["dry_run"] = True
-        return out
-
     payload_tickers = payload.get("tickers")
     if payload_tickers is not None and not isinstance(payload_tickers, list):
         raise ValueError("payload tickers must be a list")
     merged_tickers: dict[str, dict[str, Any]] = {}
     for item in [*(payload_tickers or []), *(tickers or [])]:
-        if (coerced := _coerce_emit_ticker(item)) is not None:
-            merged_tickers[coerced["code"]] = coerced
+        if (norm := _normalize_ticker_item(item, allow_spec=True, enforce_role=False)) is not None:
+            merged_tickers[norm["code"]] = norm
 
     payload_boards = payload.get("boards")
     if payload_boards is not None and not isinstance(payload_boards, list):
         raise ValueError("payload boards must be a list")
     merged_boards: dict[str, dict[str, Any]] = {}
     for item in [*(payload_boards or []), *(boards or [])]:
-        if (coerced := _coerce_emit_board(item)) is not None:
-            merged_boards[coerced["code"]] = coerced
+        if (norm := _normalize_board_item(item, allow_spec=True, fallback_name_to_code=True)) is not None:
+            merged_boards[norm["code"]] = norm
 
     payload_tags = payload.get("tags")
     if payload_tags is not None and not isinstance(payload_tags, list):
@@ -983,24 +1079,16 @@ def emit_timeline_event(
         "summary": raw_summary,
         "tickers": list(merged_tickers.values()),
         "boards": list(merged_boards.values()),
-        "artifact_url": sanitize_artifact_url(raw_artifact),
+        "artifact_url": raw_artifact,
         "dedupe_key": dk,
     }
-
-    if dry_run:
-        clean, err = _prepare_candidate(candidate)
-        if err is not None or clean is None:
-            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "path": str(day_path), **(err or {"blocked": False, "reason": "invalid"})}
-        existing, _ = _read_existing_records(day_path)
-        merged, applied, _dups, truncated = _plan_merge(existing, [clean], replace_on_dedupe=rep, protected_keys={dk})
-        if applied == 0:
-            eid = next((r.get("event_id") for r in existing if r.get("dedupe_key") == dk), None)
-            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "duplicate_dedupe_key", "event_id": eid, "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
-        if not any(r.get("dedupe_key") == dk for r in merged):
-            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "truncated_by_cap", "event_id": clean["event_id"], "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
-        return {"written": False, "dry_run": True, "would_write": True, "skipped": False, "blocked": False, "reason": None, "event_id": clean["event_id"], "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
-
-    return append_timeline_event(candidate, timeline_dir=timeline_dir, runtime_dir=runtime_dir, replace_on_dedupe=rep)
+    return append_timeline_event(
+        candidate,
+        timeline_dir=timeline_dir,
+        runtime_dir=runtime_dir,
+        replace_on_dedupe=rep,
+        dry_run=dry_run,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1058,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_dump(res))
             if res.get("blocked"):
                 return 2
-            if not res.get("written") and not res.get("dry_run") and res.get("reason") not in (None, "duplicate_dedupe_key"):
+            if not res.get("written") and not res.get("would_write") and res.get("reason") not in (None, "duplicate_dedupe_key"):
                 return 1
             return 0
         if args.command == "backfill":
@@ -1074,7 +1162,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
-        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        err_msg = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        if scan_timeline_privacy(err_msg):
+            err_msg = "invalid input"
+        print(json.dumps({"status": "error", "error": err_msg}, ensure_ascii=False), file=sys.stderr)
         return 1
 
 
