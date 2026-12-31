@@ -142,10 +142,17 @@ class RuntimeIntradaySentinelTest(unittest.TestCase):
             "_fetch_industry_rotation_summary",
             side_effect=AssertionError("unexpected real :18975 industry HTTP call"),
         )
+        self._leaders_http_guard = mock.patch.object(
+            ris,
+            "fetch_board_top_leaders",
+            return_value=[],
+        )
         self._surge_block.start()
         self._industry_http_guard.start()
+        self._leaders_http_guard.start()
 
     def tearDown(self) -> None:
+        self._leaders_http_guard.stop()
         self._industry_http_guard.stop()
         self._surge_block.stop()
         self._tmp.cleanup()

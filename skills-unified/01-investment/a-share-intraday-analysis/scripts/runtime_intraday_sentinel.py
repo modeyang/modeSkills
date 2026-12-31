@@ -86,10 +86,13 @@ from runtime_regime_context import (
 )
 from runtime_research_ledger import SOURCE_LEDGER_FILE, _normalize_handle
 from runtime_sector_counter_trend import (
+    BOARD_LEADERS_MAX_TIMEOUT_SEC,
     COUNTER_TREND_DEFENSIVE_EXACT_NAMES,
     COUNTER_TREND_SYNONYM_MAP,
     OVERBROAD_SHARED_TOKENS,
     RED_LIGHT_GUARD_NOTE,
+    _clean_stock_name,
+    fetch_board_top_leaders,
     is_counter_trend_defensive_name,
     render_sector_surge_card,
     sector_chain_cooldown_key,
@@ -1921,6 +1924,7 @@ def _evaluate_position_events(
     holdings_loader: Callable[[], dict[str, Any]] | None,
     quote_fetcher: Callable[[list[str]], dict[str, dict[str, Any]]] | None,
     state: dict[str, Any] | None = None,
+    held_names_sink: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], set[str], int, int, dict[str, float], set[str], bool, dict[str, dict[str, Any]]]:
     """Evaluate Event 1 (position_defense, portfolio_negative_alpha & fail-loud ma_cache_missing).
 
@@ -1961,6 +1965,10 @@ def _evaluate_position_events(
         c6 = tc.split(".", 1)[0] if "." in tc else str(pos.get("code") or "")
         if len(c6) == 6 and c6.isdigit():
             held_codes6.add(c6)
+            if held_names_sink is not None:
+                cleaned_name = _clean_stock_name(pos.get("name"), tc or c6)
+                if cleaned_name:
+                    held_names_sink[c6] = cleaned_name
 
     ma_map, ma_err = load_sentinel_ma_cache(trade_date, state_dir)
     missing_ma_codes: list[str] = []
@@ -3121,9 +3129,11 @@ def _load_watchlist(watchlist_path: Path | None) -> tuple[dict[str, dict[str, An
                 text = str(alias or "").strip()
                 if len(text) >= 2 and not _is_generic_sector_term(text):
                     clean_aliases.append(text)
+            clean_name = _clean_stock_name(item.get("name") or item.get("stock_name"), thscode or code6)
             symbols[code6] = {
                 "code6": code6,
                 "thscode": thscode if "." in thscode else code6,
+                "name": clean_name,
                 "aliases": list(dict.fromkeys(clean_aliases)),
             }
 
@@ -3176,6 +3186,7 @@ def _evaluate_finagent_events(
     source_ledger_path: Path | None,
     held_codes6: set[str],
     deadline: float,
+    known_names: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Evaluate Event 3 (catalyst_alert & finagent_offline) via WAL-safe read-only SQLite."""
     if finagent_db is None or not finagent_db.is_file():
@@ -3359,11 +3370,17 @@ def _evaluate_finagent_events(
                 if alias.lower() in lower_text:
                     matched_by.append(f"alias:{alias}")
             if matched_by:
-                matched_symbols.append({
+                item_name = _clean_stock_name((known_names or {}).get(code6), code6) or _clean_stock_name(
+                    (watchlist_symbols.get(code6) or {}).get("name"), code6,
+                )
+                sym_entry: dict[str, Any] = {
                     "code6": code6,
                     "is_held": code6 in held_codes6,
                     "matched_by": matched_by,
-                })
+                }
+                if item_name:
+                    sym_entry["name"] = item_name
+                matched_symbols.append(sym_entry)
 
         if matched_symbols:
             primary_code = matched_symbols[0]["code6"]
@@ -3987,6 +4004,7 @@ def _evaluate_sector_surge_events(
     active_cooldown_keys: set[str] | None = None,
     has_in_flight_sector_surge: bool = False,
     industry_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    board_leaders_fetcher: Callable[[str, str | None, float], list[dict[str, Any]]] | None = None,
     market_light: str = "yellow",
     intraday_market_decliner_pct: float | None = None,
     daily_quota_used: int = 0,
@@ -4364,6 +4382,25 @@ def _evaluate_sector_surge_events(
             merged_best_by_code[cand["code"]] = (rk, cand)
 
     chosen = min(merged_best_by_code.values(), key=lambda pair: pair[0])[1]
+    top_leaders: list[dict[str, Any]] = []
+    rem_leaders = deadline - time.monotonic()
+    if rem_leaders > 0.05:
+        leader_timeout = min(rem_leaders, BOARD_LEADERS_MAX_TIMEOUT_SEC)
+        try:
+            if board_leaders_fetcher is not None:
+                raw_leaders = board_leaders_fetcher(chosen["code"], chosen["universe"], leader_timeout)
+            else:
+                raw_leaders = fetch_board_top_leaders(
+                    chosen["code"],
+                    universe=chosen["universe"],
+                    base_url=base_url,
+                    timeout=leader_timeout,
+                )
+            if isinstance(raw_leaders, list):
+                top_leaders = [row for row in raw_leaders if isinstance(row, dict)][:3]
+        except Exception:
+            top_leaders = []
+
     dedupe_prefix = "sector_surge" if chosen["trigger_channel"] == "15m_concept_surge" else "counter_trend"
     snap_dt = chosen["snapshot_dt"]
     ev = _build_event(
@@ -4401,6 +4438,7 @@ def _evaluate_sector_surge_events(
             "finagent_catalyst_count": chosen["catalyst_count"],
             "matched_keywords": chosen["matched_keywords"],
             "matched_hard_verbs": chosen["matched_hard_verbs"],
+            "top_leaders": top_leaders,
             "market_light": norm_light,
             "red_light_guard": red_light_guard,
             "guard_note": guard_note,
@@ -4433,6 +4471,7 @@ def run_precheck(
     hithink_breadth_fetcher: Callable[[float], dict[str, Any]] | None = None,
     concept_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
     industry_rotation_fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+    board_leaders_fetcher: Callable[[str, str | None, float], list[dict[str, Any]]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run one zero-LLM sentinel precheck cycle.
 
@@ -4485,6 +4524,7 @@ def run_precheck(
     err_delta = 0
     deg_delta = 0
     held_codes6: set[str] = set()
+    held_names: dict[str, str] = {}
 
     # Load state snapshot (without holding lock during short network I/O)
     with _sentinel_lock(sdir):
@@ -4519,6 +4559,7 @@ def run_precheck(
             holdings_loader=holdings_loader,
             quote_fetcher=quote_fetcher,
             state=state,
+            held_names_sink=held_names,
         )
         candidate_events.extend(pos_events)
         err_delta += e1
@@ -4559,6 +4600,7 @@ def run_precheck(
             source_ledger_path=sl_path,
             held_codes6=held_codes6,
             deadline=deadline,
+            known_names=held_names,
         )
         finagent_scanned = True
         candidate_events.extend(cat_events)
@@ -4596,6 +4638,7 @@ def run_precheck(
             active_cooldown_keys=initial_active_cooldown_keys,
             has_in_flight_sector_surge=initial_has_in_flight_surge,
             industry_rotation_fetcher=industry_rotation_fetcher,
+            board_leaders_fetcher=board_leaders_fetcher,
             market_light=effective_market_light,
             intraday_market_decliner_pct=round_decliner,
             daily_quota_used=int(state.get("daily_quota_used") or 0),

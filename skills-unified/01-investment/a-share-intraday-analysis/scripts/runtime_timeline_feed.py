@@ -21,13 +21,22 @@ import sys
 import threading
 import urllib.parse
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from runtime_calendar import (
     SHANGHAI, _is_inside_git_repo,
     atomic_write_text, ensure_private_dir, resolve_runtime_dir,
 )
 from runtime_feishu_deliver import scan_privacy
+from runtime_sector_counter_trend import (
+    BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC,
+    BOARD_LEADERS_LIMIT,
+    BOARD_LEADERS_MAX_TIMEOUT_SEC,
+    _clean_stock_name,
+    fetch_batch_quote_names,
+    fetch_board_top_leaders,
+    format_top_leaders_line,
+)
 
 SCHEMA_VERSION = 1
 ENV_TIMELINE_DIR = "MODEBOT_TIMELINE_DIR"
@@ -98,7 +107,7 @@ _PRIVATE_KV_RE = re.compile(
 )
 _UNIT_PRICE_NEG_LA = r"(?!\s*(?:[千万亿])?(?:元|RMB|CNY)?\s*/(?:吨|千克|公斤|克|升|桶|辆|台|套|平|瓦|W|kWh))"
 _PRIVATE_CN_SHORTHAND_RE = re.compile(
-    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.])"
+    r"(?:(?:买入|持仓|摊薄)?成本\s*[:：]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.]|,\d{3})"
     + _UNIT_PRICE_NEG_LA
     + r"|硬?止损(?:位|价)?\s*[:：]?\s*\d"
     r"|(?:浮盈|浮亏)\s*[:：]?\s*[+-]?\d"
@@ -664,34 +673,140 @@ def _b_light(base: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
     return {**base, "category": "sentinel_light", "market_light": tl, "tags": _dedupe_tags(tags), "title": _truncate_text(f"盘中市场灯色切换：{fc} → {tc}", TITLE_MAX_LEN), "summary": _truncate_text("，".join(parts), SUMMARY_MAX_LEN), "tickers": [], "boards": []}
 
 
-def _b_catalyst(base: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
+def _extract_catalyst_entries(
+    p: dict[str, Any],
+    *,
+    resolved_names: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    tickers_name_map: dict[str, str] = {}
+    raw_tickers_list = p.get("tickers") if isinstance(p.get("tickers"), list) else []
+    for it in raw_tickers_list:
+        if not isinstance(it, dict):
+            continue
+        norm_c = normalize_stock_code(it.get("thscode") or it.get("code") or it.get("code6"))
+        if norm_c:
+            cname = _clean_stock_name(it.get("name") or it.get("stock_name"), norm_c)
+            if cname and norm_c not in tickers_name_map:
+                tickers_name_map[norm_c] = cname
+
+    top_name_raw = p.get("stock_name") or p.get("name")
+    matched_raw = p.get("matched_symbols") if isinstance(p.get("matched_symbols"), list) and p.get("matched_symbols") else []
+    if matched_raw:
+        source_items: list[dict[str, Any]] = [it for it in matched_raw if isinstance(it, dict)]
+    elif raw_tickers_list:
+        source_items = [it for it in raw_tickers_list if isinstance(it, dict)]
+    elif p.get("thscode") or p.get("code") or p.get("code6"):
+        source_items = [{
+            "thscode": p.get("thscode"),
+            "code": p.get("code"),
+            "code6": p.get("code6"),
+            "name": top_name_raw,
+            "trigger_price": p.get("trigger_price") or p.get("price"),
+            "ma10": p.get("ma10"),
+        }]
+    else:
+        source_items = []
+
+    raw_t: list[dict[str, Any]] = []
+    for idx, it in enumerate(source_items):
+        code = normalize_stock_code(it.get("thscode") or it.get("code") or it.get("code6"))
+        if not code:
+            continue
+        name = ""
+        for cand in (
+            it.get("name"),
+            it.get("stock_name"),
+            tickers_name_map.get(code),
+            top_name_raw if idx == 0 else None,
+            (resolved_names or {}).get(code),
+        ):
+            cleaned = _clean_stock_name(cand, code)
+            if cleaned:
+                name = cleaned
+                break
+        raw_t.append({
+            "code": code,
+            "name": name,
+            "trigger_price": it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price"),
+            "ma10": it.get("ma10"),
+            "role": "watch",
+        })
+    return _sanitize_tickers(raw_t, default_role="watch")
+
+
+def _b_catalyst(
+    base: dict[str, Any],
+    p: dict[str, Any],
+    *,
+    resolved_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
     # Real upstream matched_symbols may hold only {code6, is_held, matched_by}; never read is_held.
-    raw_t = [
-        {"code": it.get("thscode") or it.get("code") or it.get("code6"), "name": it.get("name") or "",
-         "trigger_price": it.get("trigger_price"), "ma10": it.get("ma10"), "role": "watch"}
-        for it in (p.get("matched_symbols") if isinstance(p.get("matched_symbols"), list) else []) if isinstance(it, dict)
-    ]
-    tickers, theme = _sanitize_tickers(raw_t, default_role="watch"), _ws(p.get("theme"))
+    tickers = _extract_catalyst_entries(p, resolved_names=resolved_names)
+    theme = _ws(p.get("theme"))
     tags = [str(p[k]).strip() for k in ("match_kind", "trigger_mode") if p.get(k) and _SAFE_ASCII_TAG_RE.fullmatch(str(p[k]).strip())]
-    title = f"盘中催化：{theme}" if theme else ((f"盘中催化：{tickers[0]['name']}({tickers[0]['code'][:6]})" if tickers[0].get("name") else f"盘中催化：{tickers[0]['code']}") if tickers else "盘中突发催化")
+    if theme:
+        title = f"盘中催化：{theme}"
+    elif tickers:
+        first_name = tickers[0].get("name") or ""
+        title = f"盘中催化：{first_name}({tickers[0]['code']})" if first_name else f"盘中催化：{tickers[0]['code']}"
+    else:
+        title = "盘中突发催化"
     parts = ([f"主题{theme}"] if theme else []) + ([f"30m独立作者{int(p['distinct_authors_30m'])}位"] if _is_num(p.get("distinct_authors_30m")) else [])
     if isinstance(p.get("hard_catalyst_verbs"), list) and p["hard_catalyst_verbs"]: parts.append("动词:" + "/".join(_ws(str(v)) for v in p["hard_catalyst_verbs"][:4] if v))
     if ex := _ws(p.get("excerpt")): parts.append(ex)
     return {**base, "category": "sentinel_catalyst", "market_light": normalize_market_light(p.get("market_light")), "tags": _dedupe_tags(tags), "title": _truncate_text(title, TITLE_MAX_LEN), "summary": _truncate_text("，".join(parts) or title, SUMMARY_MAX_LEN), "tickers": tickers, "boards": []}
 
 
-def _b_mainline(base: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
+def _b_mainline(
+    base: dict[str, Any],
+    p: dict[str, Any],
+    *,
+    top_leaders: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     bcode, bname = _ws(p.get("code")), _ws(p.get("name"))
     is_4b, guard = str(p.get("trigger_channel") or "").strip() == "counter_trend_alpha", p.get("red_light_guard") is True
     tags = ["counter_trend_alpha" if is_4b else "mainline_15m_surge"] + (["red_light_guard"] if guard else [])
     dchg = _fnum(p.get("daily_change_pct"))
     tchg = dchg if dchg is not None else _fnum(p.get("absolute_return_pct"))
     boards = _sanitize_boards([{"code": bcode, "name": bname, "trigger_chg_pct": tchg}]) if bcode and bname else []
-    raw_t = [
-        {"code": it.get("thscode") or it.get("code") or it.get("code6"), "name": it.get("name") or "",
-         "trigger_price": it.get("trigger_price") or it.get("price"), "ma10": it.get("ma10"), "role": "sector_leader"}
-        for it in (p.get("tickers") if isinstance(p.get("tickers"), list) else []) if isinstance(it, dict)
-    ]
+    payload_leaders = p.get("top_leaders") if isinstance(p.get("top_leaders"), list) and p.get("top_leaders") else None
+    leader_source = (
+        [it for it in top_leaders if isinstance(it, dict)][:BOARD_LEADERS_LIMIT]
+        if top_leaders
+        else ([it for it in payload_leaders if isinstance(it, dict)][:BOARD_LEADERS_LIMIT] if payload_leaders else None)
+    )
+    if leader_source is not None:
+        raw_t = []
+        for it in leader_source:
+            norm_code = normalize_stock_code(it.get("code") or it.get("symbol") or it.get("thscode") or it.get("code6"))
+            if not norm_code:
+                continue
+            price_val = it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price")
+            raw_t.append({
+                "code": norm_code,
+                "name": _clean_stock_name(it.get("name"), norm_code),
+                "trigger_price": price_val,
+                "ma10": None,
+                "role": "sector_leader",
+            })
+        leaders_text = format_top_leaders_line(leader_source, limit=BOARD_LEADERS_LIMIT)
+    else:
+        raw_tickers = [it for it in (p.get("tickers") if isinstance(p.get("tickers"), list) else []) if isinstance(it, dict)]
+        raw_t = [
+            {
+                "code": it.get("thscode") or it.get("code") or it.get("code6"),
+                "name": it.get("name") or "",
+                "trigger_price": it.get("trigger_price") if it.get("trigger_price") is not None else it.get("price"),
+                "ma10": it.get("ma10"),
+                "role": "sector_leader",
+            }
+            for it in raw_tickers
+        ]
+        leaders_text = (
+            format_top_leaders_line(raw_tickers, limit=BOARD_LEADERS_LIMIT)
+            if any(_fnum(it.get("change_pct")) is not None for it in raw_tickers)
+            else ""
+        )
     pfx, label = ("逆势主线" if is_4b else "主线加速"), (f"{bname}({bcode})" if bcode else (bname or "板块"))
     parts = [f"{pfx} {label}"] + ([f"当日 {tchg:+.2f}%"] if tchg is not None else [])
     alpha, rel = _fnum(p.get("alpha_pct")), _fnum(p.get("relative_strength_pct"))
@@ -699,10 +814,11 @@ def _b_mainline(base: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
     elif rel is not None: parts.append(f"相对强度 {rel:+.2f}pp")
     if (yi := _fnum(p.get("amount_yi"))) is not None: parts.append(f"成交 {yi:.1f}亿")
     if _is_num(p.get("finagent_catalyst_count")): parts.append(f"24h催化作者 {int(p['finagent_catalyst_count'])}")
+    base_summary = "，".join(parts) + (f"；核心领涨：{leaders_text}" if leaders_text else "")
     return {
         **base, "category": "sentinel_mainline", "market_light": normalize_market_light(p.get("market_light")),
         "tags": _dedupe_tags(tags), "title": _truncate_text(f"{pfx}：{label}", TITLE_MAX_LEN),
-        "summary": _truncate_text("，".join(parts), SUMMARY_MAX_LEN, preserve_suffix="；红灯只观察不追高" if guard else ""),
+        "summary": _truncate_text(base_summary, SUMMARY_MAX_LEN, preserve_suffix="；红灯只观察不追高" if guard else ""),
         "tickers": _sanitize_tickers(raw_t, default_role="sector_leader"), "boards": boards,
     }
 
@@ -710,7 +826,13 @@ def _b_mainline(base: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
 _SENTINEL_BUILDERS = {"position_defense": _b_defense, "market_light_shift": _b_light, "catalyst_alert": _b_catalyst, "sector_mainline_surge": _b_mainline}
 
 
-def build_event_from_sentinel_event(event: dict[str, Any], *, source: str = "runtime_intraday_sentinel") -> dict[str, Any] | None:
+def build_event_from_sentinel_event(
+    event: dict[str, Any],
+    *,
+    source: str = "runtime_intraday_sentinel",
+    resolved_names: dict[str, str] | None = None,
+    top_leaders: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     if not isinstance(event, dict): return None
     ev_type, event_id = str(event.get("event_type") or "").strip(), _ws(event.get("event_id"))
     if (builder := _SENTINEL_BUILDERS.get(ev_type)) is None or ev_type in FILTERED_SENTINEL_EVENT_TYPES or not event_id: return None
@@ -719,11 +841,16 @@ def build_event_from_sentinel_event(event: dict[str, Any], *, source: str = "run
     p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     # Prefer trigger timestamp over ack timestamp to avoid up to 15m ordering drift.
     ts, dk = _normalize_timestamp(event.get("created_at") or p.get("snapshot_time") or event.get("acked_at"), td), f"sentinel:{event_id}"
-    return builder({
+    base = {
         "schema_version": SCHEMA_VERSION, "event_id": _make_event_id(td, ts, dk), "trade_date": td, "timestamp": ts,
         "source": source if source in ALLOWED_SOURCES else "runtime_intraday_sentinel",
         "artifact_url": sanitize_artifact_url(p.get("artifact_url") or event.get("artifact_url")), "dedupe_key": dk,
-    }, p)
+    }
+    if ev_type == "catalyst_alert":
+        return _b_catalyst(base, p, resolved_names=resolved_names)
+    if ev_type == "sector_mainline_surge":
+        return _b_mainline(base, p, top_leaders=top_leaders)
+    return builder(base, p)
 
 
 def mirror_state_chain_observation(
@@ -735,11 +862,85 @@ def mirror_state_chain_observation(
     return {"written": False, "skipped": True, "reason": "empty_record"} if rec is None else append_timeline_event(rec, timeline_dir=timeline_dir, runtime_dir=runtime_dir, replace_on_dedupe=True)
 
 
-def mirror_sentinel_delivered_event(event: dict[str, Any], *, timeline_dir: Path | str | None = None, runtime_dir: Path | str | None = None) -> dict[str, Any]:
+def mirror_sentinel_delivered_event(
+    event: dict[str, Any],
+    *,
+    timeline_dir: Path | str | None = None,
+    runtime_dir: Path | str | None = None,
+    resolve_missing_names: bool = True,
+    resolve_board_leaders: bool = True,
+    quote_name_fetcher: Callable[[list[str], float], dict[str, str]] | None = None,
+    board_leaders_fetcher: Callable[[str, str | None, float], list[dict[str, Any]]] | None = None,
+    sector_heatmap_url: str | None = None,
+) -> dict[str, Any]:
     if not isinstance(event, dict): return {"written": False, "skipped": True, "reason": "invalid_event"}
     if event.get("status") is not None and str(event["status"]).strip().lower() != "delivered": return {"written": False, "skipped": True, "reason": "non_delivered_status"}
     if (ev_type := str(event.get("event_type") or "").strip()) in FILTERED_SENTINEL_EVENT_TYPES: return {"written": False, "skipped": True, "reason": "filtered_event_type", "event_type": ev_type}
-    if (rec := build_event_from_sentinel_event(event, source="runtime_intraday_sentinel")) is None: return {"written": False, "skipped": True, "reason": "unsupported_event", "event_type": ev_type}
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+
+    # All loopback enrichment happens strictly BEFORE append_timeline_event acquires _timeline_lock.
+    resolved_names: dict[str, str] | None = None
+    if ev_type == "catalyst_alert" and resolve_missing_names:
+        pre_entries = _extract_catalyst_entries(payload)
+        missing_codes = [t["code"] for t in pre_entries if not t.get("name")]
+        if missing_codes:
+            try:
+                if quote_name_fetcher is not None:
+                    raw_names = quote_name_fetcher(list(missing_codes), BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC)
+                else:
+                    raw_names = fetch_batch_quote_names(
+                        missing_codes,
+                        base_url=sector_heatmap_url,
+                        timeout=BATCH_QUOTE_NAMES_MAX_TIMEOUT_SEC,
+                    )
+                if isinstance(raw_names, dict):
+                    safe_names: dict[str, str] = {}
+                    for raw_code, raw_name in raw_names.items():
+                        norm_code = normalize_stock_code(raw_code)
+                        if not norm_code:
+                            continue
+                        cleaned = _clean_stock_name(raw_name, norm_code)
+                        if cleaned and not scan_timeline_privacy(cleaned):
+                            safe_names[norm_code] = cleaned
+                    if safe_names:
+                        resolved_names = safe_names
+            except Exception:
+                resolved_names = None
+
+    top_leaders: list[dict[str, Any]] | None = None
+    if (
+        ev_type == "sector_mainline_surge"
+        and resolve_board_leaders
+        and "top_leaders" not in payload
+        and not payload.get("tickers")
+    ):
+        board_code = _ws(payload.get("code"))
+        universe = _ws(payload.get("universe")) or None
+        if board_code:
+            try:
+                if board_leaders_fetcher is not None:
+                    raw_leaders = board_leaders_fetcher(board_code, universe, BOARD_LEADERS_MAX_TIMEOUT_SEC)
+                else:
+                    raw_leaders = fetch_board_top_leaders(
+                        board_code,
+                        universe=universe,
+                        base_url=sector_heatmap_url,
+                        timeout=BOARD_LEADERS_MAX_TIMEOUT_SEC,
+                    )
+                if isinstance(raw_leaders, list):
+                    top_leaders = [row for row in raw_leaders if isinstance(row, dict)][:BOARD_LEADERS_LIMIT]
+            except Exception:
+                top_leaders = None
+
+    if (
+        rec := build_event_from_sentinel_event(
+            event,
+            source="runtime_intraday_sentinel",
+            resolved_names=resolved_names,
+            top_leaders=top_leaders,
+        )
+    ) is None:
+        return {"written": False, "skipped": True, "reason": "unsupported_event", "event_type": ev_type}
     return append_timeline_event(rec, timeline_dir=timeline_dir, runtime_dir=runtime_dir, replace_on_dedupe=False)
 
 
