@@ -1,5 +1,20 @@
 ## Unreleased
 
+### feat(a-share-intraday-analysis): `runtime_timeline_feed.py` 新增 `emit` CLI（07:30/09:26 接入时间轴）与 PR #236 P2 收口
+
+- **需求**：将 `07:30` 每日早盘财经汇总与 `09:26` 集合竞价首报接入 M1 脱敏交易时间轴 JSONL（item 360），并收口 PR #236 终审遗留的 2 个极小 P2。
+- **实现**：
+  - `skills-unified/01-investment/a-share-intraday-analysis/scripts/runtime_timeline_feed.py`：
+    - 新增 `emit` 子命令与 `emit_timeline_event()`（纯 stdlib，零新增重导入）：支持简洁单行 flags（`--trade-date`、`--slot`、`--title`、`--summary`、`--timestamp`、`--category`、`--source`、`--market-light`、`--artifact-url`、`--ticker`、`--board`、`--tag`、`--dedupe-key`、`--no-replace`、`--timeline-dir`、`--dry-run`）与拒收 symlink（`O_NOFOLLOW` + 常规文件/大小校验）的 `--payload-file` 合并输入；扩展 `ALLOWED_SOURCES` 纳入 `scheduled_cli` / `pre_market_brief` / `auction_brief` 并提供 `normalize_a_stock_code` 别名。
+    - 规范槽位归一化（如 `07:30` -> `slot_0730`、`09:26` -> `slot_0926`），默认 `dedupe_key=scheduled:{trade_date}:{slot}` 与 `replace_on_dedupe=True`（`--no-replace` 跳过并返回 `exit 0`）；`--market-light none` 置 `None` 避免污染灯色链；复用既有双层 `scan_timeline_privacy()` / `scan_privacy()` fail-closed 隐私闸门与锁/原子写管道，命中私域硬拦截（`exit 2`、不落盘、不回显原值）。
+    - **PR #236 P2-1**：`_YUAN_QTY_RE` 与 `_SHARE_QTY_RE` 支持小数及可选中文量级单位 `(?:[千万])?`，在私域锚词上下文窗口内精准拦截 `5.2万元` / `1.2万股` 等表述，同时保持公开行情/催化（`85,000元/吨`、`每10股派3元`、`50,000手`、`公募重仓AI`）100% 放行。
+    - **PR #236 P2-2**：`resolve_timeline_dir()` 改为惰性与动态基线 `resolve_runtime_dir(None)` 比较并对 `MODEBOT_TIMELINE_DIR` 执行 `.strip()`，消除同时设置 `MODEBOT_INTRADAY_DIR` 与 `MODEBOT_TIMELINE_DIR` 时 hook 与 CLI 落盘分叉。
+  - `tests/test_runtime_timeline_feed.py`：新增 `07:30`/`09:26` 接入、幂等覆盖/`--no-replace`/`--dry-run`、中文量级隐私硬拦截与公开放行、`--payload-file`（含 symlink 拒绝）/路径防穿越/无效 URL 清洗及双环境变量一致性回归单测。
+  - 更新 `README.md` 与控制面 `control-plane/{registry.json,skills.lock.json}`；保持 `SKILL.md` 零改动。
+- **验证**：`/opt/homebrew/bin/python3.11` 下全量离线单测、隔离 `HOME` 下 `tests/skill_harness` 与 `deploy_skills.py` dry-run、`registry validate`、`lock check`、`profile resolve project/modeskills` 与 GitHub Actions 5/5 见本 PR。
+- **限制**：`SKILL.md` 零改动；纯 stdlib，不触碰主仓、宿主 `~/.agents/skills/` 或生产 `~/.local/share/modebot-intraday/`；不自动合并 PR。
+- **交付**：`skills-unified/01-investment/a-share-intraday-analysis/{scripts/runtime_timeline_feed.py,tests/test_runtime_timeline_feed.py,README.md}`、`control-plane/{registry.json,skills.lock.json}`、`CHANGELOG.md`。
+
 ### feat(a-share-intraday-analysis): 新增脱敏交易时间轴 JSONL 生产端（M1）
 
 - **需求**：为独立只读消费端（`modebot-timeline`）提供确定性、纯 stdlib、强制过隐私闸门的每日脱敏交易时间序列 JSONL 生产端，自动镜像定时分析节点与盘中哨兵已交付事件，且保持 `SKILL.md` 零膨胀。

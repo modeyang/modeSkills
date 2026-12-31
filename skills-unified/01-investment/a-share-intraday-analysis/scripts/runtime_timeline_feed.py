@@ -9,12 +9,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import fcntl
 import hashlib
 import json
 import math
 import os
 import re
+import stat
 import sys
 import threading
 import urllib.parse
@@ -22,7 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from runtime_calendar import (
-    DEFAULT_RUNTIME_DIR, SHANGHAI, _is_inside_git_repo,
+    SHANGHAI, _is_inside_git_repo,
     atomic_write_text, ensure_private_dir, resolve_runtime_dir,
 )
 from runtime_feishu_deliver import scan_privacy
@@ -38,7 +40,17 @@ MAX_BOARDS = 10
 _CTX_WINDOW = 16
 
 ALLOWED_CATEGORIES = frozenset({"scheduled_brief", "sentinel_defense", "sentinel_light", "sentinel_catalyst", "sentinel_mainline"})
-ALLOWED_SOURCES = frozenset({"runtime_intraday_sentinel", "runtime_state_chain", "backfill_cli"})
+ALLOWED_SOURCES = frozenset({
+    "runtime_intraday_sentinel",
+    "runtime_state_chain",
+    "backfill_cli",
+    "scheduled_cli",
+    "pre_market_brief",
+    "auction_brief",
+})
+ALLOWED_NAMED_SLOTS = frozenset({
+    "pre_market", "auction", "open", "morning", "midday", "afternoon", "close", "post_market", "evening",
+})
 ALLOWED_MARKET_LIGHTS = frozenset({"green", "yellow", "yellow_intraday_repair", "red"})
 ALLOWED_TICKER_ROLES = frozenset({"watch", "sector_leader"})
 FILTERED_SENTINEL_EVENT_TYPES = frozenset({"portfolio_negative_alpha", "ma_cache_missing", "finagent_offline"})
@@ -49,6 +61,7 @@ SCHEMA_KEYS = (
 
 TRADE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})")
+_EMIT_SLOT_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|z|[+-]\d{2}:\d{2})?$")
 _CANONICAL_CST_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
 _SAFE_ASCII_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -89,10 +102,12 @@ _PRIVATE_CN_SHORTHAND_RE = re.compile(
 )
 _PRIVATE_CTX_ANCHOR_RE = re.compile(r"(?:持仓|持股|成本|浮盈|浮亏|账户|账号|总资产|可用资金|本金|可卖|实盘|我的)")
 _YUAN_QTY_RE = re.compile(
-    r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:元|RMB|CNY)(?!器件|宇宙|素|旦|宵|朝|代|年)",
+    r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:[千万])?(?:元|RMB|CNY)(?!器件|宇宙|素|旦|宵|朝|代|年)",
     re.IGNORECASE,
 )
-_SHARE_QTY_RE = re.compile(r"(?<!\d)\d+(?:,\d{3})*\s*(?:股|手)")
+_SHARE_QTY_RE = re.compile(
+    r"(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:[千万])?(?:股|手)"
+)
 
 _MARKET_LIGHT_MAP = {
     "green": "green", "绿灯": "green", "yellow": "yellow", "黄灯": "yellow",
@@ -165,15 +180,21 @@ def validate_trade_date(trade_date: Any) -> str:
 
 def resolve_timeline_dir(timeline_dir: str | Path | None = None, *, runtime_dir: str | Path | None = None) -> Path:
     """Priority: explicit timeline_dir > custom runtime_dir > MODEBOT_TIMELINE_DIR > default."""
-    default_rt = DEFAULT_RUNTIME_DIR.expanduser().resolve()
-    if timeline_dir is not None:
-        target = Path(timeline_dir).expanduser().resolve()
-    elif runtime_dir is not None and Path(runtime_dir).expanduser().resolve() != default_rt:
-        target = Path(runtime_dir).expanduser().resolve() / "timeline"
-    elif os.environ.get(ENV_TIMELINE_DIR):
-        target = Path(os.environ[ENV_TIMELINE_DIR]).expanduser().resolve()
+    env_timeline = (os.environ.get(ENV_TIMELINE_DIR) or "").strip()
+    if timeline_dir is not None and str(timeline_dir).strip():
+        target = Path(str(timeline_dir).strip()).expanduser().resolve()
+    elif runtime_dir is not None and str(runtime_dir).strip():
+        rt_resolved = Path(str(runtime_dir).strip()).expanduser().resolve()
+        if rt_resolved != resolve_runtime_dir(None):
+            target = rt_resolved / "timeline"
+        elif env_timeline:
+            target = Path(env_timeline).expanduser().resolve()
+        else:
+            target = rt_resolved / "timeline"
+    elif env_timeline:
+        target = Path(env_timeline).expanduser().resolve()
     else:
-        target = resolve_runtime_dir(runtime_dir) / "timeline"
+        target = resolve_runtime_dir(None) / "timeline"
     if _is_inside_git_repo(target):
         raise ValueError(f"timeline directory must be outside any git repository: {target}")
     return target
@@ -254,6 +275,9 @@ def normalize_stock_code(raw_code: Any) -> str | None:
         for pfx, sfx in ((_BJ_PREFIXES, "BJ"), (_SH_PREFIXES, "SH"), (_SZ_PREFIXES, "SZ")):
             if d.startswith(pfx): return f"{d}.{sfx}"
     return None
+
+
+normalize_a_stock_code = normalize_stock_code
 
 
 def sanitize_artifact_url(url: Any) -> str | None:
@@ -719,9 +743,287 @@ def inspect_trade_date(trade_date: str, *, timeline_dir: Path | str | None = Non
     }
 
 
+def _normalize_emit_slot(raw_slot: Any) -> tuple[str, str]:
+    if not isinstance(raw_slot, str) or not raw_slot.strip():
+        raise ValueError(f"slot is required: {raw_slot!r}")
+    text = raw_slot.strip().lower()
+    if m := _EMIT_SLOT_TIME_RE.fullmatch(text):
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return f"{hh:02d}:{mm:02d}", f"slot_{hh:02d}{mm:02d}"
+        raise ValueError(f"invalid emit slot time: {raw_slot!r}")
+    if text in ALLOWED_NAMED_SLOTS:
+        return text, f"slot_{text}"
+    raise ValueError(f"unsupported emit slot: {raw_slot!r}")
+
+
+def _parse_emit_market_light(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"invalid market_light: {value!r}")
+    low = value.strip().lower()
+    if low == "none":
+        return None
+    if low in ALLOWED_MARKET_LIGHTS:
+        return low
+    raise ValueError(f"unsupported market_light: {value!r}")
+
+
+def parse_ticker_spec(spec: str) -> dict[str, Any] | None:
+    if not isinstance(spec, str) or not spec.strip():
+        return None
+    parts = spec.split(":", 4)
+    code = normalize_a_stock_code(parts[0])
+    if not code:
+        return None
+    name = _ws(parts[1])[:32] if len(parts) > 1 else ""
+    trigger_price = _pnum(parts[2]) if len(parts) > 2 else None
+    ma10 = _pnum(parts[3]) if len(parts) > 3 else None
+    raw_role = parts[4].strip() if len(parts) > 4 else ""
+    return {
+        "code": code,
+        "name": name,
+        "trigger_price": trigger_price,
+        "ma10": ma10,
+        "role": raw_role if raw_role else "watch",
+    }
+
+
+def parse_board_spec(spec: str) -> dict[str, Any] | None:
+    if not isinstance(spec, str) or not spec.strip():
+        return None
+    parts = spec.split(":", 2)
+    code = _ws(parts[0])[:24]
+    if not code:
+        return None
+    name = (_ws(parts[1])[:32] if len(parts) > 1 else "") or code[:32]
+    raw_chg = parts[2].strip() if len(parts) > 2 else ""
+    if raw_chg.endswith("%"):
+        raw_chg = raw_chg[:-1].strip()
+    chg = _fnum(raw_chg)
+    return {
+        "code": code,
+        "name": name,
+        "trigger_chg_pct": round(chg, 4) if chg is not None else None,
+    }
+
+
+def _coerce_emit_ticker(item: Any) -> dict[str, Any] | None:
+    if isinstance(item, str):
+        return parse_ticker_spec(item)
+    if not isinstance(item, dict):
+        return None
+    code = normalize_a_stock_code(item.get("code") or item.get("thscode") or item.get("code6"))
+    if not code:
+        return None
+    raw_role = item.get("role")
+    role = "watch" if raw_role is None or (isinstance(raw_role, str) and not raw_role.strip()) else str(raw_role).strip()
+    return {
+        "code": code,
+        "name": _ws(item.get("name"))[:32],
+        "trigger_price": _pnum(item.get("trigger_price")),
+        "ma10": _pnum(item.get("ma10")),
+        "role": role,
+    }
+
+
+def _coerce_emit_board(item: Any) -> dict[str, Any] | None:
+    if isinstance(item, str):
+        return parse_board_spec(item)
+    if not isinstance(item, dict):
+        return None
+    code = _ws(item.get("code"))[:24]
+    if not code:
+        return None
+    name = _ws(item.get("name"))[:32] or code[:32]
+    raw_chg = item.get("trigger_chg_pct")
+    if isinstance(raw_chg, str) and raw_chg.strip().endswith("%"):
+        raw_chg = raw_chg.strip()[:-1].strip()
+    chg = _fnum(raw_chg)
+    return {
+        "code": code,
+        "name": name,
+        "trigger_chg_pct": round(chg, 4) if chg is not None else None,
+    }
+
+
+def _load_emit_payload_file(path: str | Path) -> dict[str, Any]:
+    p = Path(path).expanduser()
+    if p.is_symlink():
+        raise ValueError(f"refusing symlink payload file: {p}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"refusing symlink payload file: {p}") from exc
+        raise ValueError(f"unable to open payload file {p}: {exc}") from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"payload file must be a regular file: {p}")
+        if st.st_size > MAX_DAILY_BYTES:
+            raise ValueError(f"payload file exceeds maximum size ({MAX_DAILY_BYTES} bytes): {p}")
+        data = json.loads(fh.read())
+    if not isinstance(data, dict):
+        raise ValueError("payload file must contain a JSON object")
+    return data
+
+
+def emit_timeline_event(
+    *,
+    trade_date: str | None = None,
+    slot: str | None = None,
+    title: str | None = None,
+    summary: str | None = None,
+    timestamp: str | None = None,
+    category: str | None = None,
+    source: str | None = None,
+    market_light: str | None = None,
+    artifact_url: str | None = None,
+    tickers: list[Any] | None = None,
+    boards: list[Any] | None = None,
+    tags: list[str] | None = None,
+    dedupe_key: str | None = None,
+    replace_on_dedupe: bool | None = None,
+    payload_file: str | Path | None = None,
+    timeline_dir: Path | str | None = None,
+    runtime_dir: Path | str | None = None,
+    dry_run: bool = False,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Validate, privacy-gate, and deterministically emit a scheduled timeline event."""
+    payload = _load_emit_payload_file(payload_file) if payload_file is not None else {}
+
+    def _pick(cli_val: Any, key: str, default: Any = None) -> Any:
+        return cli_val if cli_val is not None else payload.get(key, default)
+
+    td = validate_trade_date(_pick(trade_date, "trade_date"))
+    tdir = resolve_timeline_dir(timeline_dir, runtime_dir=runtime_dir)
+    day_path = timeline_file_path(td, tdir)
+    norm_slot, slot_tag = _normalize_emit_slot(_pick(slot, "slot"))
+
+    raw_title = _pick(title, "title")
+    raw_summary = _pick(summary, "summary")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise ValueError("title is required")
+    if not isinstance(raw_summary, str) or not raw_summary.strip():
+        raise ValueError("summary is required")
+
+    raw_cat = _pick(category, "category", "scheduled_brief")
+    cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
+    if cat not in ALLOWED_CATEGORIES:
+        raise ValueError(f"unsupported timeline category: {raw_cat!r}")
+
+    raw_src = _pick(source, "source", "scheduled_cli")
+    src = raw_src.strip() if isinstance(raw_src, str) else ""
+    if src not in ALLOWED_SOURCES:
+        raise ValueError(f"unsupported timeline source: {raw_src!r}")
+
+    light = _parse_emit_market_light(_pick(market_light, "market_light", "none"))
+
+    raw_ts = _pick(timestamp, "timestamp")
+    ts = parse_cst_timestamp((now if now is not None else dt.datetime.now(SHANGHAI)) if raw_ts is None else raw_ts)
+
+    raw_dk = _pick(dedupe_key, "dedupe_key")
+    if raw_dk is None:
+        dk = f"scheduled:{td}:{norm_slot}"
+    elif isinstance(raw_dk, str) and raw_dk.strip() and len(raw_dk.strip()) <= 128:
+        dk = raw_dk.strip()
+    else:
+        raise ValueError(f"invalid dedupe_key: {raw_dk!r}")
+
+    if replace_on_dedupe is not None:
+        rep = bool(replace_on_dedupe)
+    elif "replace_on_dedupe" in payload:
+        if not isinstance(payload["replace_on_dedupe"], bool):
+            raise ValueError("payload replace_on_dedupe must be a boolean")
+        rep = payload["replace_on_dedupe"]
+    else:
+        rep = True
+
+    if payload and (hits := scan_timeline_privacy(payload)):
+        out = {"written": False, "skipped": True, "blocked": True, "reason": "privacy_blocked", "privacy_hits": hits, "path": str(day_path)}
+        if dry_run:
+            out["dry_run"] = True
+        return out
+
+    payload_tickers = payload.get("tickers")
+    if payload_tickers is not None and not isinstance(payload_tickers, list):
+        raise ValueError("payload tickers must be a list")
+    merged_tickers: dict[str, dict[str, Any]] = {}
+    for item in [*(payload_tickers or []), *(tickers or [])]:
+        if (coerced := _coerce_emit_ticker(item)) is not None:
+            merged_tickers[coerced["code"]] = coerced
+
+    payload_boards = payload.get("boards")
+    if payload_boards is not None and not isinstance(payload_boards, list):
+        raise ValueError("payload boards must be a list")
+    merged_boards: dict[str, dict[str, Any]] = {}
+    for item in [*(payload_boards or []), *(boards or [])]:
+        if (coerced := _coerce_emit_board(item)) is not None:
+            merged_boards[coerced["code"]] = coerced
+
+    payload_tags = payload.get("tags")
+    if payload_tags is not None and not isinstance(payload_tags, list):
+        raise ValueError("payload tags must be a list")
+    merged_tags = [slot_tag, *(payload_tags or []), *(tags or [])]
+
+    raw_artifact = _pick(artifact_url, "artifact_url")
+    candidate: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "trade_date": td,
+        "timestamp": ts,
+        "category": cat,
+        "source": src,
+        "market_light": light,
+        "tags": merged_tags,
+        "title": raw_title,
+        "summary": raw_summary,
+        "tickers": list(merged_tickers.values()),
+        "boards": list(merged_boards.values()),
+        "artifact_url": sanitize_artifact_url(raw_artifact),
+        "dedupe_key": dk,
+    }
+
+    if dry_run:
+        clean, err = _prepare_candidate(candidate)
+        if err is not None or clean is None:
+            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "path": str(day_path), **(err or {"blocked": False, "reason": "invalid"})}
+        existing, _ = _read_existing_records(day_path)
+        merged, applied, _dups, truncated = _plan_merge(existing, [clean], replace_on_dedupe=rep, protected_keys={dk})
+        if applied == 0:
+            eid = next((r.get("event_id") for r in existing if r.get("dedupe_key") == dk), None)
+            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "duplicate_dedupe_key", "event_id": eid, "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
+        if not any(r.get("dedupe_key") == dk for r in merged):
+            return {"written": False, "dry_run": True, "would_write": False, "skipped": True, "blocked": False, "reason": "truncated_by_cap", "event_id": clean["event_id"], "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
+        return {"written": False, "dry_run": True, "would_write": True, "skipped": False, "blocked": False, "reason": None, "event_id": clean["event_id"], "dedupe_key": dk, "path": str(day_path), "record_count": len(existing), "projected_record_count": len(merged), "truncated": truncated}
+
+    return append_timeline_event(candidate, timeline_dir=timeline_dir, runtime_dir=runtime_dir, replace_on_dedupe=rep)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sanitized trade timeline JSONL feed producer (Schema v1)")
     sub = parser.add_subparsers(dest="command", required=True)
+    p_em = sub.add_parser("emit")
+    p_em.add_argument("--trade-date", default=None)
+    p_em.add_argument("--slot", default=None)
+    p_em.add_argument("--title", default=None)
+    p_em.add_argument("--summary", default=None)
+    p_em.add_argument("--timestamp", default=None)
+    p_em.add_argument("--category", default=None)
+    p_em.add_argument("--source", default=None)
+    p_em.add_argument("--market-light", choices=("green", "yellow", "yellow_intraday_repair", "red", "none"), default=None)
+    p_em.add_argument("--artifact-url", default=None)
+    p_em.add_argument("--ticker", action="append", default=None)
+    p_em.add_argument("--board", action="append", default=None)
+    p_em.add_argument("--tag", action="append", default=None)
+    p_em.add_argument("--dedupe-key", default=None)
+    p_em.add_argument("--no-replace", action="store_true")
+    p_em.add_argument("--payload-file", default=None)
+    p_em.add_argument("--timeline-dir", default=None)
+    p_em.add_argument("--dry-run", action="store_true")
     p_bf = sub.add_parser("backfill")
     p_bf.add_argument("--trade-date", required=True)
     p_bf.add_argument("--timeline-dir", default=None)
@@ -733,6 +1035,32 @@ def main(argv: list[str] | None = None) -> int:
     p_in.add_argument("--timeline-dir", default=None)
     args = parser.parse_args(argv)
     try:
+        if args.command == "emit":
+            res = emit_timeline_event(
+                trade_date=args.trade_date,
+                slot=args.slot,
+                title=args.title,
+                summary=args.summary,
+                timestamp=args.timestamp,
+                category=args.category,
+                source=args.source,
+                market_light=args.market_light,
+                artifact_url=args.artifact_url,
+                tickers=args.ticker,
+                boards=args.board,
+                tags=args.tag,
+                dedupe_key=args.dedupe_key,
+                replace_on_dedupe=False if args.no_replace else None,
+                payload_file=args.payload_file,
+                timeline_dir=args.timeline_dir,
+                dry_run=bool(args.dry_run),
+            )
+            print(_dump(res))
+            if res.get("blocked"):
+                return 2
+            if not res.get("written") and not res.get("dry_run") and res.get("reason") not in (None, "duplicate_dedupe_key"):
+                return 1
+            return 0
         if args.command == "backfill":
             rt = resolve_runtime_dir(None)
             res = backfill_trade_date(
